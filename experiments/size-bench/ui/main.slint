@@ -1,0 +1,36 @@
+import { AboutSlint, Button, LineEdit, VerticalBox } from "std-widgets.slint";
+
+export component SizeBenchWindow inherits Window {
+    title: "SlintRust Size Bench";
+    preferred-width: 420px;
+    preferred-height: 280px;
+
+    in-out property <int> counter: 0;
+    in-out property <string> input-text: "Slint + Rust";
+
+    VerticalBox {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: "Slint Minimal Desktop App — Size Benchmark";
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        LineEdit {
+            text <=> root.input-text;
+            placeholder-text: "テキストを入力...";
+        }
+
+        Button {
+            text: "クリック回数: " + root.counter;
+            primary: true;
+            clicked => { root.counter += 1; }
+        }
+
+        AboutSlint {
+            preferred-height: 80px;
+        }
+    }
+}

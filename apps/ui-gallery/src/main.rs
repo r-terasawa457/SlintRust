@@ -1,3 +1,4 @@
+mod bench;
 mod models;
 mod snapshot;
 
@@ -6,6 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -266,6 +268,7 @@ pub(crate) fn setup_ui(ui: &AppWindow) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let t0 = Instant::now();
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--snapshot") {
         let out_dir = args
@@ -273,6 +276,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(String::as_str)
             .unwrap_or("_agents/working/snapshots");
         return snapshot::run_snapshots(Path::new(out_dir));
+    }
+    if args.iter().any(|a| a == "--perf-probe") {
+        return bench::run_perf_probe(&args, t0);
+    }
+    if args.iter().any(|a| a == "--bench-list") {
+        return bench::run_list_bench();
     }
 
     let ui = AppWindow::new()?;

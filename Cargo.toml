@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "apps/ui-gallery",
+    "experiments/size-bench",
 ]
 
 [workspace.package]
@@ -13,3 +14,16 @@ authors = ["SlintRust Contributors"]
 [workspace.dependencies]
 slint = "1.19"
 slint-build = "1.19"
+
+[profile.release-thin]
+inherits = "release"
+lto = "thin"
+strip = true
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

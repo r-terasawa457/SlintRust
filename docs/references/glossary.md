@@ -35,3 +35,5 @@ Slint・Rust・デスクトップ GUI 開発を学ぶ過程で登場する主要
 | `invoke_from_event_loop` | Slint / Rust | `!Send` な Slint UI に対して、別スレッドや非同期タスクから安全にメイン UI スレッドへ更新処理を依頼する API |
 | `AboutSlint` / Royalty-Free License | ライセンス | Slint の無料プロプライエタリ向けライセンスと、その帰属表示要件を満たすためにアプリ内へ配置できる標準ウィジェット |
 | StatusNotifierItem | Linux / KDE | Linux デスクトップ環境でシステムトレイアイコンを表示するためのモダン仕様（KDE Plasma の KStatusNotifierItem 等） |
+| LTO (Link-Time Optimization) | Rust / 性能 | リンク時にクレート境界を越えて不要コード削除やインライン化を行う最適化（`thin` / `fat`）。バイナリサイズ削減に有効 |
+| `VmRSS` / `VmHWM` | Linux / 性能 | `/proc/<pid>/status` が示す物理メモリ実使用量（Resident Set Size）とそのピーク値（High Water Mark） |

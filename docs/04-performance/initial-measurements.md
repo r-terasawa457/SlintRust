@@ -60,8 +60,8 @@ Phase 2 で構築した `apps/ui-gallery`（7 ページ構成、1,000 件初期�
 
 ## 4. Phase 3 以降の追加計測項目
 
-- [ ] `profile.release` 最適化（`lto = "thin"` / `"fat"`, `codegen-units = 1`, `opt-level = "z"`, `strip = true`）および feature 削減によるバイナリサイズ変化の実測
-- [ ] `winit-femtovg-wgpu`（`--features wgpu`）および `winit-skia`（`--features skia`）のビルド時間・サイズ・RSS・日本語フォント描画品質比較
-- [ ] 10,000 件 `ListView` 高速スクロール時・検索フィルタ実行時のフレーム応答性・CPU 使用率・メモリ増分計測
-- [ ] コールド／ウォーム起動時間（初回フレーム描画まで）の精密計測
+- [x] `profile.release` 最適化（`lto = "thin"` / `"fat"`, `codegen-units = 1`, `opt-level = "z"`, `strip = true`）および feature 削減によるバイナリサイズ変化の実測 → 詳細は [バイナリサイズ最適化と Cargo プロファイル・Feature 削減の実測](binary-size-and-profile-optimization.md) を参照
+- [x] `winit-femtovg-wgpu`（`--features wgpu`）および `winit-skia`（`--features skia`）のビルド時間・サイズ・RSS 比較 → 詳細は [描画レンダラ実機比較と 10,000 件リスト・ランタイムベンチマーク](renderer-and-runtime-benchmarks.md) を参照（日本語フォント描画品質の目視比較は継続）
+- [x] 10,000 件 `ListView` 高速スクロール時・検索フィルタ実行時のフレーム応答性・メモリ増分計測 → [renderer-and-runtime-benchmarks.md](renderer-and-runtime-benchmarks.md) に記録済み
+- [x] コールド／ウォーム起動時間（初回フレーム描画まで）の精密計測 → [renderer-and-runtime-benchmarks.md](renderer-and-runtime-benchmarks.md) に記録済み
 - [ ] Windows 11 実機での同一条件計測と OS 間比較

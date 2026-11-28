@@ -35,10 +35,12 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 ### 03. UI/UX・日本語環境（Phase 2）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
 
-### 04. パフォーマンス（Phase 2）
+### 04. パフォーマンス（Phase 2 / Phase 3-1）
 - [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
+- [バイナリサイズ最適化と Cargo プロファイル・Feature 削減の実測](04-performance/binary-size-and-profile-optimization.md) (`verified`)
+- [描画レンダラ実機比較と 10,000 件リスト・ランタイムベンチマーク](04-performance/renderer-and-runtime-benchmarks.md) (`verified`)
 
-### 05. プラットフォーム・環境構築（Phase 2）
+### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1）
 - [開発環境セットアップ（Kubuntu 26.04 LTS 実機検証済 / Windows 11 準備）](05-platform/dev-environment-setup.md) (`verified`)
 
 ### ADR（設計・運用判断）
@@ -48,7 +50,7 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Phase 2b / Phase 3 予定）
-- Kubuntu 26 LTS 実機での日本語 IME・HiDPI・ダークモード対話検証結果を `03-ui-ux/` へ記録
-- Windows 11 実機でのビルド・動作確認と OS 間差異の追記
-- `profile.release` 最適化・`Skia` / `WGPU` レンダラ比較および実践アプリ機能（非同期 I/O・ファイルダイアログ・状態管理高度化）への拡張
+## 次のステップ（Phase 3-2 / クロスプラットフォーム検証予定）
+- 実践デスクトップアプリ機能＆アーキテクチャ高度化（`tokio` 非同期 I/O、`rfd` ファイルダイアログ、設定永続化、マルチウィンドウ、`AppState` 分離）
+- Kubuntu 26 LTS での HiDPI 分数スケーリング・OS ダークモード自動追従・スクリーンリーダー（Orca / AccessKit）検証
+- Windows 11 実機でのビルド・動作確認・4 レンダラ計測と OS 間差異の追記

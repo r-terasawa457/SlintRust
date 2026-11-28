@@ -1,0 +1,22 @@
+[package]
+name = "size-bench"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Minimal Slint desktop app for measuring binary size across Cargo profiles and feature sets"
+
+[dependencies]
+slint = { version = "1.19", default-features = false }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[features]
+default = ["slint-default"]
+slint-default = ["slint/default"]
+femtovg-only = ["slint/std", "slint/backend-winit", "slint/renderer-femtovg", "slint/compat-1-2"]
+software-only = ["slint/std", "slint/backend-winit", "slint/renderer-software", "slint/compat-1-2"]
+software-wayland-min = ["slint/std", "slint/backend-winit-wayland", "slint/renderer-software", "slint/compat-1-2"]
+wgpu-only = ["slint/std", "slint/backend-winit", "slint/renderer-femtovg-wgpu", "slint/compat-1-2"]
+skia-only = ["slint/std", "slint/backend-winit", "slint/renderer-skia", "slint/compat-1-2"]

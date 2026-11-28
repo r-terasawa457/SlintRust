@@ -35,7 +35,9 @@ sudo apt update && sudo apt install -y \
 確認できたライブラリバージョン例（Ubuntu 26.04.1 LTS）:
 - `fontconfig` 2.17.1、`xkbcommon` 1.13.1、`xcb` / `xcb-shape` / `xcb-xfixes` 1.17.0、`x11` 1.8.13
 
-> **補足（将来の Skia 検証時）**: `renderer-skia` をソースからビルドする場合は、`clang` や `cmake` / `ninja` / `python3` 等が追加で必要になる場合がある（Phase 3 で別途実機検証予定）。
+> **補足（WGPU / Skia レンダラのビルド要件 — Phase 3 実機検証済）**:
+> - **`wgpu`（`renderer-femtovg-wgpu`）**: 追加の C/C++ システムパッケージ不要。純 Rust（`wgpu 30` / `ash` / `naga`）でそのままビルドでき、Intel Iris Xe + Mesa Vulkan 上の Wayland でエラーなく動作することを確認済み。
+> - **`skia`（`renderer-skia`）**: `x86_64-unknown-linux-gnu` 環境では、`skia-bindings 0.157.0` が GitHub Releases（`rust-skia/skia-binaries`）からプリビルドバイナリを自動ダウンロードするため、**ネットワーク接続があれば `clang` / `cmake` / `ninja` 未導入のまま約 1〜2 分でビルド可能**であることを実機確認済み。ただし**オフラインビルド時**やプリビルド非対応ターゲットではフルソースビルドへフォールバックし、`clang` / `cmake` / `ninja` / `python3` 等が必要になる。また `SLINT_BACKEND=winit-skia-vulkan` を明示指定するには `slint/renderer-skia-vulkan` feature が別途必要。
 
 ### Step 2: Rust ツールチェーンの導入
 以下のいずれかで導入できる。本機では **`mise` 経由** での導入・ビルドを実機確認済み。
@@ -91,5 +93,5 @@ SLINT_BACKEND=winit-software cargo run --release -p ui-gallery
 ## Phase 2b / Phase 3 実機確認項目
 
 - [ ] Windows 11 実機での `apps/ui-gallery` ビルド・起動・日本語 MS-IME 確認
-- [ ] Kubuntu 26 LTS（KDE Wayland）上でのインタラクティブ操作確認（日本語 Fcitx5/IBus IME 変換・HiDPI 分数スケーリング・システムダークモード連動）
-- [ ] `skia` / `wgpu` feature 有効化時の追加システム依存パッケージの確定
+- [ ] Kubuntu 26 LTS（KDE Wayland）上でのインタラクティブ操作確認（HiDPI 分数スケーリング・システムダークモード連動）
+- [x] `skia` / `wgpu` feature 有効化時の追加システム依存パッケージの確定（上記「補足」へ反映済）

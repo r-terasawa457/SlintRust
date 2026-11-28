@@ -13,8 +13,8 @@
 ## ロードマップ
 
 - **Phase 1（完了）**: デスクトップ GUI 開発の全体像・主流手法との多角的な比較、Slint + Rust の位置づけ・強み・弱み・ライセンス整理
-- **Phase 2（進行中）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と実機検証
-- **Phase 3+**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリ開発パターンへの高度化
+- **Phase 2（完了）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と Kubuntu 26.04 LTS 実機検証
+- **Phase 3（進行中）**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリ開発パターンへの高度化
 
 ## クイックスタート（`apps/ui-gallery`）
 
@@ -22,13 +22,19 @@
 
 ```bash
 # ユニットテスト
-cargo test
+cargo test --workspace
 
 # UI 見本市アプリの起動（既定: winit-femtovg）
 cargo run -p ui-gallery
 
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
-SLINT_BACKEND=winit-software cargo run --release -p ui-gallery
+SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
+
+# 100 / 1,000 / 10,000 件 ListView ヘッドレスベンチマーク
+cargo run --release -p ui-gallery -- --bench-list
+
+# 実機起動時間・RSS プローブ計測（2 秒後に自動終了）
+SLINT_BACKEND=winit-femtovg cargo run --release -p ui-gallery -- --perf-probe --auto-exit-ms 2000
 ```
 
 ## ディレクトリ構成
@@ -38,7 +44,7 @@ SlintRust/
 ├── AGENTS.md          # AI エージェント向け共通ルール（原則・ディレクトリ地図）
 ├── README.md          # 本ファイル（プロジェクト概要・クイックスタート・ライセンス注記）
 ├── LICENSE            # MIT License（本リポジトリのオリジナル部分）
-├── Cargo.toml         # Cargo Workspace 定義
+├── Cargo.toml         # Cargo Workspace 定義・最適化プロファイル（release-thin / release-small）
 ├── Cargo.lock         # 再現ビルド用ロックファイル
 ├── _agents/           # AI エージェント用のスキル・履歴・運用ナレッジ・作業場
 │   ├── skills/        # オンデマンド手順書（Antigravity 自動認識）
@@ -46,7 +52,9 @@ SlintRust/
 │   ├── knowledge/     # エージェント向け運用ノウハウ
 │   └── working/       # 一時作業用（.gitignore 対象）
 ├── apps/
-│   └── ui-gallery/    # Phase 2: Slint 1.19 全標準コンポーネント網羅・5 カテゴリ 10 ページの UI 見本市アプリ
+│   └── ui-gallery/    # Phase 2/3: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
+├── experiments/
+│   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 └── docs/              # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）
 ```
 
