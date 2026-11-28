@@ -15,7 +15,7 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 
 | ディレクトリ | 内容 | 状態 |
 | :--- | :--- | :--- |
-| `01-landscape/` | **Phase 1**: デスクトップ GUI 開発の主流手法比較、Slint + Rust の位置づけ・強み・欠点・ライセンス | 準備中（Phase 1 で作成） |
+| `01-landscape/` | **Phase 1**: デスクトップ GUI 開発の主流手法比較、Slint + Rust の位置づけ・強み・欠点・ライセンス | 公開中（Phase 1 調査済） |
 | `02-architecture/` | Rust ↔ Slint データ連携、状態管理、モデル設計、プロジェクト構成 | 準備中 |
 | `03-ui-ux/` | 使いやすい UI 設計、コンポーネント、テーマ、日本語 IME・フォント、HiDPI、アクセシビリティ | 準備中 |
 | `04-performance/` | 描画バックエンド（Skia / FemtoVG / Software）、起動速度、メモリ、バイナリサイズ、プロファイリング | 準備中 |
@@ -25,13 +25,16 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 
 ## 公開済みドキュメント
 
+### 01. ランドスケープ・比較（Phase 1）
+- [デスクトップ GUI 開発の主流手法と多角的比較](01-landscape/desktop-gui-comparison.md) (`researched`)
+- [Slint + Rust の概要・位置づけ・強み・欠点・ライセンス詳細](01-landscape/slint-rust-positioning.md) (`researched`)
+
 ### ADR（設計・運用判断）
 - [0001: リポジトリ構成・運用ルール・ライセンス方針](adr/0001-repository-structure-and-licensing.md) (`verified`)
 
 ### リファレンス
-- [一次情報リンク集](references/sources.md) (`draft`)
-- [用語集](references/glossary.md) (`draft`)
+- [一次情報リンク集](references/sources.md) (`researched`)
+- [用語集](references/glossary.md) (`researched`)
 
-## Phase 1 で作成予定のドキュメント
-- `01-landscape/desktop-gui-comparison.md` — 現在の主流デスクトップ GUI 開発手法の比較（用途・パフォーマンス・UI・学習コスト・配布・ライセンス）
-- `01-landscape/slint-rust-positioning.md` — Slint + Rust の概要・位置づけ・強み・欠点・ライセンス詳細
+## 次のステップ（Phase 2 予定）
+- WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と、Windows 11 / Kubuntu 26 LTS 実機検証結果の `02-architecture/`〜`05-platform/` への還元
