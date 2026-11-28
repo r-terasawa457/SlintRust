@@ -1,0 +1,32 @@
+# Agent scratchpad / working files (directory itself is kept via .gitkeep)
+_agents/working/*
+!_agents/working/.gitkeep
+
+# Local-only personal notes
+.local/
+
+# Rust / Cargo build artifacts
+# Note: Cargo.lock is intentionally NOT ignored so binary/gallery apps in Phase 2+ have reproducible builds.
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+
+# Editor / IDE files
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Environment variables & secrets
+.env
+.env.*
+*.pem
+*.key
