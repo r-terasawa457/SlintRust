@@ -1,0 +1,444 @@
+import { Button, Palette, ScrollView, StandardButton } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { HomePage } from "pages/home.slint";
+import { ThemeMetricsPage } from "pages/theme_metrics.slint";
+import { BasicInputsPage } from "pages/basic_inputs.slint";
+import { PickersPage } from "pages/pickers.slint";
+import { TextImePage } from "pages/text_ime.slint";
+import { LayoutsPage } from "pages/layouts.slint";
+import { CollectionsPage, GalleryListItem } from "pages/collections.slint";
+import { DialogsMenusPage } from "pages/dialogs_menus.slint";
+import { StatusOverlayPage } from "pages/status_overlay.slint";
+import { DesktopAboutPage } from "pages/desktop_about.slint";
+
+export { GalleryListItem }
+
+export component SampleDialog inherits Dialog {
+    title: "Slint Standard Dialog";
+    preferred-width: 420px;
+    preferred-height: 180px;
+    background: Palette.background;
+
+    callback decided(string);
+
+    VerticalLayout {
+        padding: Theme.space-md;
+        spacing: Theme.space-sm;
+
+        Text {
+            text: "StandardButton を組み合わせた Dialog コンポーネント";
+            font-size: Theme.font-subtitle;
+            font-weight: 600;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "下の OK / Apply / Cancel ボタンは OS・スタイルに応じた標準配置で表示されます。";
+            font-size: Theme.font-body;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+    }
+
+    StandardButton {
+        kind: ok;
+        clicked => { root.decided("OK が選択されました"); }
+    }
+    StandardButton {
+        kind: apply;
+        clicked => { root.decided("Apply が選択されました"); }
+    }
+    StandardButton {
+        kind: cancel;
+        clicked => { root.decided("Cancel が選択されました"); }
+    }
+}
+
+export component GalleryTrayIcon inherits SystemTrayIcon {
+    in property <image> tray-icon;
+    icon: root.tray-icon;
+    tooltip: "SlintRust UI Gallery";
+
+    callback show-window();
+    callback quit-app();
+
+    Menu {
+        MenuItem {
+            title: "ギャラリーウィンドウを表示";
+            activated => { root.show-window(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "終了";
+            activated => { root.quit-app(); }
+        }
+    }
+}
+
+component NavCategoryHeader inherits Text {
+    font-size: 10px;
+    font-weight: 700;
+    color: Theme.text-primary;
+    opacity: 0.52;
+    letter-spacing: 0.6px;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent : (touch.has-hover ? Palette.background : transparent);
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            font-size: Theme.font-body;
+            font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.accent-text : Theme.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "SlintRust UI Gallery";
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    min-width: 820px;
+    min-height: 540px;
+    background: Palette.background;
+
+    in-out property <int> active-page: 0;
+
+    public function set-theme-mode(mode: int) {
+        if (mode == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (mode == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    // Home / environment info
+    in property <string> os-info: "unknown";
+    in property <string> backend-info: "default";
+    in property <string> slint-version-info: "1.19.1";
+
+    // Text, IME & Markdown page state
+    in property <int> ime-char-count: 0;
+    in property <int> ime-line-count: 1;
+    in property <styled-text> parsed-markdown;
+    in property <string> markdown-error: "";
+    callback ime-text-changed(string);
+    callback markdown-input-changed(string);
+
+    // Collections & Perf page state
+    in property <[GalleryListItem]> list-items;
+    in property <int> total-item-count: 0;
+    in property <int> visible-item-count: 0;
+    in property <[StandardListViewItem]> standard-list-items;
+    in property <[[StandardListViewItem]]> table-rows;
+    in property <string> table-sort-status: "ソートなし（ヘッダをクリックして昇順・降順切替）";
+    callback set-item-count(int);
+    callback filter-changed(string);
+    callback add-item();
+    callback sort-table-ascending(int);
+    callback sort-table-descending(int);
+
+    // Dialogs & Menus state
+    in-out property <string> dialog-result: "（未実行 — ボタンから別ウィンドウ Dialog を開けます）";
+    in-out property <string> last-menu-action: "（上部 MenuBar から項目を選択するとここに記録されます）";
+    in-out property <string> last-shortcut-log: "（Ctrl+0〜Ctrl+9 で各ページへ直接移動できます）";
+    callback open-sample-dialog();
+    callback quit-requested();
+
+    // Layouts page state (exposed for automated drag verification)
+    in-out property <length> split-left-width: 220px;
+
+    // Status & Graphics page state
+    in property <float> worker-progress: 0.0;
+    in property <bool> worker-running: false;
+    in property <string> worker-status: "待機中";
+    in property <image> demo-banner-image;
+    in property <image> demo-glyph-image;
+    callback start-worker();
+    callback cancel-worker();
+
+    // Desktop & SystemTrayIcon state
+    in-out property <bool> tray-active: false;
+    in-out property <string> tray-status: "停止中（ボタンを押すとシステムトレイアイコンを表示します）";
+    callback toggle-tray();
+
+    property <[string]> page-titles: [
+        "Home",
+        "Theme & StyleMetrics",
+        "Basic Inputs",
+        "Date & Time Pickers",
+        "Text, IME & Markdown",
+        "Layouts & Containers",
+        "Lists & Data Tables",
+        "Dialogs, Popups & Menus",
+        "Status, Motion & Graphics",
+        "Desktop & About",
+    ];
+
+    MenuBar {
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Home へ移動";
+                activated => {
+                    root.active-page = 0;
+                    root.last-menu-action = "File > Home へ移動";
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Light テーマ";
+                activated => {
+                    Palette.color-scheme = ColorScheme.light;
+                    root.last-menu-action = "File > Light テーマ";
+                }
+            }
+            MenuItem {
+                title: "Dark テーマ";
+                activated => {
+                    Palette.color-scheme = ColorScheme.dark;
+                    root.last-menu-action = "File > Dark テーマ";
+                }
+            }
+            MenuItem {
+                title: "System テーマ";
+                activated => {
+                    Palette.color-scheme = ColorScheme.unknown;
+                    root.last-menu-action = "File > System テーマ";
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "終了";
+                activated => { root.quit-requested(); }
+            }
+        }
+        Menu {
+            title: "Categories";
+            MenuItem { title: "Theme & StyleMetrics"; activated => { root.active-page = 1; root.last-menu-action = "Categories > Theme & StyleMetrics"; } }
+            MenuItem { title: "Basic Inputs"; activated => { root.active-page = 2; root.last-menu-action = "Categories > Basic Inputs"; } }
+            MenuItem { title: "Date & Time Pickers"; activated => { root.active-page = 3; root.last-menu-action = "Categories > Date & Time Pickers"; } }
+            MenuItem { title: "Text, IME & Markdown"; activated => { root.active-page = 4; root.last-menu-action = "Categories > Text, IME & Markdown"; } }
+            MenuItem { title: "Layouts & Containers"; activated => { root.active-page = 5; root.last-menu-action = "Categories > Layouts & Containers"; } }
+            MenuItem { title: "Lists & Data Tables"; activated => { root.active-page = 6; root.last-menu-action = "Categories > Lists & Data Tables"; } }
+            MenuItem { title: "Dialogs, Popups & Menus"; activated => { root.active-page = 7; root.last-menu-action = "Categories > Dialogs, Popups & Menus"; } }
+            MenuItem { title: "Status, Motion & Graphics"; activated => { root.active-page = 8; root.last-menu-action = "Categories > Status, Motion & Graphics"; } }
+        }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Desktop & About (AboutSlint)";
+                activated => {
+                    root.active-page = 9;
+                    root.last-menu-action = "Help > Desktop & About";
+                }
+            }
+        }
+    }
+
+    forward-focus: window-shortcut-scope;
+
+    window-shortcut-scope := FocusScope {
+        key-pressed(ev) => {
+            if (ev.modifiers.control) {
+                if (ev.text == "0") { root.active-page = 0; root.last-shortcut-log = "Ctrl+0 -> Home"; return accept; }
+                if (ev.text == "1") { root.active-page = 1; root.last-shortcut-log = "Ctrl+1 -> Theme & StyleMetrics"; return accept; }
+                if (ev.text == "2") { root.active-page = 2; root.last-shortcut-log = "Ctrl+2 -> Basic Inputs"; return accept; }
+                if (ev.text == "3") { root.active-page = 3; root.last-shortcut-log = "Ctrl+3 -> Date & Time Pickers"; return accept; }
+                if (ev.text == "4") { root.active-page = 4; root.last-shortcut-log = "Ctrl+4 -> Text, IME & Markdown"; return accept; }
+                if (ev.text == "5") { root.active-page = 5; root.last-shortcut-log = "Ctrl+5 -> Layouts & Containers"; return accept; }
+                if (ev.text == "6") { root.active-page = 6; root.last-shortcut-log = "Ctrl+6 -> Lists & Data Tables"; return accept; }
+                if (ev.text == "7") { root.active-page = 7; root.last-shortcut-log = "Ctrl+7 -> Dialogs, Popups & Menus"; return accept; }
+                if (ev.text == "8") { root.active-page = 8; root.last-shortcut-log = "Ctrl+8 -> Status, Motion & Graphics"; return accept; }
+                if (ev.text == "9") { root.active-page = 9; root.last-shortcut-log = "Ctrl+9 -> Desktop & About"; return accept; }
+            }
+            reject
+        }
+
+        HorizontalLayout {
+        // Left categorized navigation rail
+        Rectangle {
+            width: 244px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.surface-border;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: Theme.space-md;
+                    spacing: 4px;
+                    alignment: start;
+
+                    Text {
+                        text: "SlintRust Gallery";
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Slint 1.19 Component Docs";
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                        opacity: 0.68;
+                    }
+
+                    Rectangle { height: 10px; }
+                    NavCategoryHeader { text: "OVERVIEW"; }
+                    NavItem { label: "Home"; active: root.active-page == 0; clicked => { root.active-page = 0; } }
+                    NavItem { label: "Theme & StyleMetrics"; active: root.active-page == 1; clicked => { root.active-page = 1; } }
+
+                    Rectangle { height: 8px; }
+                    NavCategoryHeader { text: "INPUTS & PICKERS"; }
+                    NavItem { label: "Basic Inputs"; active: root.active-page == 2; clicked => { root.active-page = 2; } }
+                    NavItem { label: "Date & Time Pickers"; active: root.active-page == 3; clicked => { root.active-page = 3; } }
+                    NavItem { label: "Text, IME & Markdown"; active: root.active-page == 4; clicked => { root.active-page = 4; } }
+
+                    Rectangle { height: 8px; }
+                    NavCategoryHeader { text: "LAYOUT & COLLECTIONS"; }
+                    NavItem { label: "Layouts & Containers"; active: root.active-page == 5; clicked => { root.active-page = 5; } }
+                    NavItem { label: "Lists & Data Tables"; active: root.active-page == 6; clicked => { root.active-page = 6; } }
+
+                    Rectangle { height: 8px; }
+                    NavCategoryHeader { text: "OVERLAYS & GRAPHICS"; }
+                    NavItem { label: "Dialogs, Popups & Menus"; active: root.active-page == 7; clicked => { root.active-page = 7; } }
+                    NavItem { label: "Status, Motion & Graphics"; active: root.active-page == 8; clicked => { root.active-page = 8; } }
+
+                    Rectangle { height: 8px; }
+                    NavCategoryHeader { text: "DESKTOP & LICENSE"; }
+                    NavItem { label: "Desktop & About"; active: root.active-page == 9; clicked => { root.active-page = 9; } }
+                }
+            }
+        }
+
+        // Right main content area
+        VerticalLayout {
+            // Top bar
+            Rectangle {
+                height: 52px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-lg;
+                    padding-right: Theme.space-lg;
+                    spacing: Theme.space-sm;
+
+                    Text {
+                        text: root.page-titles[root.active-page];
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: Theme.space-xs;
+                            alignment: end;
+
+                            Button {
+                                text: "Light";
+                                clicked => { Palette.color-scheme = ColorScheme.light; }
+                            }
+                            Button {
+                                text: "Dark";
+                                clicked => { Palette.color-scheme = ColorScheme.dark; }
+                            }
+                            Button {
+                                text: "System";
+                                clicked => { Palette.color-scheme = ColorScheme.unknown; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active page container
+            Rectangle {
+                vertical-stretch: 1;
+                background: Palette.background;
+
+                if root.active-page == 0 : HomePage {
+                    os-info: root.os-info;
+                    backend-info: root.backend-info;
+                    slint-version-info: root.slint-version-info;
+                    navigate(idx) => { root.active-page = idx; }
+                }
+                if root.active-page == 1 : ThemeMetricsPage {}
+                if root.active-page == 2 : BasicInputsPage {}
+                if root.active-page == 3 : PickersPage {}
+                if root.active-page == 4 : TextImePage {
+                    char-count: root.ime-char-count;
+                    line-count: root.ime-line-count;
+                    parsed-markdown: root.parsed-markdown;
+                    markdown-error: root.markdown-error;
+                    multi-text-changed(t) => { root.ime-text-changed(t); }
+                    markdown-input-changed(m) => { root.markdown-input-changed(m); }
+                }
+                if root.active-page == 5 : LayoutsPage {
+                    split-left-width <=> root.split-left-width;
+                }
+                if root.active-page == 6 : CollectionsPage {
+                    list-items: root.list-items;
+                    total-item-count: root.total-item-count;
+                    visible-item-count: root.visible-item-count;
+                    standard-list-items: root.standard-list-items;
+                    table-rows: root.table-rows;
+                    table-sort-status: root.table-sort-status;
+                    set-item-count(c) => { root.set-item-count(c); }
+                    filter-changed(q) => { root.filter-changed(q); }
+                    add-item => { root.add-item(); }
+                    sort-table-ascending(col) => { root.sort-table-ascending(col); }
+                    sort-table-descending(col) => { root.sort-table-descending(col); }
+                }
+                if root.active-page == 7 : DialogsMenusPage {
+                    dialog-result: root.dialog-result;
+                    last-menu-action: root.last-menu-action;
+                    last-shortcut-log: root.last-shortcut-log;
+                    open-sample-dialog => { root.open-sample-dialog(); }
+                }
+                if root.active-page == 8 : StatusOverlayPage {
+                    worker-progress: root.worker-progress;
+                    worker-running: root.worker-running;
+                    worker-status: root.worker-status;
+                    demo-banner-image: root.demo-banner-image;
+                    demo-glyph-image: root.demo-glyph-image;
+                    start-worker => { root.start-worker(); }
+                    cancel-worker => { root.cancel-worker(); }
+                }
+                if root.active-page == 9 : DesktopAboutPage {
+                    tray-active: root.tray-active;
+                    tray-status: root.tray-status;
+                    toggle-tray => { root.toggle-tray(); }
+                }
+            }
+        }
+    }
+    }
+}

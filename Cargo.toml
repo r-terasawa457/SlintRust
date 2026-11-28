@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "apps/ui-gallery",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+authors = ["SlintRust Contributors"]
+
+[workspace.dependencies]
+slint = "1.19"
+slint-build = "1.19"

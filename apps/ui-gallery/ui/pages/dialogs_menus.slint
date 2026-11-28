@@ -1,0 +1,284 @@
+import { Button, Palette, ScrollView, StandardButton } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component DialogsMenusPage inherits ScrollView {
+    in property <string> dialog-result: "（未実行 — ボタンから別ウィンドウ Dialog を開けます）";
+    in property <string> last-menu-action: "（上部 MenuBar から項目を選択するとここに記録されます）";
+    in property <string> last-shortcut-log: "（Ctrl+0〜Ctrl+9 で各ページへ直接移動できます）";
+
+    property <string> std-button-log: "（StandardButton をクリックしてください）";
+    property <string> popup-message: "PopupWindow は未表示です";
+    property <string> context-menu-log: "（下の枠内を右クリック、またはボタンからコンテキストメニューを開けます）";
+    property <string> key-event-log: "（下の枠をクリックして任意のキーを押すと KeyEvent を表示します）";
+
+    callback open-sample-dialog();
+
+    popup := PopupWindow {
+        x: 240px;
+        y: 160px;
+        width: 340px;
+        height: 150px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+            border-radius: Theme.radius-md;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000040;
+
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-sm;
+
+                Text {
+                    text: "PopupWindow オーバーレイ";
+                    font-size: Theme.font-subtitle;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "ウィンドウ外クリック、または下のボタンで閉じられます。";
+                    font-size: Theme.font-body;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: "閉じる";
+                        primary: true;
+                        clicked => {
+                            root.popup-message = "PopupWindow をボタンで閉じました";
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "Dialog & StandardButton";
+            subtitle: "標準 Dialog ウィンドウ起動と OS 準拠 StandardButtonKind 一覧";
+            api-tag: "Built-in + std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                Button {
+                    text: "SampleDialog を開く";
+                    primary: true;
+                    clicked => { root.open-sample-dialog(); }
+                }
+                Text {
+                    text: "Dialog 結果: " + root.dialog-result;
+                    font-size: Theme.font-body;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            FlexboxLayout {
+                spacing: Theme.space-sm;
+
+                StandardButton { kind: ok; clicked => { root.std-button-log = "StandardButtonKind.ok"; } }
+                StandardButton { kind: cancel; clicked => { root.std-button-log = "StandardButtonKind.cancel"; } }
+                StandardButton { kind: apply; clicked => { root.std-button-log = "StandardButtonKind.apply"; } }
+                StandardButton { kind: close; clicked => { root.std-button-log = "StandardButtonKind.close"; } }
+                StandardButton { kind: reset; clicked => { root.std-button-log = "StandardButtonKind.reset"; } }
+                StandardButton { kind: help; clicked => { root.std-button-log = "StandardButtonKind.help"; } }
+                StandardButton { kind: yes; clicked => { root.std-button-log = "StandardButtonKind.yes"; } }
+                StandardButton { kind: no; clicked => { root.std-button-log = "StandardButtonKind.no"; } }
+            }
+
+            Text {
+                text: "押下ログ: " + root.std-button-log;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+        }
+
+        SectionCard {
+            title: "PopupWindow & Tooltip（v1.19 組み込みツールチップ）";
+            subtitle: "オーバーレイ表示とホバー時の Markdown 対応 Tooltip";
+            api-tag: "Built-in (1.19)";
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button {
+                    text: "PopupWindow を表示";
+                    clicked => {
+                        root.popup-message = "PopupWindow を開きました";
+                        popup.show();
+                    }
+                }
+
+                Rectangle {
+                    width: 220px;
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: Palette.background;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+
+                    Tooltip {
+                        text: @markdown("Slint 1.19 組み込み **Tooltip** です（*Markdown* 対応）");
+                    }
+
+                    Text {
+                        text: "マウスを乗せて Tooltip を確認";
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                    }
+                }
+            }
+
+            Text {
+                text: root.popup-message;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+        }
+
+        SectionCard {
+            title: "ContextMenuArea（右クリックメニュー） & MenuBar ログ";
+            subtitle: "右クリックまたはプログラム呼び出し show() でコンテキストメニューを展開";
+            api-tag: "Built-in";
+
+            ctx-area := ContextMenuArea {
+                height: 76px;
+
+                Menu {
+                    MenuItem {
+                        title: "切り取り (Cut)";
+                        activated => { root.context-menu-log = "ContextMenu: 切り取り (Cut)"; }
+                    }
+                    MenuItem {
+                        title: "コピー (Copy)";
+                        activated => { root.context-menu-log = "ContextMenu: コピー (Copy)"; }
+                    }
+                    MenuItem {
+                        title: "貼り付け (Paste)";
+                        activated => { root.context-menu-log = "ContextMenu: 貼り付け (Paste)"; }
+                    }
+                    MenuSeparator {}
+                    Menu {
+                        title: "サブメニュー";
+                        MenuItem {
+                            title: "詳細情報を表示";
+                            activated => { root.context-menu-log = "ContextMenu: サブメニュー > 詳細情報を表示"; }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    background: Palette.background;
+                    border-width: 1px;
+                    border-color: Theme.surface-border;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: Theme.space-md;
+                        spacing: Theme.space-md;
+
+                        Text {
+                            text: "この枠内を右クリックすると ContextMenuArea が開きます";
+                            font-size: Theme.font-body;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "メニューを開く";
+                                clicked => { ctx-area.show({ x: 24px, y: 24px }); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.context-menu-log;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+
+            Text {
+                text: "最新 MenuBar 操作: " + root.last-menu-action;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+                opacity: 0.85;
+            }
+        }
+
+        SectionCard {
+            title: "キーボードイベント & ショートカット検証（FocusScope / KeyEvent）";
+            subtitle: "枠をクリックしてフォーカスすると押下キーと修飾キーを表示。全体では Ctrl+0〜Ctrl+9 でページ移動";
+            api-tag: "Built-in FocusScope";
+
+            key-scope := FocusScope {
+                height: 54px;
+
+                key-pressed(ev) => {
+                    root.key-event-log = "Key: \"" + ev.text + "\""
+                        + " | Ctrl: " + (ev.modifiers.control ? "ON" : "OFF")
+                        + " | Shift: " + (ev.modifiers.shift ? "ON" : "OFF")
+                        + " | Alt: " + (ev.modifiers.alt ? "ON" : "OFF");
+                    accept
+                }
+
+                Rectangle {
+                    background: Palette.background;
+                    border-width: key-scope.has-focus ? 2px : 1px;
+                    border-color: key-scope.has-focus ? Theme.accent : Theme.surface-border;
+                    border-radius: Theme.radius-sm;
+
+                    TouchArea {
+                        clicked => { key-scope.focus(); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-md;
+                        padding-right: Theme.space-md;
+
+                        Text {
+                            text: key-scope.has-focus
+                                ? "フォーカス中 — 任意のキーを押してください"
+                                : "ここをクリックしてフォーカス（KeyEvent テスト）";
+                            font-size: Theme.font-body;
+                            color: key-scope.has-focus ? Theme.accent : Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.key-event-log;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "ウィンドウ全体ショートカット: " + root.last-shortcut-log;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+                opacity: 0.85;
+            }
+        }
+    }
+}

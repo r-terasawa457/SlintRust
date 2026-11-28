@@ -12,26 +12,43 @@
 
 ## ロードマップ
 
-- **Phase 1（現在）**: デスクトップ GUI 開発の全体像・主流手法との多角的な比較、Slint + Rust の位置づけ・強み・弱み・ライセンス整理
-- **Phase 2**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と実機検証
-- **Phase 3+**: パフォーマンス計測・ベンチマーク・実践パターンの検証（`experiments/`）
+- **Phase 1（完了）**: デスクトップ GUI 開発の全体像・主流手法との多角的な比較、Slint + Rust の位置づけ・強み・弱み・ライセンス整理
+- **Phase 2（進行中）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と実機検証
+- **Phase 3+**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリ開発パターンへの高度化
+
+## クイックスタート（`apps/ui-gallery`）
+
+環境構築の詳細は [docs/05-platform/dev-environment-setup.md](docs/05-platform/dev-environment-setup.md) を参照してください。
+
+```bash
+# ユニットテスト
+cargo test
+
+# UI 見本市アプリの起動（既定: winit-femtovg）
+cargo run -p ui-gallery
+
+# ソフトウェアレンダラでの起動例（省メモリ比較用）
+SLINT_BACKEND=winit-software cargo run --release -p ui-gallery
+```
 
 ## ディレクトリ構成
 
 ```text
 SlintRust/
-├── AGENTS.md        # AI エージェント向け共通ルール（原則・ディレクトリ地図）
-├── README.md        # 本ファイル（プロジェクト概要・ライセンス注記）
-├── LICENSE          # MIT License（本リポジトリのオリジナル部分）
-├── _agents/         # AI エージェント用のスキル・履歴・運用ナレッジ・作業場
-│   ├── skills/      # オンデマンド手順書（Antigravity 自動認識）
-│   ├── history/     # プロジェクト起点プロンプト・設計決定ログ
-│   ├── knowledge/   # エージェント向け運用ノウハウ
-│   └── working/     # 一時作業用（.gitignore 対象）
-└── docs/            # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）
+├── AGENTS.md          # AI エージェント向け共通ルール（原則・ディレクトリ地図）
+├── README.md          # 本ファイル（プロジェクト概要・クイックスタート・ライセンス注記）
+├── LICENSE            # MIT License（本リポジトリのオリジナル部分）
+├── Cargo.toml         # Cargo Workspace 定義
+├── Cargo.lock         # 再現ビルド用ロックファイル
+├── _agents/           # AI エージェント用のスキル・履歴・運用ナレッジ・作業場
+│   ├── skills/        # オンデマンド手順書（Antigravity 自動認識）
+│   ├── history/       # プロジェクト起点プロンプト・設計決定ログ
+│   ├── knowledge/     # エージェント向け運用ノウハウ
+│   └── working/       # 一時作業用（.gitignore 対象）
+├── apps/
+│   └── ui-gallery/    # Phase 2: Slint 1.19 全標準コンポーネント網羅・5 カテゴリ 10 ページの UI 見本市アプリ
+└── docs/              # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）
 ```
-
-> Phase 2 以降、`Cargo.toml`（Cargo Workspace）、`apps/`、`experiments/` を追加予定です。
 
 ナレッジの一覧は [docs/README.md](docs/README.md) を参照してください。
 
@@ -41,7 +58,7 @@ SlintRust/
 本リポジトリに含まれるオリジナルのドキュメント・設定・ソースコードは **[MIT License](LICENSE)** の下で公開しています。
 
 ### Slint フレームワークのライセンスについて
-**Slint** 自体は独自の**トリプルライセンス**で提供されています。本リポジトリのコードを Slint とリンクしてビルド・配布する場合（Phase 2 以降のアプリ等）は、利用目的に応じて以下のいずれかの Slint ライセンス条件に従う必要があります。
+**Slint** 自体は独自の**トリプルライセンス**で提供されています。本リポジトリのコードを Slint とリンクしてビルド・配布する場合は、利用目的に応じて以下のいずれかの Slint ライセンス条件に従う必要があります。
 
 1. **GNU GPLv3**（無料・OSS 向け／デスクトップ・モバイル・Web・組込み対応）
    - 配布する結合成果物全体が GPLv3 の条件に従う必要があります。

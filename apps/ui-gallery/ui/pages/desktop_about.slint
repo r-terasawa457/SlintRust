@@ -1,0 +1,72 @@
+import { AboutSlint, Button, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component DesktopAboutPage inherits ScrollView {
+    in property <bool> tray-active: false;
+    in property <string> tray-status: "停止中（ボタンを押すとシステムトレイアイコンを表示します）";
+
+    callback toggle-tray();
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "SystemTrayIcon（システムトレイ統合）";
+            subtitle: "Linux (KDE KStatusNotifierItem / StatusNotifierItem) および Windows 通知領域に対応";
+            api-tag: "Built-in (1.17+)";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                Button {
+                    text: root.tray-active ? "トレイアイコンを非表示" : "トレイアイコンを表示";
+                    primary: !root.tray-active;
+                    clicked => { root.toggle-tray(); }
+                }
+
+                Text {
+                    text: root.tray-status;
+                    font-size: Theme.font-body;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            Text {
+                text: "※ Linux では StatusNotifierItem 対応環境（KDE Plasma 等）が必要です。ヘッドレス --snapshot モードでは自動生成しません。";
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+                opacity: 0.72;
+                wrap: word-wrap;
+            }
+        }
+
+        SectionCard {
+            title: "AboutSlint（ライセンス帰属表示）";
+            subtitle: "Slint Royalty-Free License の帰属要件を満たす標準ウィジェットの実証";
+            api-tag: "std-widgets.slint";
+
+            AboutSlint {
+                preferred-height: 110px;
+            }
+        }
+
+        SectionCard {
+            title: "SlintRust プロジェクト・ライセンス情報";
+            subtitle: "本リポジトリのライセンス方針とドキュメント連動構成";
+            api-tag: "MIT + Slint Triple";
+
+            Text {
+                text: "・本リポジトリ（SlintRust）のオリジナルコードおよびドキュメントは MIT License の下で公開しています。\n・Slint フレームワーク本体はトリプルライセンス（GNU GPLv3 / Royalty-Free License（帰属表示要） / Commercial License）で提供されています。\n・本 Gallery は docs/ 配下のナレッジベースと対応づけ、Slint 1.19 標準コンポーネントと実践デスクトップ要素をカテゴリ別に網羅しています。";
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

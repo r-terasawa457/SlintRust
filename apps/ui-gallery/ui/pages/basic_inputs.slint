@@ -1,0 +1,163 @@
+import { Button, CheckBox, ComboBox, RadioGroup, ScrollView, Slider, SpinBox, Switch } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component BasicInputsPage inherits ScrollView {
+    property <int> click-count: 0;
+    property <bool> check-notifications: true;
+    property <bool> check-autosave: false;
+    property <bool> switch-hw-accel: true;
+    property <bool> radio-horizontal: true;
+    property <string> radio-label: "FemtoVG (OpenGL)";
+    property <string> selected-profile: "Balanced（バランス）";
+    property <float> slider-value: 42;
+    property <int> spin-value: 120;
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "Buttons";
+            subtitle: "標準・プライマリ・無効状態のボタンとクリックカウンタ";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button {
+                    text: "Primary Action";
+                    primary: true;
+                    clicked => { root.click-count += 1; }
+                }
+                Button {
+                    text: "Standard Button";
+                    clicked => { root.click-count += 1; }
+                }
+                Button {
+                    text: "Reset";
+                    clicked => { root.click-count = 0; }
+                }
+                Button {
+                    text: "Disabled";
+                    enabled: false;
+                }
+            }
+
+            Text {
+                text: "クリック回数: " + root.click-count;
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+            }
+        }
+
+        SectionCard {
+            title: "CheckBox, Switch & RadioGroup";
+            subtitle: "オン・オフ切替と排他選択（RadioGroup + RadioButton）";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                alignment: start;
+
+                CheckBox {
+                    text: "通知を有効化";
+                    checked <=> root.check-notifications;
+                }
+                CheckBox {
+                    text: "自動保存";
+                    checked <=> root.check-autosave;
+                }
+                Switch {
+                    text: "GPU アクセラレーション";
+                    checked <=> root.switch-hw-accel;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                Switch {
+                    text: "RadioGroup を横並びにする";
+                    checked <=> root.radio-horizontal;
+                }
+            }
+
+            RadioGroup {
+                title: "レンダラ候補";
+                orientation: root.radio-horizontal ? Orientation.horizontal : Orientation.vertical;
+                selected(val) => { root.radio-label = val; }
+
+                RadioButton { text: "FemtoVG (OpenGL)"; checked: true; }
+                RadioButton { text: "Skia (Vulkan/GL)"; }
+                RadioButton { text: "Software (CPU)"; }
+            }
+        }
+
+        SectionCard {
+            title: "ComboBox / Slider / SpinBox";
+            subtitle: "選択肢ドロップダウンと数値入力コントロール";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                VerticalLayout {
+                    spacing: Theme.space-xs;
+                    Text { text: "プロファイル選択"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                    ComboBox {
+                        model: ["Performance（高速）", "Balanced（バランス）", "Low Memory（省メモリ）"];
+                        current-index: 1;
+                        selected(val) => { root.selected-profile = val; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Theme.space-xs;
+                    Text { text: "SpinBox（0〜999）"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                    SpinBox {
+                        minimum: 0;
+                        maximum: 999;
+                        value <=> root.spin-value;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: Theme.space-xs;
+                Text {
+                    text: "Slider 値: " + Math.round(root.slider-value);
+                    font-size: Theme.font-body;
+                    color: Theme.text-primary;
+                }
+                Slider {
+                    minimum: 0;
+                    maximum: 100;
+                    value <=> root.slider-value;
+                }
+            }
+        }
+
+        SectionCard {
+            title: "現在の状態サマリー";
+            subtitle: "双方向バインディングによりリアクティブに反映";
+            api-tag: "Reactive State";
+
+            Text {
+                text: "Radio: " + root.radio-label
+                    + " | Profile: " + root.selected-profile
+                    + " | Notify: " + (root.check-notifications ? "ON" : "OFF")
+                    + " | GPU: " + (root.switch-hw-accel ? "ON" : "OFF")
+                    + " | Slider: " + Math.round(root.slider-value)
+                    + " | Spin: " + root.spin-value;
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

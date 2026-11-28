@@ -1,0 +1,105 @@
+import { Button, Palette, ScrollView, StyleMetrics } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+component ColorSwatch inherits Rectangle {
+    in property <string> label;
+    in property <brush> swatch-brush;
+
+    width: 170px;
+    height: 62px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.surface-border;
+    background: Palette.background;
+
+    HorizontalLayout {
+        padding: Theme.space-sm;
+        spacing: Theme.space-sm;
+
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.surface-border;
+            background: root.swatch-brush;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.label;
+                font-size: Theme.font-caption;
+                font-weight: 600;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component ThemeMetricsPage inherits ScrollView {
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "Palette（システムテーマ＆カラートークン）";
+            subtitle: "Palette.color-scheme で実行時に Light / Dark / System を切替可能";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button { text: "Light"; clicked => { Palette.color-scheme = ColorScheme.light; } }
+                Button { text: "Dark"; clicked => { Palette.color-scheme = ColorScheme.dark; } }
+                Button { text: "System"; clicked => { Palette.color-scheme = ColorScheme.unknown; } }
+            }
+
+            FlexboxLayout {
+                spacing: Theme.space-sm;
+
+                ColorSwatch { label: "background"; swatch-brush: Palette.background; }
+                ColorSwatch { label: "alternate-background"; swatch-brush: Palette.alternate-background; }
+                ColorSwatch { label: "foreground"; swatch-brush: Palette.foreground; }
+                ColorSwatch { label: "control-background"; swatch-brush: Palette.control-background; }
+                ColorSwatch { label: "control-foreground"; swatch-brush: Palette.control-foreground; }
+                ColorSwatch { label: "accent-background"; swatch-brush: Palette.accent-background; }
+                ColorSwatch { label: "accent-foreground"; swatch-brush: Palette.accent-foreground; }
+                ColorSwatch { label: "selection-background"; swatch-brush: Palette.selection-background; }
+                ColorSwatch { label: "border"; swatch-brush: Palette.border; }
+            }
+        }
+
+        SectionCard {
+            title: "StyleMetrics（スタイル標準メトリクス）";
+            subtitle: "VerticalBox / HorizontalBox / GridBox が内部参照するスタイル固有の寸法・状態";
+            api-tag: "std-widgets.slint";
+
+            GridLayout {
+                spacing: Theme.space-sm;
+
+                Row {
+                    Text { text: "layout-spacing:"; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: (StyleMetrics.layout-spacing / 1px) + "px"; color: Theme.text-primary; }
+                }
+                Row {
+                    Text { text: "layout-padding:"; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: (StyleMetrics.layout-padding / 1px) + "px"; color: Theme.text-primary; }
+                }
+                Row {
+                    Text { text: "Palette.color-scheme:"; font-weight: 600; color: Theme.text-primary; }
+                    Text {
+                        text: Palette.color-scheme == ColorScheme.dark ? "ColorScheme.dark"
+                            : Palette.color-scheme == ColorScheme.light ? "ColorScheme.light"
+                            : "ColorScheme.unknown (System)";
+                        color: Theme.text-primary;
+                    }
+                }
+            }
+        }
+    }
+}

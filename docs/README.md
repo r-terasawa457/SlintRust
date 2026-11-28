@@ -16,10 +16,10 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 | ディレクトリ | 内容 | 状態 |
 | :--- | :--- | :--- |
 | `01-landscape/` | **Phase 1**: デスクトップ GUI 開発の主流手法比較、Slint + Rust の位置づけ・強み・欠点・ライセンス | 公開中（Phase 1 調査済） |
-| `02-architecture/` | Rust ↔ Slint データ連携、状態管理、モデル設計、プロジェクト構成 | 準備中 |
-| `03-ui-ux/` | 使いやすい UI 設計、コンポーネント、テーマ、日本語 IME・フォント、HiDPI、アクセシビリティ | 準備中 |
-| `04-performance/` | 描画バックエンド（Skia / FemtoVG / Software）、起動速度、メモリ、バイナリサイズ、プロファイリング | 準備中 |
-| `05-platform/` | Windows 11 / Linux（Kubuntu 26 LTS・KDE・Wayland/X11）固有の知見、ビルド、配布 | 準備中 |
+| `02-architecture/` | Rust ↔ Slint データ連携、状態管理、モデル設計、プロジェクト構成 | 公開中（Phase 2 実機検証済） |
+| `03-ui-ux/` | 使いやすい UI 設計、コンポーネント、テーマ、日本語 IME・フォント、HiDPI、アクセシビリティ | 公開中（Linux 実機確認済） |
+| `04-performance/` | 描画バックエンド（Skia / FemtoVG / Software）、起動速度、メモリ、バイナリサイズ、プロファイリング | 公開中（Phase 2 初期実測済） |
+| `05-platform/` | Windows 11 / Linux（Kubuntu 26 LTS・KDE・Wayland/X11）固有の知見、ビルド、配布 | 公開中（Linux 環境検証済） |
 | `adr/` | Architecture Decision Records（設計・運用上の意思決定記録） | 運用中 |
 | `references/` | 一次情報リンク集・用語集 | 運用中 |
 
@@ -29,6 +29,18 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [デスクトップ GUI 開発の主流手法と多角的比較](01-landscape/desktop-gui-comparison.md) (`researched`)
 - [Slint + Rust の概要・位置づけ・強み・欠点・ライセンス詳細](01-landscape/slint-rust-positioning.md) (`researched`)
 
+### 02. アーキテクチャ（Phase 2）
+- [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
+
+### 03. UI/UX・日本語環境（Phase 2）
+- [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
+
+### 04. パフォーマンス（Phase 2）
+- [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
+
+### 05. プラットフォーム・環境構築（Phase 2）
+- [開発環境セットアップ（Kubuntu 26.04 LTS 実機検証済 / Windows 11 準備）](05-platform/dev-environment-setup.md) (`verified`)
+
 ### ADR（設計・運用判断）
 - [0001: リポジトリ構成・運用ルール・ライセンス方針](adr/0001-repository-structure-and-licensing.md) (`verified`)
 
@@ -36,5 +48,7 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Phase 2 予定）
-- WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と、Windows 11 / Kubuntu 26 LTS 実機検証結果の `02-architecture/`〜`05-platform/` への還元
+## 次のステップ（Phase 2b / Phase 3 予定）
+- Kubuntu 26 LTS 実機での日本語 IME・HiDPI・ダークモード対話検証結果を `03-ui-ux/` へ記録
+- Windows 11 実機でのビルド・動作確認と OS 間差異の追記
+- `profile.release` 最適化・`Skia` / `WGPU` レンダラ比較および実践アプリ機能（非同期 I/O・ファイルダイアログ・状態管理高度化）への拡張

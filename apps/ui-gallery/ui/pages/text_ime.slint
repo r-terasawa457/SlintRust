@@ -1,0 +1,204 @@
+import { Button, LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component TextImePage inherits ScrollView {
+    in-out property <string> line-text: "";
+    in-out property <string> last-accepted: "（Enter キーで確定するとここに表示されます）";
+    in-out property <string> multi-text: "Slint + Rust の日本語入力（IME）とフォント描画を確認するテスト領域です。\n漢字変換・プリエディット下線・変換候補ウィンドウの位置を確認してください。";
+    in property <int> char-count: 0;
+    in property <int> line-count: 1;
+
+    in-out property <string> markdown-source: "**Slint 1.19** の *StyledText* は `from_markdown` で動的に [Slint 公式](https://slint.dev) のようなリンクや装飾を描画できます。";
+    in property <styled-text> parsed-markdown;
+    in property <string> markdown-error: "";
+
+    callback multi-text-changed(string);
+    callback markdown-input-changed(string);
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "単一行入力（LineEdit）— 日本語 IME 確認 & 編集コマンド";
+            subtitle: "変換中（プリエディット）の表示・Enter 確定・組み込み select-all / copy / paste / undo / redo";
+            api-tag: "std-widgets.slint";
+
+            ime-line := LineEdit {
+                placeholder-text: "ここに日本語を入力して変換・Enter 確定を試してください（例: 東京都渋谷区）";
+                text <=> root.line-text;
+                accepted(val) => {
+                    root.last-accepted = val;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                alignment: start;
+
+                Button { text: "全選択"; clicked => { ime-line.select-all(); } }
+                Button { text: "コピー"; clicked => { ime-line.copy(); } }
+                Button { text: "貼付"; clicked => { ime-line.paste(); } }
+                Button { text: "元に戻す"; clicked => { ime-line.undo(); } }
+                Button { text: "やり直す"; clicked => { ime-line.redo(); } }
+            }
+
+            Text {
+                text: "最後に確定したテキスト: " + root.last-accepted;
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+
+        SectionCard {
+            title: "LineEdit 入力種別（Password / Number / Decimal / Read-Only）";
+            subtitle: "InputType と read-only による実用フォーム制約の検証";
+            api-tag: "std-widgets.slint";
+
+            GridLayout {
+                spacing: Theme.space-sm;
+
+                Row {
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Password (InputType.password)"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                        LineEdit { input-type: InputType.password; text: "slint1234"; placeholder-text: "パスワード"; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Number (InputType.number)"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                        LineEdit { input-type: InputType.number; text: "2026"; placeholder-text: "整数のみ"; }
+                    }
+                }
+                Row {
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Decimal (InputType.decimal)"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                        LineEdit { input-type: InputType.decimal; text: "3.14"; placeholder-text: "小数入力"; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Read-Only (read-only: true)"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                        LineEdit { read-only: true; text: "読み取り専用フィールド (選択・コピー可)"; }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "複数行入力（TextEdit）";
+            subtitle: "長文編集・改行・日本語文字数/行数カウント（Rust 側で UTF-8 文字数集計）";
+            api-tag: "std-widgets.slint";
+
+            TextEdit {
+                height: 120px;
+                text <=> root.multi-text;
+                edited => {
+                    root.multi-text-changed(self.text);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button {
+                    text: "日本語サンプル文を挿入";
+                    clicked => {
+                        root.multi-text = "軽快で使いやすいデスクトップ UI を Slint + Rust で構築します。\nWindows 11 と Kubuntu 26 LTS（KDE Wayland）で日本語フォント・HiDPI・IME を比較検証中です。";
+                        root.multi-text-changed(root.multi-text);
+                    }
+                }
+                Button {
+                    text: "クリア";
+                    clicked => {
+                        root.multi-text = "";
+                        root.multi-text-changed("");
+                    }
+                }
+            }
+
+            Text {
+                text: "文字数（UTF-8）: " + root.char-count + " 文字 / 行数: " + root.line-count + " 行";
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+            }
+        }
+
+        SectionCard {
+            title: "StyledText（v1.17+ 静的 @markdown & 動的 Markdown パース）";
+            subtitle: "太字・斜体・インラインコード・リンクに対応（※ # 見出し記法は仕様上非対応）";
+            api-tag: "Built-in (1.17+)";
+
+            Rectangle {
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+                border-radius: Theme.radius-sm;
+
+                VerticalLayout {
+                    padding: Theme.space-sm;
+                    spacing: 4px;
+
+                    Text { text: "静的 @markdown(...) 例:"; font-size: Theme.font-caption; font-weight: 600; color: Theme.text-primary; opacity: 0.72; }
+                    StyledText {
+                        text: @markdown("Slint の **StyledText** は *斜体* や <u>下線</u>、`インラインコード`、[リンク](https://slint.dev) を描画できます。");
+                        default-color: Theme.text-primary;
+                        link-color: Theme.accent;
+                        default-font-size: Theme.font-body;
+                    }
+                }
+            }
+
+            LineEdit {
+                placeholder-text: "Markdown を入力（例: **太字** *斜体* `code`）";
+                text <=> root.markdown-source;
+                edited(val) => { root.markdown-input-changed(val); }
+            }
+
+            Rectangle {
+                background: Palette.background;
+                border-width: 1px;
+                border-color: root.markdown-error != "" ? #ef4444 : Theme.surface-border;
+                border-radius: Theme.radius-sm;
+
+                VerticalLayout {
+                    padding: Theme.space-sm;
+                    spacing: 4px;
+
+                    Text { text: "動的パース結果（Rust StyledText::from_markdown）:"; font-size: Theme.font-caption; font-weight: 600; color: Theme.text-primary; opacity: 0.72; }
+                    if root.markdown-error == "" : StyledText {
+                        text: root.parsed-markdown;
+                        default-color: Theme.text-primary;
+                        link-color: Theme.accent;
+                        default-font-size: Theme.font-body;
+                    }
+                    if root.markdown-error != "" : Text {
+                        text: "パースエラー: " + root.markdown-error;
+                        font-size: Theme.font-caption;
+                        color: #ef4444;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "日本語フォント描画サイズ比較";
+            subtitle: "FemtoVG / Skia / Software レンダラおよび HiDPI 環境での可読性確認用";
+            api-tag: "Typography";
+
+            VerticalLayout {
+                spacing: Theme.space-xs;
+
+                Text { text: "11px: 軽快な Slint + Rust デスクトップ開発 — 漢字・かな・English 12345"; font-size: 11px; color: Theme.text-primary; wrap: word-wrap; }
+                Text { text: "13px: 軽快な Slint + Rust デスクトップ開発 — 漢字・かな・English 12345"; font-size: 13px; color: Theme.text-primary; wrap: word-wrap; }
+                Text { text: "18px: 軽快な Slint + Rust デスクトップ開発 — 漢字・かな・English 12345"; font-size: 18px; color: Theme.text-primary; wrap: word-wrap; }
+                Text { text: "24px: 軽快な Slint + Rust デスクトップ開発 — 漢字・かな・English 12345"; font-size: 24px; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; }
+            }
+        }
+    }
+}

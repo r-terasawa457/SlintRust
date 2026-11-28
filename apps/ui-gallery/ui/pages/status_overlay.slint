@@ -1,0 +1,359 @@
+import { Button, Palette, ProgressIndicator, ScrollView, Slider, Spinner } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component StatusOverlayPage inherits ScrollView {
+    in property <float> worker-progress: 0.0;
+    in property <bool> worker-running: false;
+    in property <string> worker-status: "待機中（別スレッドから UI へ安全に進捗送信します）";
+    in property <image> demo-banner-image;
+    in property <image> demo-glyph-image;
+
+    property <bool> anim-expanded: false;
+    property <float> blur-radius: 10;
+    property <bool> timer-running: false;
+    property <int> timer-ticks: 0;
+
+    callback start-worker();
+    callback cancel-worker();
+
+    Timer {
+        interval: 100ms;
+        running: root.timer-running;
+        triggered => {
+            root.timer-ticks += 1;
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "非同期バックグラウンド処理（invoke_from_event_loop）";
+            subtitle: "Rust の std::thread から Weak::upgrade_in_event_loop で UI スレッドへ安全に進捗更新";
+            api-tag: "std-widgets.slint + Rust";
+
+            ProgressIndicator {
+                progress: root.worker-progress;
+            }
+
+            Text {
+                text: root.worker-status + " (" + Math.round(root.worker-progress * 100) + "%)";
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button {
+                    text: root.worker-running ? "実行中..." : "バックグラウンド処理を開始";
+                    primary: true;
+                    enabled: !root.worker-running;
+                    clicked => { root.start-worker(); }
+                }
+                Button {
+                    text: "キャンセル";
+                    enabled: root.worker-running;
+                    clicked => { root.cancel-worker(); }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "Indeterminate Progress & Spinner & プロパティアニメーション";
+            subtitle: "完了時間未定のインジケータと宣言的 animate の滑らかさを確認";
+            api-tag: "std-widgets.slint + Built-in";
+
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                alignment: start;
+
+                Spinner {
+                    width: 34px;
+                    height: 34px;
+                    indeterminate: true;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.space-xs;
+                    ProgressIndicator {
+                        width: 240px;
+                        indeterminate: true;
+                    }
+                    Text {
+                        text: "Indeterminate アニメーション";
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: root.anim-expanded ? "バーを縮小" : "バーを拡大（Animation）";
+                        clicked => { root.anim-expanded = !root.anim-expanded; }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 34px;
+                background: Palette.background;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    height: parent.height - 8px;
+                    width: root.anim-expanded ? parent.width - 8px : 110px;
+                    border-radius: 4px;
+                    background: root.anim-expanded ? Theme.accent : #10b981;
+
+                    animate width { duration: 300ms; easing: ease-in-out; }
+                    animate background { duration: 300ms; easing: ease-in-out; }
+
+                    Text {
+                        text: root.anim-expanded ? "Expanded" : "Compact";
+                        color: Theme.accent-text;
+                        font-size: Theme.font-caption;
+                        font-weight: 600;
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "backdrop-blur（v1.19 すりガラス効果） & Path（ベクタ描画）";
+            subtitle: "backdrop-blur は FemtoVG / Skia レンダラで有効（Software レンダラでは半透明のみ表示）";
+            api-tag: "Built-in (1.19)";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+
+                // backdrop-blur demo
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-xs;
+
+                    Text {
+                        text: "backdrop-blur 強度: " + Math.round(root.blur-radius) + "px";
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                    }
+                    Slider {
+                        minimum: 0;
+                        maximum: 24;
+                        value <=> root.blur-radius;
+                    }
+
+                    Rectangle {
+                        height: 110px;
+                        border-radius: Theme.radius-sm;
+                        clip: true;
+                        background: @linear-gradient(135deg, #2563eb 0%, #9333ea 50%, #ec4899 100%);
+
+                        Rectangle {
+                            x: 18px;
+                            y: 16px;
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 24px;
+                            background: #facc15;
+                        }
+                        Rectangle {
+                            x: parent.width - 80px;
+                            y: 44px;
+                            width: 56px;
+                            height: 56px;
+                            border-radius: 12px;
+                            background: #22d3ee;
+                        }
+
+                        // Frosted glass overlay
+                        Rectangle {
+                            x: 24px;
+                            y: 22px;
+                            width: parent.width - 48px;
+                            height: parent.height - 44px;
+                            border-radius: Theme.radius-sm;
+                            background: #ffffff44;
+                            border-width: 1px;
+                            border-color: #ffffff88;
+                            backdrop-blur: root.blur-radius * 1px;
+
+                            Text {
+                                text: "Frosted Glass (backdrop-blur)";
+                                color: #ffffff;
+                                font-weight: 600;
+                                font-size: Theme.font-body;
+                            }
+                        }
+                    }
+                }
+
+                // Path vector demo
+                VerticalLayout {
+                    width: 240px;
+                    spacing: Theme.space-xs;
+
+                    Text {
+                        text: "Path ベクタ図形（波形 + ポリゴン）";
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                    }
+
+                    Rectangle {
+                        height: 142px;
+                        border-radius: Theme.radius-sm;
+                        background: Palette.background;
+                        border-width: 1px;
+                        border-color: Theme.surface-border;
+
+                        Path {
+                            x: 16px;
+                            y: 16px;
+                            width: parent.width - 32px;
+                            height: parent.height - 32px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 200;
+                            viewbox-height: 100;
+                            fill: Theme.accent.with-alpha(0.2);
+                            stroke: Theme.accent;
+                            stroke-width: 2.5px;
+
+                            MoveTo { x: 0; y: 80; }
+                            CubicTo {
+                                control-1-x: 40; control-1-y: 10;
+                                control-2-x: 80; control-2-y: 90;
+                                x: 120; y: 40;
+                            }
+                            CubicTo {
+                                control-1-x: 150; control-1-y: 5;
+                                control-2-x: 180; control-2-y: 55;
+                                x: 200; y: 20;
+                            }
+                            LineTo { x: 200; y: 100; }
+                            LineTo { x: 0; y: 100; }
+                            Close {}
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "Image（image-fit / colorize） & Timer（宣言的 UI タイマー）";
+            subtitle: "画像のフィットモード比較・テーマアクセント色でのアイコン着色・UI スレッド完結タイマー";
+            api-tag: "Built-in";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-xs;
+
+                    Text { text: "Image image-fit 比較（元画像 96x48） + colorize"; font-size: Theme.font-caption; color: Theme.text-primary; }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        alignment: start;
+
+                        for item in [
+                            { label: "contain", fit: ImageFit.contain },
+                            { label: "cover", fit: ImageFit.cover },
+                            { label: "fill", fit: ImageFit.fill },
+                        ] : VerticalLayout {
+                            spacing: 2px;
+                            Rectangle {
+                                width: 104px;
+                                height: 64px;
+                                border-width: 1px;
+                                border-color: Theme.surface-border;
+                                border-radius: 4px;
+                                background: Palette.background;
+                                clip: true;
+
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.demo-banner-image;
+                                    image-fit: item.fit;
+                                }
+                            }
+                            Text {
+                                text: item.label;
+                                font-size: 10px;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Rectangle {
+                                width: 64px;
+                                height: 64px;
+                                border-width: 1px;
+                                border-color: Theme.surface-border;
+                                border-radius: 4px;
+                                background: Palette.background;
+
+                                Image {
+                                    width: 36px;
+                                    height: 36px;
+                                    source: root.demo-glyph-image;
+                                    colorize: Theme.accent;
+                                }
+                            }
+                            Text {
+                                text: "colorize";
+                                font-size: 10px;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    width: 240px;
+                    spacing: Theme.space-xs;
+
+                    Text { text: "Timer（100ms 間隔・別スレッド不要）"; font-size: Theme.font-caption; color: Theme.text-primary; }
+                    Text {
+                        text: "経過: " + Math.floor(root.timer-ticks / 10) + "." + Math.mod(root.timer-ticks, 10) + " 秒";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Theme.accent;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        alignment: start;
+
+                        Button {
+                            text: root.timer-running ? "一時停止" : "開始";
+                            primary: !root.timer-running;
+                            clicked => { root.timer-running = !root.timer-running; }
+                        }
+                        Button {
+                            text: "リセット";
+                            clicked => {
+                                root.timer-running = false;
+                                root.timer-ticks = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

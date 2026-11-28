@@ -1,0 +1,80 @@
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component HomePage inherits ScrollView {
+    in property <string> os-info;
+    in property <string> backend-info;
+    in property <string> slint-version-info;
+    callback navigate(int);
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "SlintRust UI Gallery（Phase 2 — 標準コンポーネント全網羅版）";
+            subtitle: "ドキュメントのようにカテゴリから辿れる Slint 1.19 + Rust 実践リファレンス";
+            api-tag: "5 Categories / 10 Pages";
+
+            Text {
+                text: "Slint 1.19 の std-widgets.slint 全コンポーネントと、MenuBar / Dialog / ContextMenuArea / Tooltip / StyledText / backdrop-blur / Path / SystemTrayIcon などのデスクトップ向け組み込み要素を、実装カテゴリ別に検証できます。";
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+
+        SectionCard {
+            title: "実行環境・テーマ状態";
+            subtitle: "Palette.color-scheme による実行時テーマ切替と環境情報";
+            api-tag: "Runtime Info";
+
+            GridLayout {
+                spacing: Theme.space-sm;
+                Row {
+                    Text { text: "OS / Arch:"; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: root.os-info; color: Theme.text-primary; }
+                }
+                Row {
+                    Text { text: "SLINT_BACKEND:"; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: root.backend-info; color: Theme.text-primary; }
+                }
+                Row {
+                    Text { text: "Slint:"; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: root.slint-version-info; color: Theme.text-primary; }
+                }
+                Row {
+                    Text { text: "Color Scheme:"; font-weight: 600; color: Theme.text-primary; }
+                    Text {
+                        text: Palette.color-scheme == ColorScheme.dark ? "Dark"
+                            : Palette.color-scheme == ColorScheme.light ? "Light"
+                            : "System (Unknown)";
+                        color: Theme.text-primary;
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "カテゴリ別クイックナビゲーション";
+            subtitle: "ドキュメント構成に対応した全 10 ページへ直接移動";
+            api-tag: "Index";
+
+            FlexboxLayout {
+                spacing: Theme.space-sm;
+
+                Button { text: "1. Theme & StyleMetrics"; clicked => { root.navigate(1); } }
+                Button { text: "2. Basic Inputs (RadioGroup)"; clicked => { root.navigate(2); } }
+                Button { text: "3. Date & Time Pickers"; clicked => { root.navigate(3); } }
+                Button { text: "4. Text, IME & Markdown"; clicked => { root.navigate(4); } }
+                Button { text: "5. Layouts (GridBox / Flex)"; clicked => { root.navigate(5); } }
+                Button { text: "6. Lists & Data Tables"; clicked => { root.navigate(6); } }
+                Button { text: "7. Dialogs, Popups & Menus"; clicked => { root.navigate(7); } }
+                Button { text: "8. Status, Motion & Graphics"; clicked => { root.navigate(8); } }
+                Button { text: "9. Desktop & About"; clicked => { root.navigate(9); } }
+            }
+        }
+    }
+}

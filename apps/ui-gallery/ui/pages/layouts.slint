@@ -1,0 +1,215 @@
+import { Button, GridBox, GroupBox, HorizontalBox, Palette, ScrollView, TabWidget, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component LayoutsPage inherits ScrollView {
+    in-out property <length> split-left-width: 220px;
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "スプリットペイン（TouchArea ドラッグリサイズ & カーソル形状）";
+            subtitle: "中央の境界バーを左右にドラッグしてペイン幅を調整（ew-resize カーソル確認用）";
+            api-tag: "Built-in TouchArea";
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Text {
+                    text: "左ペイン幅: " + Math.round(root.split-left-width / 1px) + "px（範囲: 120px〜460px）";
+                    font-size: Theme.font-caption;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "幅をリセット (220px)";
+                    clicked => { root.split-left-width = 220px; }
+                }
+            }
+
+            Rectangle {
+                height: 100px;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+                border-radius: Theme.radius-sm;
+                background: Palette.background;
+                clip: true;
+
+                HorizontalLayout {
+                    Rectangle {
+                        width: root.split-left-width;
+                        background: Theme.accent.with-alpha(0.10);
+
+                        VerticalLayout {
+                            padding: Theme.space-sm;
+                            alignment: center;
+                            Text {
+                                text: "左ペイン (" + Math.round(root.split-left-width / 1px) + "px)";
+                                font-weight: 600;
+                                font-size: Theme.font-body;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Draggable divider handle
+                    Rectangle {
+                        width: 8px;
+                        background: split-touch.pressed
+                            ? Theme.accent
+                            : (split-touch.has-hover ? Theme.accent.with-alpha(0.45) : Theme.surface-border);
+
+                        split-touch := TouchArea {
+                            mouse-cursor: ew-resize;
+                            moved => {
+                                if (self.pressed) {
+                                    root.split-left-width = clamp(
+                                        root.split-left-width + self.mouse-x - self.pressed-x,
+                                        120px,
+                                        460px
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Palette.background;
+
+                        VerticalLayout {
+                            padding: Theme.space-sm;
+                            alignment: center;
+                            Text {
+                                text: "右ペイン（残り幅を自動伸縮）";
+                                font-size: Theme.font-body;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "FlexboxLayout（Slint 1.18+ 自動折り返し）";
+            subtitle: "ウィンドウ幅を変更するとタグ・カードが自動的に折り返されます（Taffy エンジン）";
+            api-tag: "Built-in (1.18+)";
+
+            FlexboxLayout {
+                spacing: Theme.space-sm;
+
+                for label in [
+                    "Performance",
+                    "Fluent Style",
+                    "Japanese IME",
+                    "Wayland / KDE",
+                    "Windows 11",
+                    "AccessKit",
+                    "FemtoVG",
+                    "Skia",
+                    "ListView Virtualization",
+                    "Rust Memory Safety"
+                ] : Rectangle {
+                    background: Theme.accent;
+                    border-radius: Theme.radius-sm;
+                    height: 30px;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        Text {
+                            text: label;
+                            color: Theme.accent-text;
+                            font-size: Theme.font-caption;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "GridLayout vs GridBox & GroupBox / VerticalBox / HorizontalBox";
+            subtitle: "基本 GridLayout（余白手動）と std-widgets の GridBox（StyleMetrics 自動適用）を比較";
+            api-tag: "Built-in + std-widgets.slint";
+
+            HorizontalBox {
+                GroupBox {
+                    title: "GridBox（StyleMetrics 余白自動）";
+                    GridBox {
+                        Row {
+                            Rectangle { background: #3b82f630; border-radius: 6px; height: 38px; Text { text: "GridBox (0,0)"; color: Theme.text-primary; } }
+                            Rectangle { background: #10b98130; border-radius: 6px; height: 38px; Text { text: "GridBox (0,1)"; color: Theme.text-primary; } }
+                        }
+                        Row {
+                            Rectangle { background: #f59e0b30; border-radius: 6px; height: 38px; Text { text: "GridBox (1,0)"; color: Theme.text-primary; } }
+                            Rectangle { background: #8b5cf630; border-radius: 6px; height: 38px; Text { text: "GridBox (1,1)"; color: Theme.text-primary; } }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "VerticalBox";
+                    VerticalBox {
+                        Text { text: "項目 A: StyleMetrics.layout-spacing"; color: Theme.text-primary; }
+                        Text { text: "項目 B: StyleMetrics.layout-padding"; color: Theme.text-primary; }
+                        Text { text: "項目 C: HiDPI スケーリング対応"; color: Theme.text-primary; }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "TabWidget";
+            subtitle: "複数ビューを切り替える標準タブコンテナ";
+            api-tag: "std-widgets.slint";
+
+            TabWidget {
+                height: 110px;
+
+                Tab {
+                    title: "概要";
+                    VerticalLayout {
+                        padding: Theme.space-md;
+                        Text {
+                            text: "Tab 1: TabWidget はアクティブなタブのみを表示し、設定画面や詳細パネルの整理に適しています。";
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Tab {
+                    title: "パフォーマンス";
+                    VerticalLayout {
+                        padding: Theme.space-md;
+                        Text {
+                            text: "Tab 2: レイアウト計算は Slint コンパイラと Taffy エンジンにより高速に処理されます。";
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Tab {
+                    title: "クロスプラットフォーム";
+                    VerticalLayout {
+                        padding: Theme.space-md;
+                        Text {
+                            text: "Tab 3: Windows 11 と Kubuntu 26 LTS で同じ .slint レイアウト定義を共有できます。";
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

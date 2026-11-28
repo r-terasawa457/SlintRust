@@ -1,0 +1,19 @@
+[package]
+name = "ui-gallery"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "WinUI Gallery-style Slint + Rust UI component showcase and verification app"
+
+[dependencies]
+slint = { workspace = true }
+png = "0.18"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[features]
+default = []
+wgpu = ["slint/renderer-femtovg-wgpu"]
+skia = ["slint/renderer-skia"]

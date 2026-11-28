@@ -1,0 +1,188 @@
+import { Button, LineEdit, ListView, Palette, ScrollView, StandardListView, StandardTableView, Switch } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+import { DataTable } from "../components/data_table.slint";
+
+export struct GalleryListItem {
+    id: int,
+    title: string,
+    category: string,
+}
+
+export component CollectionsPage inherits ScrollView {
+    in property <[GalleryListItem]> list-items;
+    in property <int> total-item-count: 0;
+    in property <int> visible-item-count: 0;
+    in-out property <string> filter-query: "";
+    in-out property <string> selected-item-label: "（未選択）";
+
+    in property <[StandardListViewItem]> standard-list-items;
+    in-out property <int> standard-list-current: 0;
+
+    in property <[[StandardListViewItem]]> table-rows;
+    in-out property <int> table-current-row: -1;
+    in property <string> table-sort-status: "ソートなし（ヘッダをクリックして昇順・降順切替）";
+    property <bool> show-std-table-ref: false;
+
+    callback set-item-count(int);
+    callback filter-changed(string);
+    callback add-item();
+    callback sort-table-ascending(int);
+    callback sort-table-descending(int);
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "仮想化 ListView（大量データ・リアルタイム検索フィルタ）";
+            subtitle: "表示領域（ビューポート）内の要素のみ生成し、10,000 件でも軽快にスクロール";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Button { text: "100 件"; clicked => { root.set-item-count(100); } }
+                Button { text: "1,000 件"; clicked => { root.set-item-count(1000); } }
+                Button { text: "10,000 件"; primary: true; clicked => { root.set-item-count(10000); } }
+                Button { text: "+ 末尾に追加"; clicked => { root.add-item(); } }
+            }
+
+            LineEdit {
+                placeholder-text: "キーワードで絞り込み（例: Performance, UI, #0042）";
+                text <=> root.filter-query;
+                edited(val) => { root.filter-changed(val); }
+            }
+
+            Text {
+                text: "表示件数: " + root.visible-item-count + " / " + root.total-item-count + " 件  |  選択中: " + root.selected-item-label;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+
+            Rectangle {
+                height: 185px;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+                border-radius: Theme.radius-sm;
+                background: Palette.background;
+
+                ListView {
+                    for item in root.list-items : Rectangle {
+                        height: 32px;
+                        background: touch.has-hover ? Theme.surface : transparent;
+
+                        touch := TouchArea {
+                            clicked => {
+                                root.selected-item-label = "#" + item.id + " [" + item.category + "] " + item.title;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Theme.space-sm;
+                            padding-right: Theme.space-sm;
+                            spacing: Theme.space-sm;
+
+                            Text {
+                                text: "#" + item.id;
+                                width: 64px;
+                                font-weight: 600;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "[" + item.category + "]";
+                                width: 110px;
+                                font-size: Theme.font-caption;
+                                color: Theme.text-primary;
+                                opacity: 0.78;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: item.title;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "StandardListView（デフォルト行付き簡易リスト）";
+            subtitle: "StandardListViewItem 配列を渡すだけでキーボード操作・選択表示を備えた標準リスト";
+            api-tag: "std-widgets.slint";
+
+            Text {
+                text: "選択インデックス: " + root.standard-list-current;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+
+            Rectangle {
+                height: 135px;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+                border-radius: Theme.radius-sm;
+                background: Palette.background;
+                clip: true;
+
+                StandardListView {
+                    model: root.standard-list-items;
+                    current-item <=> root.standard-list-current;
+                }
+            }
+        }
+
+        SectionCard {
+            title: "DataTable（ListView ベース独自実装 + Rust SortModel 連携）";
+            subtitle: "Slint 標準 StandardTableView の Fluent スタイル右端 6px ズレを解消した実践テーブル部品";
+            api-tag: "Custom + SortModel";
+
+            Text {
+                text: root.table-sort-status;
+                font-size: Theme.font-caption;
+                color: Theme.text-primary;
+            }
+
+            DataTable {
+                height: 210px;
+                columns: [
+                    { title: "コンポーネント名", min-width: 180px, horizontal-stretch: 2 },
+                    { title: "カテゴリ", min-width: 120px, horizontal-stretch: 1 },
+                    { title: "サイズ (KB)", min-width: 100px, horizontal-stretch: 0.8 },
+                    { title: "検証ステータス", min-width: 150px, horizontal-stretch: 1.5 },
+                ];
+                rows: root.table-rows;
+                current-row <=> root.table-current-row;
+
+                sort-ascending(col) => { root.sort-table-ascending(col); }
+                sort-descending(col) => { root.sort-table-descending(col); }
+            }
+
+            Switch {
+                text: "比較参考: 標準 StandardTableView（Fluent 1.19.1）を展開表示する";
+                checked <=> root.show-std-table-ref;
+            }
+
+            if root.show-std-table-ref : StandardTableView {
+                height: 200px;
+                columns: [
+                    { title: "コンポーネント名", min-width: 180px, horizontal-stretch: 2 },
+                    { title: "カテゴリ", min-width: 120px, horizontal-stretch: 1 },
+                    { title: "サイズ (KB)", min-width: 100px, horizontal-stretch: 0.8 },
+                    { title: "検証ステータス", min-width: 150px, horizontal-stretch: 1.5 },
+                ];
+                rows: root.table-rows;
+                current-row <=> root.table-current-row;
+
+                sort-ascending(col) => { root.sort-table-ascending(col); }
+                sort-descending(col) => { root.sort-table-descending(col); }
+            }
+        }
+    }
+}

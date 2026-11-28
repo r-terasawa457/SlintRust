@@ -1,0 +1,101 @@
+import { Button, Date, DatePickerPopup, ScrollView, Switch, Time, TimePickerPopup } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SectionCard } from "../components/section_card.slint";
+
+export component PickersPage inherits ScrollView {
+    property <Date> selected-date: { year: 2026, month: 11, day: 28 };
+    property <string> date-status: "2026-11-28（初期値）";
+
+    property <Time> selected-time: { hour: 14, minute: 30, second: 0 };
+    property <bool> use-24h: true;
+    property <string> time-status: "14:30（初期値）";
+
+    date-picker := DatePickerPopup {
+        x: 160px;
+        y: 80px;
+        title: "日付を選択";
+        date: root.selected-date;
+
+        accepted(d) => {
+            root.selected-date = d;
+            root.date-status = d.year + "-" + d.month + "-" + d.day + "（確定）";
+        }
+        canceled => {
+            root.date-status = "キャンセルされました（現在値: " + root.selected-date.year + "-" + root.selected-date.month + "-" + root.selected-date.day + "）";
+        }
+    }
+
+    time-picker := TimePickerPopup {
+        x: 180px;
+        y: 80px;
+        title: "時刻を選択";
+        time: root.selected-time;
+        use-24-hour-format: root.use-24h;
+
+        accepted(t) => {
+            root.selected-time = t;
+            root.time-status = t.hour + ":" + (t.minute < 10 ? "0" : "") + t.minute + "（確定）";
+        }
+        canceled => {
+            root.time-status = "キャンセルされました（現在値: " + root.selected-time.hour + ":" + (root.selected-time.minute < 10 ? "0" : "") + root.selected-time.minute + "）";
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+
+        SectionCard {
+            title: "DatePickerPopup（カレンダー日付ピッカー）";
+            subtitle: "PopupWindow ベースの日付選択ダイアログ（Date 構造体: year / month / day）";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                Button {
+                    text: "DatePickerPopup を開く";
+                    primary: true;
+                    clicked => { date-picker.show(); }
+                }
+
+                Text {
+                    text: "選択日: " + root.date-status;
+                    font-size: Theme.font-body;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        SectionCard {
+            title: "TimePickerPopup（時刻ピッカー）";
+            subtitle: "時計ダイヤル／直接入力切替対応（Time 構造体: hour / minute / second）";
+            api-tag: "std-widgets.slint";
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                alignment: start;
+
+                Button {
+                    text: "TimePickerPopup を開く";
+                    primary: true;
+                    clicked => { time-picker.show(); }
+                }
+
+                Switch {
+                    text: "24 時間表記";
+                    checked <=> root.use-24h;
+                }
+            }
+
+            Text {
+                text: "選択時刻: " + root.time-status;
+                font-size: Theme.font-body;
+                color: Theme.text-primary;
+            }
+        }
+    }
+}

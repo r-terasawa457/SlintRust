@@ -1,0 +1,152 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export struct DataTableColumn {
+    title: string,
+    min-width: length,
+    horizontal-stretch: float,
+}
+
+export component DataTable inherits Rectangle {
+    in property <[DataTableColumn]> columns;
+    in property <[[StandardListViewItem]]> rows;
+    in-out property <int> current-row: -1;
+    out property <int> sort-column: -1;
+    out property <bool> sort-is-ascending: true;
+
+    callback sort-ascending(int);
+    callback sort-descending(int);
+
+    background: Palette.background;
+    border-width: 1px;
+    border-color: Theme.surface-border;
+    border-radius: Theme.radius-sm;
+    clip: true;
+    accessible-role: table;
+    accessible-label: "DataTable";
+
+    VerticalLayout {
+        // Full-width header bar (no right-edge gap)
+        Rectangle {
+            height: 38px;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                for col[col-idx] in root.columns : Rectangle {
+                    min-width: col.min-width;
+                    horizontal-stretch: col.horizontal-stretch;
+                    background: header-touch.has-hover ? Palette.background : transparent;
+                    border-radius: 4px;
+                    accessible-role: button;
+                    accessible-label: col.title;
+                    accessible-action-default => { header-touch.clicked(); }
+
+                    header-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.sort-column == col-idx && root.sort-is-ascending) {
+                                root.sort-is-ascending = false;
+                                root.sort-descending(col-idx);
+                            } else {
+                                root.sort-column = col-idx;
+                                root.sort-is-ascending = true;
+                                root.sort-ascending(col-idx);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 4px;
+
+                        Text {
+                            text: col.title;
+                            font-size: Theme.font-caption;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            opacity: 0.85;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.sort-column == col-idx : Text {
+                            text: root.sort-is-ascending ? "▲" : "▼";
+                            font-size: 10px;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full-width 1px divider spanning edge-to-edge
+        Rectangle {
+            height: 1px;
+            background: Theme.surface-border;
+        }
+
+        // Scrollable virtualized body
+        ListView {
+            vertical-stretch: 1;
+
+            for row[row-idx] in root.rows : Rectangle {
+                height: 34px;
+                accessible-role: button;
+                accessible-label: row.length > 0 ? row[0].text : "Row";
+                accessible-action-default => { row-touch.clicked(); }
+                background: row-idx == root.current-row
+                    ? Theme.accent.with-alpha(0.16)
+                    : (row-touch.has-hover
+                        ? Theme.accent.with-alpha(0.08)
+                        : (mod(row-idx, 2) == 0 ? Palette.background : Theme.surface));
+
+                row-touch := TouchArea {
+                    clicked => {
+                        root.current-row = row-idx;
+                    }
+                }
+
+                // Selected row left indicator
+                if row-idx == root.current-row : Rectangle {
+                    x: 2px;
+                    y: (parent.height - self.height) / 2;
+                    width: 3px;
+                    height: 16px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 16px;
+                    spacing: 8px;
+
+                    for cell[col-idx] in row : Rectangle {
+                        min-width: root.columns[col-idx].min-width;
+                        horizontal-stretch: root.columns[col-idx].horizontal-stretch;
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+
+                            Text {
+                                text: cell.text;
+                                font-size: Theme.font-body;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
