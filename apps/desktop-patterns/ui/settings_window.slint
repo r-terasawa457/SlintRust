@@ -1,0 +1,173 @@
+import { Button, LineEdit, Palette, SpinBox, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component SettingsWindow inherits Window {
+    title: "設定 — SlintRust Desktop Patterns";
+    preferred-width: 500px;
+    preferred-height: 440px;
+    min-width: 440px;
+    min-height: 390px;
+    background: Palette.background;
+
+    in-out property <int> theme-index: 0; // 0: System, 1: Light, 2: Dark
+    in-out property <bool> auto-save-enabled: true;
+    in-out property <int> max-recent-files: 5;
+    in property <string> settings-path: "";
+    in property <string> window-size-label: "1060 x 700 px (論理サイズ)";
+    in property <string> save-feedback: "設定は TOML 形式で原子的保存されます";
+
+    callback theme-selected(int);
+    callback auto-save-toggled(bool);
+    callback max-recent-changed(int);
+    callback save-now-clicked();
+    callback reset-clicked();
+    callback close-clicked();
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+
+        Text {
+            text: "アプリケーション設定（TOML 永続化）";
+            font-size: Theme.font-title;
+            font-weight: 700;
+            color: Theme.text-primary;
+        }
+
+        // Theme section
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.surface-border;
+            border-radius: Theme.radius-md;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-sm;
+
+                Text {
+                    text: "外観テーマ（全ウィンドウへリアルタイム同期）";
+                    font-size: Theme.font-subtitle;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    alignment: start;
+
+                    Button {
+                        text: "System";
+                        primary: root.theme-index == 0;
+                        clicked => {
+                            root.theme-index = 0;
+                            root.theme-selected(0);
+                        }
+                    }
+                    Button {
+                        text: "Light";
+                        primary: root.theme-index == 1;
+                        clicked => {
+                            root.theme-index = 1;
+                            root.theme-selected(1);
+                        }
+                    }
+                    Button {
+                        text: "Dark";
+                        primary: root.theme-index == 2;
+                        clicked => {
+                            root.theme-index = 2;
+                            root.theme-selected(2);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Persistence options
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.surface-border;
+            border-radius: Theme.radius-md;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-sm;
+
+                Switch {
+                    text: "変更時に設定ファイルへ自動保存する";
+                    checked <=> root.auto-save-enabled;
+                    toggled => { root.auto-save-toggled(self.checked); }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-md;
+                    alignment: start;
+
+                    Text {
+                        text: "最近のファイル履歴の上限件数:";
+                        font-size: Theme.font-body;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 20;
+                        value <=> root.max-recent-files;
+                        edited(val) => { root.max-recent-changed(val); }
+                    }
+                }
+
+                Text {
+                    text: "設定ファイルパス（OS 標準設定ディレクトリ / 環境変数上書き対応）:";
+                    font-size: Theme.font-caption;
+                    color: Theme.text-primary;
+                    opacity: 0.78;
+                }
+
+                LineEdit {
+                    text: root.settings-path;
+                    read-only: true;
+                }
+
+                Text {
+                    text: "記憶中のウィンドウサイズ: " + root.window-size-label;
+                    font-size: Theme.font-caption;
+                    color: Theme.text-primary;
+                    opacity: 0.78;
+                }
+            }
+        }
+
+        Text {
+            text: root.save-feedback;
+            font-size: Theme.font-caption;
+            color: Theme.text-primary;
+            opacity: 0.82;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            alignment: end;
+
+            Button {
+                text: "初期値にリセット";
+                clicked => { root.reset-clicked(); }
+            }
+            Button {
+                text: "今すぐ保存";
+                primary: true;
+                clicked => { root.save-now-clicked(); }
+            }
+            Button {
+                text: "閉じる";
+                clicked => { root.close-clicked(); }
+            }
+        }
+    }
+}

@@ -37,3 +37,6 @@ Slint・Rust・デスクトップ GUI 開発を学ぶ過程で登場する主要
 | StatusNotifierItem | Linux / KDE | Linux デスクトップ環境でシステムトレイアイコンを表示するためのモダン仕様（KDE Plasma の KStatusNotifierItem 等） |
 | LTO (Link-Time Optimization) | Rust / 性能 | リンク時にクレート境界を越えて不要コード削除やインライン化を行う最適化（`thin` / `fat`）。バイナリサイズ削減に有効 |
 | `VmRSS` / `VmHWM` | Linux / 性能 | `/proc/<pid>/status` が示す物理メモリ実使用量（Resident Set Size）とそのピーク値（High Water Mark） |
+| XDG Desktop Portal | Linux / プラットフォーム | Linux デスクトップ（KDE / GNOME 等）で D-Bus 経由により OS ネイティブのファイルダイアログ等を呼び出す標準仕様 |
+| 原子的ファイル保存（Atomic Save） | 設計 / 永続化 | 一時ファイルへ書き出し・フラッシュした後に `rename` で置換することで、途中クラッシュによる設定ファイル破損を防ぐ手法 |
+| 単方向データフロー | アーキテクチャ | UI から `AppCommand` を送り、状態更新・非同期結果を `AppEvent` として UI へ戻す一方向の更新設計 |

@@ -23,3 +23,18 @@
   export PATH="$HOME/.cargo/bin:$PATH"
   cargo run --offline -p ui-gallery -- --snapshot _agents/working/snapshots
   ```
+- マルチウィンドウアプリ（`apps/desktop-patterns`）では、`Platform::create_window_adapter` 呼び出しごとに新しい `MinimalSoftwareWindow` を生成・保持する `MultiWindowHeadlessPlatform` を用いることで、1 プロセス内で複数ウィンドウ（メイン・設定・インスペクタ・確認ダイアログ）を個別に PNG 出力できる。
+  ```bash
+  export PATH="$HOME/.cargo/bin:$PATH"
+  SLINTRUST_CONFIG_PATH=_agents/working/test-settings.toml cargo run --offline -p desktop-patterns -- --snapshot _agents/working/snapshots-p32
+  ```
+
+## 5. `skia` / `wgpu` レンダラのビルド特性（Phase 3-1 確認済）
+- `wgpu`（`renderer-femtovg-wgpu`）は純 Rust 完結で追加の C/C++ パッケージ不要。Intel Iris Xe + Mesa Vulkan 上の Wayland でそのまま動作する。
+- `skia`（`renderer-skia`）は `x86_64-unknown-linux-gnu` で `skia-bindings 0.157.0` が GitHub Releases からプリビルドバイナリを自動ダウンロードするため、**ネットワーク接続があれば `clang` / `cmake` / `ninja` 未導入でも 1〜2 分でビルド可能**。ただしオフラインビルド時はソースビルドへフォールバックして失敗する点に注意。
+- `SLINT_BACKEND=winit-skia-vulkan` を指定するには `slint/renderer-skia-vulkan` feature が別途必要（`renderer-skia` のみだと FemtoVG へフォールバック警告が出る）。
+
+## 6. `rfd 0.17.2`（XDG Portal）と設定テスト分離（Phase 3-2 確認済）
+- Kubuntu 26.04.1 LTS には `libgtk-3-dev` が未導入だが、`xdg-desktop-portal` / `xdg-desktop-portal-kde` が標準導入されている。
+- `rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland", "common-controls-v6"] }` + `slint` の `raw-window-handle-06` により、GTK3 開発ヘッダなしで Wayland 親ウィンドウ指定（`set_parent`）付きネイティブダイアログをビルドできる（`rfd 0.17.2` に `tokio` feature は存在しない）。
+- `apps/desktop-patterns` の `--snapshot` や `--perf-probe` 実行時は必ず `SLINTRUST_CONFIG_PATH=_agents/working/...` を指定し、ユーザーの実ホーム設定（`~/.config/desktoppatterns/settings.toml`）を汚さないこと。

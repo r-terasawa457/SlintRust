@@ -92,6 +92,8 @@ SlintRust/
 
 ## 4. 今後の高度化に向けた拡張ポイント（Phase 3+）
 
-- **状態管理の高度化**: `main.rs` のコールバック配線が増えた段階で、`AppState` / コマンドディスパッチャ層や `crates/` へのドメインロジック分離を導入する。
-- **非同期ランタイム統合**: `std::thread` から `tokio` ランタイム連携（ファイル I/O・HTTP・キャンセル安全パターン）へ拡張する。
-- **実践デスクトップ機能**: `rfd` による非同期ファイルダイアログ、`SystemTrayIcon`、マルチウィンドウ、設定永続化、日本語検索・データ編集フォーム等の実践パターンを段階的に追加する。
+> **Phase 3-2 実装・検証済み**: 以下の実践パターン（2 層 Workspace 分離、`AppState` / `AppCommand` / `AppEvent`、`tokio` 即時キャンセル、`rfd` 非同期ファイルダイアログ、TOML 原子的設定永続化、マルチウィンドウ管理）は、Phase 2 とは独立した新規リファレンスアプリ（`crates/app-core` + `apps/desktop-patterns`）として実装・検証済みである。詳細は [実践デスクトップアプリ設計パターン](desktop-app-architecture-patterns.md) および [ネイティブファイルダイアログと OS 標準設定パス](../05-platform/native-file-dialog-and-config-paths.md) を参照。
+
+- **状態管理の高度化**: `crates/app-core` へのドメインロジック・`AppState` / コマンド分離を実施済み。
+- **非同期ランタイム統合**: `tokio` ランタイム連携・`watch` チャネル即時キャンセルを実装済み。
+- **実践デスクトップ機能**: `rfd` 非同期ファイルダイアログ、マルチウィンドウ、TOML 原子的設定永続化を実装済み。今後は HTTP / ローカル DB 連携等の業務バックエンド統合へ発展させる。

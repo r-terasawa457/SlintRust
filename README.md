@@ -27,6 +27,9 @@ cargo test --workspace
 # UI 見本市アプリの起動（既定: winit-femtovg）
 cargo run -p ui-gallery
 
+# 実践デスクトップアプリパターン（Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ）
+cargo run -p desktop-patterns
+
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
 SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
 
@@ -51,8 +54,11 @@ SlintRust/
 │   ├── history/       # プロジェクト起点プロンプト・設計決定ログ
 │   ├── knowledge/     # エージェント向け運用ノウハウ
 │   └── working/       # 一時作業用（.gitignore 対象）
+├── crates/
+│   └── app-core/      # Phase 3-2: Slint 非依存ドメイン・AppState・TOML 永続化・Tokio 非同期タスク層
 ├── apps/
-│   └── ui-gallery/    # Phase 2/3: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
+│   ├── ui-gallery/        # Phase 2/3-1: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
+│   └── desktop-patterns/  # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 └── docs/              # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）

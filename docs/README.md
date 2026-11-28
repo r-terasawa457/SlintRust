@@ -29,8 +29,9 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [デスクトップ GUI 開発の主流手法と多角的比較](01-landscape/desktop-gui-comparison.md) (`researched`)
 - [Slint + Rust の概要・位置づけ・強み・欠点・ライセンス詳細](01-landscape/slint-rust-positioning.md) (`researched`)
 
-### 02. アーキテクチャ（Phase 2）
+### 02. アーキテクチャ（Phase 2 / Phase 3-2）
 - [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
+- [実践デスクトップアプリ設計パターン（AppState・Tokio・設定永続化・マルチウィンドウ）](02-architecture/desktop-app-architecture-patterns.md) (`verified`)
 
 ### 03. UI/UX・日本語環境（Phase 2）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
@@ -40,8 +41,9 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [バイナリサイズ最適化と Cargo プロファイル・Feature 削減の実測](04-performance/binary-size-and-profile-optimization.md) (`verified`)
 - [描画レンダラ実機比較と 10,000 件リスト・ランタイムベンチマーク](04-performance/renderer-and-runtime-benchmarks.md) (`verified`)
 
-### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1）
+### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1 / Phase 3-2）
 - [開発環境セットアップ（Kubuntu 26.04 LTS 実機検証済 / Windows 11 準備）](05-platform/dev-environment-setup.md) (`verified`)
+- [ネイティブファイルダイアログ（rfd）と OS 標準設定パス（directories）・実機コスト計測](05-platform/native-file-dialog-and-config-paths.md) (`verified`)
 
 ### ADR（設計・運用判断）
 - [0001: リポジトリ構成・運用ルール・ライセンス方針](adr/0001-repository-structure-and-licensing.md) (`verified`)
@@ -50,7 +52,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Phase 3-2 / クロスプラットフォーム検証予定）
-- 実践デスクトップアプリ機能＆アーキテクチャ高度化（`tokio` 非同期 I/O、`rfd` ファイルダイアログ、設定永続化、マルチウィンドウ、`AppState` 分離）
-- Kubuntu 26 LTS での HiDPI 分数スケーリング・OS ダークモード自動追従・スクリーンリーダー（Orca / AccessKit）検証
-- Windows 11 実機でのビルド・動作確認・4 レンダラ計測と OS 間差異の追記
+## 次のステップ（Phase 3-3 / クロスプラットフォーム検証予定）
+- Kubuntu 26 LTS での HiDPI 分数スケーリング・OS ダークモード自動追従・`rfd` KDE ファイルダイアログ対話確認・スクリーンリーダー（Orca / AccessKit）検証
+- Windows 11 実機でのビルド・動作確認（`ui-gallery` / `desktop-patterns`）・4 レンダラ計測と OS 間差異の追記

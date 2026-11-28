@@ -22,12 +22,17 @@ tags: ["references", "sources"]
 | Slint 公式ブログ | https://slint.dev/blog | 公式ブログ | 2026-11-28 | v1.15〜v1.19 の新機能・アーキテクチャ解説 |
 | Slint Pricing / Licensing | https://slint.dev/pricing | 公式ライセンス | 2026-11-28 | トリプルライセンス（GPLv3 / Royalty-Free / Commercial）詳細 |
 
-## Rust・アクセシビリティ公式
+## Rust・アクセシビリティ・デスクトップ基盤公式
 
 | タイトル | URL | 種別 | 最終確認日 | メモ |
 | :--- | :--- | :--- | :--- | :--- |
 | Rust 公式サイト | https://www.rust-lang.org/ | 公式 | 2026-11-28 | ツールチェーン・ドキュメント入口 |
 | AccessKit 公式サイト | https://accesskit.dev/ | 公式 | 2026-11-28 | クロスプラットフォーム・アクセシビリティ基盤（Slint / egui 等が採用） |
+| Tokio 公式サイト | https://tokio.rs/ | 公式 | 2026-11-29 | Rust 非同期ランタイム（`rt-multi-thread`, `sync::watch`, `tokio::fs` 等） |
+| rfd (Rusty File Dialogs) | https://docs.rs/rfd/ | 公式ドキュメント | 2026-11-29 | クロスプラットフォーム・ネイティブファイルダイアログ（Linux `xdg-portal` / Win32） |
+| directories クレート | https://docs.rs/directories/ | 公式ドキュメント | 2026-11-29 | `ProjectDirs` による XDG / Windows Known Folders 標準パス解決 |
+| Serde / toml | https://serde.rs/ | 公式 | 2026-11-29 | Rust 設定ファイルシリアライズ・デシリアライズ標準 |
+| XDG Desktop Portal 仕様 | https://flatpak.github.io/xdg-desktop-portal/ | 公式仕様 | 2026-11-29 | Linux Wayland / KDE / GNOME のネイティブダイアログ連携 D-Bus 仕様 |
 
 ## 比較対象（他デスクトップ GUI フレームワーク等）
 

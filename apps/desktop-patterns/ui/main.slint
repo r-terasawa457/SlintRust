@@ -1,0 +1,465 @@
+import { AboutSlint, Button, ListView, Palette, ProgressIndicator, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SettingsWindow } from "settings_window.slint";
+import { InspectorWindow, LogRowItem } from "inspector_window.slint";
+
+export { SettingsWindow, InspectorWindow, LogRowItem }
+
+export component ConfirmCloseDialog inherits Window {
+    title: "未保存の変更があります";
+    preferred-width: 440px;
+    preferred-height: 176px;
+    min-width: 400px;
+    min-height: 160px;
+    background: Palette.background;
+
+    in property <string> document-label: "（無題ドキュメント）";
+
+    callback save-and-close();
+    callback discard-and-close();
+    callback cancel-close();
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+
+        Text {
+            text: "未保存の変更を保存してから終了しますか？";
+            font-size: Theme.font-subtitle;
+            font-weight: 700;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "対象: " + root.document-label + "\n保存せずに閉じると編集中の内容は失われます。";
+            font-size: Theme.font-body;
+            color: Theme.text-primary;
+            opacity: 0.85;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            alignment: end;
+
+            Button {
+                text: "キャンセル";
+                clicked => { root.cancel-close(); }
+            }
+            Button {
+                text: "破棄して終了";
+                clicked => { root.discard-and-close(); }
+            }
+            Button {
+                text: "保存して終了";
+                primary: true;
+                clicked => { root.save-and-close(); }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "SlintRust Desktop Patterns — 実践ワークベンチ (Phase 3-2)";
+    preferred-width: 1060px;
+    preferred-height: 700px;
+    min-width: 820px;
+    min-height: 540px;
+    background: Palette.background;
+
+    in-out property <int> theme-index: 0; // 0: System, 1: Light, 2: Dark
+    in property <string> current-file-label: "（無題ドキュメント）";
+    in property <bool> editor-dirty: false;
+    in-out property <string> editor-text: "";
+    in property <string> editor-stats-label: "0 文字 | 0 行 | 0 語 | 0 bytes";
+
+    in property <bool> job-running: false;
+    in property <float> job-progress: 0.0;
+    in property <string> job-status-label: "待機中（Tokio 非同期タスク未実行）";
+
+    in property <[string]> recent-files;
+    in property <string> status-banner: "準備完了";
+
+    callback open-file-clicked();
+    callback save-clicked();
+    callback save-as-clicked();
+    callback open-recent-file(string);
+    callback clear-recent-files();
+    callback editor-text-edited(string);
+    callback start-job-clicked();
+    callback scan-folder-clicked();
+    callback cancel-job-clicked();
+    callback theme-selected(int);
+    callback open-settings-clicked();
+    callback open-inspector-clicked();
+    callback quit-clicked();
+
+    public function apply-theme-index(mode: int) {
+        root.theme-index = mode;
+        if (mode == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (mode == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    MenuBar {
+        Menu {
+            title: "ファイル";
+            MenuItem {
+                title: "開く (Ctrl+O)...";
+                activated => { root.open-file-clicked(); }
+            }
+            MenuItem {
+                title: "上書き保存 (Ctrl+S)";
+                activated => { root.save-clicked(); }
+            }
+            MenuItem {
+                title: "名前を付けて保存 (Ctrl+Shift+S)...";
+                activated => { root.save-as-clicked(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "終了 (Ctrl+Q)";
+                activated => { root.quit-clicked(); }
+            }
+        }
+        Menu {
+            title: "ウィンドウ";
+            MenuItem {
+                title: "設定ウィンドウを開く (Ctrl+,)";
+                activated => { root.open-settings-clicked(); }
+            }
+            MenuItem {
+                title: "インスペクタ / ログを開く";
+                activated => { root.open-inspector-clicked(); }
+            }
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control) {
+                if (event.text == "o" || event.text == "O") {
+                    root.open-file-clicked();
+                    return accept;
+                }
+                if (event.text == "s" || event.text == "S") {
+                    if (event.modifiers.shift) {
+                        root.save-as-clicked();
+                    } else {
+                        root.save-clicked();
+                    }
+                    return accept;
+                }
+                if (event.text == ",") {
+                    root.open-settings-clicked();
+                    return accept;
+                }
+                if (event.text == "q" || event.text == "Q") {
+                    root.quit-clicked();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Top toolbar
+            Rectangle {
+                height: 54px;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-md;
+                    padding-right: Theme.space-md;
+                    spacing: Theme.space-sm;
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: Theme.space-sm;
+                            Button {
+                                text: "開く";
+                                primary: true;
+                                clicked => { root.open-file-clicked(); }
+                            }
+                            Button {
+                                text: "上書き保存";
+                                enabled: root.editor-dirty;
+                                clicked => { root.save-clicked(); }
+                            }
+                            Button {
+                                text: "別名保存";
+                                clicked => { root.save-as-clicked(); }
+                            }
+                            Button {
+                                text: "設定";
+                                clicked => { root.open-settings-clicked(); }
+                            }
+                            Button {
+                                text: "インスペクタ";
+                                clicked => { root.open-inspector-clicked(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "System";
+                                primary: root.theme-index == 0;
+                                clicked => { root.theme-selected(0); }
+                            }
+                            Button {
+                                text: "Light";
+                                primary: root.theme-index == 1;
+                                clicked => { root.theme-selected(1); }
+                            }
+                            Button {
+                                text: "Dark";
+                                primary: root.theme-index == 2;
+                                clicked => { root.theme-selected(2); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.surface-border; }
+
+            // Main 2-column content area
+            HorizontalLayout {
+                vertical-stretch: 1;
+                padding: Theme.space-md;
+                spacing: Theme.space-md;
+
+                // Left sidebar pane (Tokio async job + Recent files + AboutSlint)
+                VerticalLayout {
+                    width: 286px;
+                    spacing: Theme.space-md;
+
+                    // Tokio Cancellable Job Card
+                    Rectangle {
+                        border-width: 1px;
+                        border-color: Theme.surface-border;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+
+                        VerticalLayout {
+                            padding: Theme.space-md;
+                            spacing: Theme.space-sm;
+
+                            Text {
+                                text: "Tokio 非同期 & spawn_blocking";
+                                font-size: Theme.font-subtitle;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: "watch チャネル即時キャンセル＋spawn_blocking フォルダ解析で UI スレッドを保護します。";
+                                font-size: Theme.font-caption;
+                                color: Theme.text-primary;
+                                opacity: 0.78;
+                                wrap: word-wrap;
+                            }
+
+                            ProgressIndicator {
+                                height: 10px;
+                                progress: root.job-progress;
+                            }
+
+                            Text {
+                                text: root.job-status-label;
+                                font-size: Theme.font-caption;
+                                color: Theme.text-primary;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-sm;
+                                Button {
+                                    text: root.job-running ? "再実行" : "タイマー実行";
+                                    primary: true;
+                                    clicked => { root.start-job-clicked(); }
+                                }
+                                Button {
+                                    text: "即時キャンセル";
+                                    enabled: root.job-running;
+                                    clicked => { root.cancel-job-clicked(); }
+                                }
+                            }
+
+                            Button {
+                                text: "フォルダ解析 (spawn_blocking)...";
+                                clicked => { root.scan-folder-clicked(); }
+                            }
+                        }
+                    }
+
+                    // Recent Files Card
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: Theme.surface-border;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+
+                        VerticalLayout {
+                            padding: Theme.space-md;
+                            spacing: Theme.space-sm;
+
+                            HorizontalLayout {
+                                height: 32px;
+                                Text {
+                                    text: "最近のファイル（永続化）";
+                                    font-size: Theme.font-subtitle;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button {
+                                    text: "クリア";
+                                    clicked => { root.clear-recent-files(); }
+                                }
+                            }
+
+                            if root.recent-files.length == 0 : VerticalLayout {
+                                vertical-stretch: 1;
+                                alignment: start;
+                                Text {
+                                    text: "履歴はありません。「開く」または「保存」で自動記録されます。";
+                                    font-size: Theme.font-caption;
+                                    color: Theme.text-primary;
+                                    opacity: 0.68;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            if root.recent-files.length > 0 : Rectangle {
+                                vertical-stretch: 1;
+                                border-width: 1px;
+                                border-color: Theme.surface-border;
+                                border-radius: Theme.radius-sm;
+                                background: Palette.background;
+                                clip: true;
+
+                                ListView {
+                                    for file_path in root.recent-files : Rectangle {
+                                        height: 30px;
+                                        background: row-touch.has-hover ? Theme.surface : transparent;
+
+                                        row-touch := TouchArea {
+                                            clicked => { root.open-recent-file(file_path); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text {
+                                                text: file_path;
+                                                font-size: Theme.font-caption;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // License attribution card
+                    Rectangle {
+                        height: 124px;
+                        border-width: 1px;
+                        border-color: Theme.surface-border;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding: 8px;
+                            alignment: center;
+                            AboutSlint {
+                                preferred-height: 108px;
+                            }
+                        }
+                    }
+                }
+
+                // Right main editor pane
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-width: 1px;
+                    border-color: Theme.surface-border;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding: Theme.space-md;
+                        spacing: Theme.space-sm;
+
+                        HorizontalLayout {
+                            spacing: Theme.space-sm;
+                            Text {
+                                text: root.current-file-label + (root.editor-dirty ? " *" : "");
+                                font-size: Theme.font-subtitle;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: root.editor-stats-label;
+                                font-size: Theme.font-caption;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TextEdit {
+                            vertical-stretch: 1;
+                            text <=> root.editor-text;
+                            edited => { root.editor-text-edited(self.text); }
+                        }
+                    }
+                }
+            }
+
+            // Bottom status bar
+            Rectangle { height: 1px; background: Theme.surface-border; }
+            Rectangle {
+                height: 30px;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-md;
+                    padding-right: Theme.space-md;
+                    Text {
+                        text: root.status-banner;
+                        font-size: Theme.font-caption;
+                        color: Theme.text-primary;
+                        opacity: 0.85;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

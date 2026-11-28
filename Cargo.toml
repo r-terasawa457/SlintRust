@@ -1,7 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/app-core",
     "apps/ui-gallery",
+    "apps/desktop-patterns",
     "experiments/size-bench",
 ]
 
@@ -14,6 +16,12 @@ authors = ["SlintRust Contributors"]
 [workspace.dependencies]
 slint = "1.19"
 slint-build = "1.19"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+directories = "6"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland", "common-controls-v6"] }
+png = "0.18"
 
 [profile.release-thin]
 inherits = "release"

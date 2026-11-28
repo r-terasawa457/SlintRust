@@ -1,0 +1,17 @@
+[package]
+name = "desktop-patterns"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Phase 3-2 reference Slint + Rust desktop app demonstrating AppState, Tokio async/cancel, rfd dialogs, TOML settings, and multi-window sync"
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+png = { workspace = true }
+rfd = { workspace = true }
+slint = { workspace = true, features = ["raw-window-handle-06"] }
+tokio = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
