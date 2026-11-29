@@ -1,8 +1,8 @@
 ---
 title: "用語集"
 status: researched
-last_updated: "2026-11-28"
-slint_version: "1.19.0"
+last_updated: "2026-11-30"
+slint_version: "1.19.1"
 platforms: ["windows-11", "linux-kubuntu-26"]
 tags: ["references", "glossary"]
 ---
@@ -40,3 +40,13 @@ Slint・Rust・デスクトップ GUI 開発を学ぶ過程で登場する主要
 | XDG Desktop Portal | Linux / プラットフォーム | Linux デスクトップ（KDE / GNOME 等）で D-Bus 経由により OS ネイティブのファイルダイアログ等を呼び出す標準仕様 |
 | 原子的ファイル保存（Atomic Save） | 設計 / 永続化 | 一時ファイルへ書き出し・フラッシュした後に `rename` で置換することで、途中クラッシュによる設定ファイル破損を防ぐ手法 |
 | 単方向データフロー | アーキテクチャ | UI から `AppCommand` を送り、状態更新・非同期結果を `AppEvent` として UI へ戻す一方向の更新設計 |
+| CSD (Client-Side Decoration) | デスクトップ UI | OS の標準タイトルバー（SSD）を使わず、アプリ側が枠・タイトルバー・閉じるボタン等を描画する方式（Slint では `no-frame: true` + `WindowMoveArea` + `resize-border-width` で構築） |
+| Headless UI | UI 設計 | 見た目（スタイル）を持たず、状態管理・キーボード操作・アクセシビリティ挙動のみを提供する UI プリミティブ設計（Radix UI, TanStack Table 等） |
+| Command Palette | UI/UX | `Ctrl+K` 等で呼び出し、検索入力からコマンド実行や画面切替をキーボード完結で行う操作パターン（VS Code, Linear, Raycast 等で普及） |
+| Optimistic UI | UI/UX | 操作結果の確定を待たず即座に画面へ反映し、必要なら「元に戻す（Undo Toast）」や失敗時ロールバックを提供する設計手法 |
+| Tree フラット化（Flattening） | Slint / 性能 | 再帰ツリー構造を Rust 側で「現在展開中の可視ノード配列（深さ・開閉状態付き）」へ平坦化し、Slint 仮想化 `ListView` で高速描画する定番手法 |
+| Focus Trap（フォーカストラップ） | アクセシビリティ | モーダルや Drawer 表示中に、`Tab` 移動が背面コンテンツへ抜けないようフォーカスをオーバーレイ内に閉じ込める制御 |
+| Popover API / CSS Anchor Positioning | Web 標準 | ブラウザ標準の Top Layer ポップオーバー制御（light dismiss 含む）と、アンカー要素基準の位置決め・画面端自動フリップ仕様 |
+| `FlexboxLayout` / Taffy | Slint / レイアウト | Slint 1.18 で導入された Rust 製レイアウトエンジン Taffy ベースの折り返し対応 Flexbox レイアウト |
+| `DataTransfer` | Slint / D&D | Slint の `DragArea` / `DropArea` 間でテキスト・画像・ファイルパス等をやり取りする不透明ペイロード型 |
+| Reduced Motion | アクセシビリティ | 視覚的な動きを減らす OS アクセシビリティ設定。Slint 1.19 はこれを自動検知しアニメーションを抑止できる |

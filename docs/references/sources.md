@@ -1,8 +1,8 @@
 ---
 title: "一次情報リンク集"
 status: researched
-last_updated: "2026-11-28"
-slint_version: "1.19.0"
+last_updated: "2026-11-30"
+slint_version: "1.19.1"
 platforms: ["windows-11", "linux-kubuntu-26"]
 tags: ["references", "sources"]
 ---
@@ -50,5 +50,19 @@ tags: ["references", "sources"]
 | egui GitHub リポジトリ | https://github.com/emilk/egui | 公式リポジトリ | 2026-11-28 | Rust 製 Immediate-mode GUI ライブラリ |
 | GPUI 公式サイト | https://www.gpui.rs/ | 公式 | 2026-11-28 | Zed エディタ発の GPU ネイティブ Rust GUI フレームワーク |
 | Dioxus 公式サイト | https://dioxuslabs.com/ | 公式 | 2026-11-28 | React 風 `rsx!` 採用の Rust クロスプラットフォーム UI |
-| WinUI 3 公式ドキュメント | https://learn.microsoft.com/en-us/windows/apps/winui/winui3/ | 公式ドキュメント | 2026-11-28 | Windows 11 ネイティブ Fluent UI の基準リファレンス |
+| WinUI 3 公式ドキュメント | https://learn.microsoft.com/en-us/windows/apps/winui/winui3/ | 公式ドキュメント | 2026-11-30 | Windows 11 ネイティブ Fluent UI の基準リファレンス |
+| WinUI 3 Controls / Windows Community Toolkit | https://learn.microsoft.com/en-us/windows/apps/design/controls/ | 公式ドキュメント | 2026-11-30 | `NavigationView`・`TreeView`・`TabView`・`TeachingTip` 等および WCT v8 以降の `DataGrid` 移行案内 |
 | GTK 公式サイト | https://www.gtk.org/ | 公式 | 2026-11-28 | Linux ネイティブ GUI ツールキット（GTK4） |
+| GTK4 / Libadwaita API ドキュメント | https://docs.gtk.org/ | 公式ドキュメント | 2026-11-30 | `GtkColumnView`・`AdwNavigationSplitView`・`AdwToastOverlay`・`AdwTabView` 等 |
+| KDE Kirigami 6 / KDE Develop | https://develop.kde.org/ | 公式ドキュメント | 2026-11-30 | Kubuntu 26 LTS / KDE Plasma 6 向けコンポーネント（`PageRow`, `OverlayDrawer`, `InlineMessage`, `FormLayout`）および HIG |
+
+## 比較対象（Web 標準・モダン Web UI エコシステム）
+
+| タイトル | URL | 種別 | 最終確認日 | メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| MDN Web Docs（HTML/CSS UI 標準） | https://developer.mozilla.org/ | 公式仕様・解説 | 2026-11-30 | `<dialog>`・Popover API・CSS Anchor Positioning・`<details>`・`<datalist>`・Container Queries |
+| Material UI (MUI / MUI X) | https://mui.com/ | 公式ドキュメント | 2026-11-30 | Core（`Autocomplete`, `Drawer`, `Snackbar`, `Stepper`）および MUI X（`DataGrid`, `TreeView`, `DateRangePicker`） |
+| Fluent UI React v9 | https://react.fluentui.dev/ | 公式ドキュメント | 2026-11-30 | Microsoft Fluent 2 Web 実装（`DataGrid`, `Tree`, `Combobox`, `Toast`, `MessageBar`, `TagPicker`） |
+| Ant Design Components | https://ant.design/components/overview/ | 公式ドキュメント | 2026-11-30 | 業務・管理画面系高密度 UI（`Table`, `Tree`, `TreeSelect`, `Transfer`, `Cascader`, `Segmented`, `Tour`） |
+| Radix UI / shadcn/ui | https://ui.shadcn.com/ | 公式ドキュメント | 2026-11-30 | Headless プリミティブ + コピー所有型 UI（`Command`, `Sheet`, `HoverCard`, `Resizable`, `Sonner`） |
+| TanStack Table | https://tanstack.com/table/ | 公式ドキュメント | 2026-11-30 | Web 実務デファクトのヘッドレス DataGrid エンジン |
