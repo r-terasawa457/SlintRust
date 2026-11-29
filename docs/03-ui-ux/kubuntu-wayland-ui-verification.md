@@ -77,10 +77,12 @@ cargo run -p ui-gallery -- --snapshot _agents/working/snapshots
 
 ---
 
-## 4. 今後の確認項目（Windows 11 / Phase 3）
+## 4. 今後の確認項目（Windows 11 / Phase 3-3 進捗）
 
-- [ ] Windows 11 実機での MS-IME 変換・インライン入力・フォント描画確認
-- [ ] Kubuntu 26 LTS / Windows 11 での HiDPI・分数スケーリング（125% / 150%）確認
-- [ ] OS ダークモード切替（`ColorScheme.unknown`）の実機自動追従確認
-- [ ] AccessKit を介したスクリーンリーダー（Windows ナレーター / Linux Orca）の操作確認
-- [ ] Phase 3 でのカスタム TableView コンポーネント設計・検証
+> Linux（Kubuntu 26.04 LTS / KDE Wayland）での HiDPI 分数スケーリング・OS ダークモード自動追従・AccessKit/AT-SPI2 実機検証の詳細結果は [HiDPI 分数スケーリング・OS ダークモード自動追従・AccessKit/AT-SPI2 実機検証](hidpi-theme-accessibility-verification.md) を参照。
+
+- [x] Kubuntu 26 LTS での HiDPI・分数スケーリング（115% 実モニタ & 125% / 150% / 200%）実機プローブ＆視覚確認（Phase 3-3 完了）
+- [x] OS ダークモード・KDE アクセント色連動（XDG Desktop Portal `org.freedesktop.appearance` / `ColorScheme.unknown`）実機プローブ＆KDE 外観 Light ↔ Dark ライブ切替確認（Phase 3-3 完了）
+- [x] AccessKit → AT-SPI2 アクセシビリティツリー実機検査（`ui-gallery` 63 ノード / `desktop-patterns` 32 ノード）＆Linux Orca 実音声読み上げ確認（Phase 3-3 完了）
+- [ ] Windows 11 実機での MS-IME 変換・インライン入力・フォント描画・HiDPI・ダークモード・ナレーター確認
+- [x] カスタム DataTable コンポーネント設計・検証（`apps/ui-gallery/ui/components/data_table.slint` 実装・視覚確認済）

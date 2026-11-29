@@ -32,7 +32,9 @@ tags: ["references", "sources"]
 | rfd (Rusty File Dialogs) | https://docs.rs/rfd/ | 公式ドキュメント | 2026-11-29 | クロスプラットフォーム・ネイティブファイルダイアログ（Linux `xdg-portal` / Win32） |
 | directories クレート | https://docs.rs/directories/ | 公式ドキュメント | 2026-11-29 | `ProjectDirs` による XDG / Windows Known Folders 標準パス解決 |
 | Serde / toml | https://serde.rs/ | 公式 | 2026-11-29 | Rust 設定ファイルシリアライズ・デシリアライズ標準 |
-| XDG Desktop Portal 仕様 | https://flatpak.github.io/xdg-desktop-portal/ | 公式仕様 | 2026-11-29 | Linux Wayland / KDE / GNOME のネイティブダイアログ連携 D-Bus 仕様 |
+| XDG Desktop Portal 仕様 | https://flatpak.github.io/xdg-desktop-portal/ | 公式仕様 | 2026-11-29 | Linux Wayland / KDE / GNOME のネイティブダイアログ・Settings（`color-scheme` / `accent-color`）連携 D-Bus 仕様 |
+| Wayland `wp_fractional_scale_v1` | https://wayland.app/protocols/fractional-scale-v1 | 公式仕様 | 2026-11-29 | Wayland コンポジタの分数スケーリング（115%/125%/150% 等）プロトコル仕様 |
+| AT-SPI2 (freedesktop.org) | https://www.freedesktop.org/wiki/Accessibility/AT-SPI2/ | 公式仕様 | 2026-11-29 | Linux D-Bus アクセシビリティ基盤（`accesskit_unix` / Orca 連携） |
 
 ## 比較対象（他デスクトップ GUI フレームワーク等）
 

@@ -88,8 +88,8 @@ impl AppSettings {
 
     pub fn set_window_size(&mut self, width: f32, height: f32) {
         if width.is_finite() && height.is_finite() && width > 100.0 && height > 100.0 {
-            self.window_width = width.clamp(820.0, 3840.0);
-            self.window_height = height.clamp(540.0, 2160.0);
+            self.window_width = width.round().clamp(820.0, 3840.0);
+            self.window_height = height.round().clamp(540.0, 2160.0);
         }
     }
 }

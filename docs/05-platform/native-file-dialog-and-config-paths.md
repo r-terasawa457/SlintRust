@@ -89,7 +89,8 @@ slint = { workspace = true, features = ["raw-window-handle-06"] }
 
 ---
 
-## 4. 未検証項目（実機対話・Windows 11）
+## 4. 確認済み事項と未検証項目（実機対話・Windows 11）
 
-- [ ] Kubuntu 26.04 LTS（KDE Wayland）上での `rfd::AsyncFileDialog` 対話操作確認（KDE ファイル選択ダイアログの実際の表示・日本語ファイル名の読み書き・親ウィンドウとのフォーカス挙動）
+- [x] D-Bus `org.freedesktop.portal.Desktop` における `org.freedesktop.portal.FileChooser` / `org.freedesktop.portal.Settings` の稼働確認（Phase 3-3 実機確認済、詳細は [HiDPI・ダークモード・AccessKit/AT-SPI2 実機検証](../03-ui-ux/hidpi-theme-accessibility-verification.md) 参照）
+- [x] Kubuntu 26.04 LTS（KDE Wayland）上での `rfd::AsyncFileDialog` 対話操作確認（KDE ファイル選択ダイアログ表示・日本語ファイル名読み書き・フォルダ解析・キャンセル時の親ウィンドウフォーカス復帰すべて実機確認済）
 - [ ] Windows 11 実機での `rfd` Win32 ファイルダイアログ表示・`%APPDATA%` への TOML 原子的保存・`desktop-patterns` ビルドおよび RSS 計測

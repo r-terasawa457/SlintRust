@@ -33,8 +33,9 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
 - [実践デスクトップアプリ設計パターン（AppState・Tokio・設定永続化・マルチウィンドウ）](02-architecture/desktop-app-architecture-patterns.md) (`verified`)
 
-### 03. UI/UX・日本語環境（Phase 2）
+### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
+- [HiDPI 分数スケーリング・OS ダークモード自動追従・AccessKit/AT-SPI2 実機検証](03-ui-ux/hidpi-theme-accessibility-verification.md) (`verified`)
 
 ### 04. パフォーマンス（Phase 2 / Phase 3-1）
 - [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
@@ -52,6 +53,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Phase 3-3 / クロスプラットフォーム検証予定）
-- Kubuntu 26 LTS での HiDPI 分数スケーリング・OS ダークモード自動追従・`rfd` KDE ファイルダイアログ対話確認・スクリーンリーダー（Orca / AccessKit）検証
-- Windows 11 実機でのビルド・動作確認（`ui-gallery` / `desktop-patterns`）・4 レンダラ計測と OS 間差異の追記
+## 次のステップ（Windows 11 実機検証 / Phase 4 予定）
+- Windows 11 実機でのビルド・動作確認（`ui-gallery` / `desktop-patterns`）・4 レンダラ計測・MS-IME・HiDPI・ダークモード・Win32 `rfd`・ナレーターと OS 間差異の追記
+- Phase 4（配布・パッケージング：AppImage / `.deb` / Windows MSI 等、または実アプリケーション開発への移行）

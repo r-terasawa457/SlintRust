@@ -188,6 +188,30 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn fractional_scale_window_size_roundtrip_does_not_drift() {
+        for sf in [1.0_f32, 1.25, 1.3333, 1.5, 1.75, 2.0] {
+            let mut settings = AppSettings::default();
+            let initial_w = settings.window_width;
+            let initial_h = settings.window_height;
+
+            for _ in 0..10 {
+                let phys_w = (settings.window_width * sf).round();
+                let phys_h = (settings.window_height * sf).round();
+                settings.set_window_size(phys_w / sf, phys_h / sf);
+            }
+
+            assert_eq!(
+                settings.window_width, initial_w,
+                "width drifted at scale factor {sf}"
+            );
+            assert_eq!(
+                settings.window_height, initial_h,
+                "height drifted at scale factor {sf}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn directory_scan_runs_on_blocking_pool_and_summarizes() {
         let dir = unique_temp_path("scan_dir");

@@ -733,6 +733,28 @@ impl AppController {
             inspector_ui.set_editor_dirty(st.dirty);
             inspector_ui.set_open_window_count(open_count as i32);
 
+            if let Some(main_ui) = self.main_weak.upgrade() {
+                let sf = main_ui.window().scale_factor().max(0.5);
+                let phys = main_ui.window().size();
+                let logical_w = (phys.width as f32 / sf).round();
+                let logical_h = (phys.height as f32 / sf).round();
+                let bg = main_ui.get_resolved_background_brush().color();
+                let lum_sum = u16::from(bg.red()) + u16::from(bg.green()) + u16::from(bg.blue());
+                let effective = if lum_sum < 384 { "Dark" } else { "Light" };
+                inspector_ui.set_display_metrics_label(SharedString::from(format!(
+                    "Scale: {:.2}x | 物理: {}x{} | 論理: {:.0}x{:.0} | 実効テーマ: {} (bg #{:02X}{:02X}{:02X})",
+                    sf,
+                    phys.width,
+                    phys.height,
+                    logical_w,
+                    logical_h,
+                    effective,
+                    bg.red(),
+                    bg.green(),
+                    bg.blue(),
+                )));
+            }
+
             let rows: Vec<LogRowItem> = st
                 .logs
                 .iter()

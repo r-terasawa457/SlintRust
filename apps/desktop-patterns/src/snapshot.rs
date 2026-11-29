@@ -8,7 +8,7 @@ use std::sync::Arc;
 use app_core::settings::ThemeMode;
 use app_core::state::{AppCommand, AppEvent};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
+use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{CloseRequestResponse, ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
@@ -26,20 +26,24 @@ impl Platform for MultiWindowHeadlessPlatform {
     }
 }
 
-fn render_window_to_png(
+fn render_window_to_png_scaled(
     window: &MinimalSoftwareWindow,
-    width: u32,
-    height: u32,
+    logical_width: u32,
+    logical_height: u32,
+    scale_factor: f32,
     out_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    window.set_size(PhysicalSize::new(width, height));
-    let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    let phys_w = (logical_width as f32 * scale_factor).round() as u32;
+    let phys_h = (logical_height as f32 * scale_factor).round() as u32;
+    window.set_size(PhysicalSize::new(phys_w, phys_h));
+    let mut pixels = vec![Rgb8Pixel::default(); (phys_w * phys_h) as usize];
 
     for _ in 0..2 {
         slint::platform::update_timers_and_animations();
         window.request_redraw();
         window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, width as usize);
+            renderer.render(&mut pixels, phys_w as usize);
         });
     }
 
@@ -52,12 +56,21 @@ fn render_window_to_png(
 
     let file = File::create(out_path)?;
     let writer = BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, width, height);
+    let mut encoder = png::Encoder::new(writer, phys_w, phys_h);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let mut png_writer = encoder.write_header()?;
     png_writer.write_image_data(&raw)?;
     Ok(())
+}
+
+fn render_window_to_png(
+    window: &MinimalSoftwareWindow,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    render_window_to_png_scaled(window, width, height, 1.0, out_path)
 }
 
 pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -140,7 +153,35 @@ pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     render_window_to_png(&main_sw, 1060, 700, &dark_path)?;
     println!("saved {}", dark_path.display());
 
+    // Fractional scaling snapshots (1.25x / 1.5x) & logical size roundtrip verification
+    let dark_150_path = out_dir.join("main-dark-scale-150.png");
+    render_window_to_png_scaled(&main_sw, 1060, 700, 1.5, &dark_150_path)?;
+    println!("saved {}", dark_150_path.display());
+    {
+        let sf = main_ui.window().scale_factor();
+        let phys = main_ui.window().size();
+        assert!((sf - 1.5).abs() < 0.01, "expected 1.5x scale_factor, got {sf}");
+        assert_eq!((phys.width as f32 / sf).round() as u32, 1060);
+        assert_eq!((phys.height as f32 / sf).round() as u32, 700);
+    }
+
+    controller.dispatch(AppCommand::SetTheme(ThemeMode::Light));
+    let light_125_path = out_dir.join("main-light-scale-125.png");
+    render_window_to_png_scaled(&main_sw, 1060, 700, 1.25, &light_125_path)?;
+    println!("saved {}", light_125_path.display());
+    {
+        let sf = main_ui.window().scale_factor();
+        let phys = main_ui.window().size();
+        assert!((sf - 1.25).abs() < 0.01, "expected 1.25x scale_factor, got {sf}");
+        assert_eq!((phys.width as f32 / sf).round() as u32, 1060);
+        assert_eq!((phys.height as f32 / sf).round() as u32, 700);
+    }
+
+    let light_150_path = out_dir.join("main-light-scale-150.png");
+    render_window_to_png_scaled(&main_sw, 1060, 700, 1.5, &light_150_path)?;
+    println!("saved {}", light_150_path.display());
+
     controller.shutdown_all();
-    println!("verified multi-window sync, dirty close guard (KeepWindowShown), and theme propagation (4 windows)");
+    println!("verified multi-window sync, dirty close guard (KeepWindowShown), theme propagation (4 windows), and fractional scaling (1.25x / 1.5x)");
     Ok(())
 }

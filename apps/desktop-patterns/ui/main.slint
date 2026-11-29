@@ -83,6 +83,11 @@ export component AppWindow inherits Window {
     in property <[string]> recent-files;
     in property <string> status-banner: "準備完了";
 
+    // Diagnostic readouts for resolved Palette colors (OS dark mode & accent tracking)
+    out property <brush> resolved-background-brush: Palette.background;
+    out property <brush> resolved-foreground-brush: Palette.foreground;
+    out property <brush> resolved-accent-brush: Palette.accent-background;
+
     callback open-file-clicked();
     callback save-clicked();
     callback save-as-clicked();
@@ -176,6 +181,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: 54px;
                 background: Theme.surface;
+                accessible-role: banner;
+                accessible-label: "メインツールバー";
 
                 HorizontalLayout {
                     padding-left: Theme.space-md;
@@ -246,9 +253,14 @@ export component AppWindow inherits Window {
                 spacing: Theme.space-md;
 
                 // Left sidebar pane (Tokio async job + Recent files + AboutSlint)
-                VerticalLayout {
+                Rectangle {
                     width: 286px;
-                    spacing: Theme.space-md;
+                    background: transparent;
+                    accessible-role: complementary;
+                    accessible-label: "非同期ジョブと最近のファイル";
+
+                    VerticalLayout {
+                        spacing: Theme.space-md;
 
                     // Tokio Cancellable Job Card
                     Rectangle {
@@ -360,6 +372,9 @@ export component AppWindow inherits Window {
                                     for file_path in root.recent-files : Rectangle {
                                         height: 30px;
                                         background: row-touch.has-hover ? Theme.surface : transparent;
+                                        accessible-role: list-item;
+                                        accessible-label: file_path;
+                                        accessible-action-default => { root.open-recent-file(file_path); }
 
                                         row-touch := TouchArea {
                                             clicked => { root.open-recent-file(file_path); }
@@ -399,6 +414,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    }
                 }
 
                 // Right main editor pane
@@ -408,6 +424,8 @@ export component AppWindow inherits Window {
                     border-color: Theme.surface-border;
                     border-radius: Theme.radius-md;
                     background: Theme.surface;
+                    accessible-role: main;
+                    accessible-label: "テキストエディタ";
 
                     VerticalLayout {
                         padding: Theme.space-md;
@@ -446,6 +464,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: 30px;
                 background: Theme.surface;
+                accessible-role: content-info;
+                accessible-label: "ステータスバー";
 
                 HorizontalLayout {
                     padding-left: Theme.space-md;
@@ -457,6 +477,7 @@ export component AppWindow inherits Window {
                         opacity: 0.85;
                         vertical-alignment: center;
                         overflow: elide;
+                        accessible-live-region: polite;
                     }
                 }
             }

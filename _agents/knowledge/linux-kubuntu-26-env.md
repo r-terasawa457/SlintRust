@@ -38,3 +38,9 @@
 - Kubuntu 26.04.1 LTS には `libgtk-3-dev` が未導入だが、`xdg-desktop-portal` / `xdg-desktop-portal-kde` が標準導入されている。
 - `rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland", "common-controls-v6"] }` + `slint` の `raw-window-handle-06` により、GTK3 開発ヘッダなしで Wayland 親ウィンドウ指定（`set_parent`）付きネイティブダイアログをビルドできる（`rfd 0.17.2` に `tokio` feature は存在しない）。
 - `apps/desktop-patterns` の `--snapshot` や `--perf-probe` 実行時は必ず `SLINTRUST_CONFIG_PATH=_agents/working/...` を指定し、ユーザーの実ホーム設定（`~/.config/desktoppatterns/settings.toml`）を汚さないこと。
+
+## 7. HiDPI・XDG Portal・AT-SPI2 実機検証の癖（Phase 3-3 確認済）
+- `apps/desktop-patterns --ux-probe --test-theme-cycle --auto-exit-ms 1500` で、実機 Wayland 上の `scale_factor`・物理/論理サイズ・解決済み `Palette` RGB（OS ダークモード＆KDE アクセント色）・`System→Dark→Light→System` 復帰・保存 TOML サイズを一括検証できる。
+- `SLINT_SCALE_FACTOR` を設定すると `winit` の動的 `ScaleFactorChanged` が無視されるため、マルチモニタテストではなく単一倍率の固定テスト用途に限定する。
+- Python の `pyatspi` は未導入だが、**`gi.repository.Atspi`（`Atspi-2.0.typelib`）が標準で利用可能**。
+- `accesskit_unix 0.24.1` は `org.a11y.Status.IsEnabled == false` の間は AT-SPI2 ツリーを公開しない（ゼロオーバーヘッド遅延初期化）。自動ツリー検査を行う場合は、`trap` 等で確実に元の `false` へ復元する前提で一時的に `org.a11y.Status.IsEnabled` を `true` にすると、`desktop-patterns` / `ui-gallery` の全 AT-SPI2 ノードを検査できる。

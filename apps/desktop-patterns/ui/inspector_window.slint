@@ -20,6 +20,7 @@ export component InspectorWindow inherits Window {
     in property <string> current-file-label: "（無題）";
     in property <bool> editor-dirty: false;
     in property <int> open-window-count: 1;
+    in property <string> display-metrics-label: "Scale: 1.00x | 物理: 0x0 | 論理: 0x0 | 実効テーマ: -";
     in property <[LogRowItem]> log-items;
 
     callback close-clicked();
@@ -64,6 +65,13 @@ export component InspectorWindow inherits Window {
                     color: Theme.accent;
                     overflow: elide;
                 }
+                Text {
+                    text: root.display-metrics-label;
+                    font-size: Theme.font-caption;
+                    color: Theme.text-primary;
+                    opacity: 0.78;
+                    overflow: elide;
+                }
             }
         }
 
@@ -86,6 +94,8 @@ export component InspectorWindow inherits Window {
                 for entry in root.log-items : Rectangle {
                     height: 30px;
                     background: mod(entry.seq, 2) == 0 ? Theme.surface : transparent;
+                    accessible-role: list-item;
+                    accessible-label: "#" + entry.seq + " " + entry.level + " " + entry.message;
 
                     HorizontalLayout {
                         padding-left: Theme.space-sm;
