@@ -1,0 +1,1324 @@
+//! Controller and custom `LazyLogModel` (using `ModelNotify::row_added` for flicker-free
+//! live tail appends) wiring `LogWorkbenchWindow` to `engine.rs`, `app-core`, `ui-kit`,
+//! and `desktop-integration`.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use desktop_integration::clipboard::ClipboardBackend;
+use desktop_integration::diagnostics::DiagnosticLogger;
+use slint::{
+    Color, ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel,
+    SharedPixelBuffer, VecModel,
+};
+use ui_kit::command_registry::{CommandEntry, CommandRegistry};
+use ui_kit::realtime_plot::{PlotSeriesConfig, RealtimePlotEngine};
+use ui_kit::toast_manager::{ToastManager, ToastSeverity};
+
+use crate::engine::{
+    ExportFormat, LogTabSession, SeverityLevel, execute_search, generate_synthetic_logs,
+};
+use crate::{
+    CommandPaletteItem, InspectorFieldItem, LogRowView, LogWorkbenchWindow, PlotLegendItem,
+    TabBarItem, ToastItemData,
+};
+
+pub const PLOT_WIDTH: u32 = 640;
+pub const PLOT_HEIGHT: u32 = 104;
+
+pub struct WorkbenchServices {
+    pub settings_path: PathBuf,
+    pub clipboard: Arc<dyn ClipboardBackend>,
+    pub logger: DiagnosticLogger,
+    pub tokio_handle: Option<tokio::runtime::Handle>,
+    pub initial_sample_lines: usize,
+}
+
+/// Custom `slint::Model` that lazily reads from the active `LogTabSession` without cloning
+/// 100,000+ rows into a `VecModel`. Supports incremental `ModelNotify::row_added` for
+/// flicker-free live tail appends!
+pub struct LazyLogModel {
+    tabs: Rc<RefCell<Vec<LogTabSession>>>,
+    active_tab: Rc<RefCell<usize>>,
+    notify: ModelNotify,
+}
+
+impl LazyLogModel {
+    fn new(tabs: Rc<RefCell<Vec<LogTabSession>>>, active_tab: Rc<RefCell<usize>>) -> Self {
+        Self {
+            tabs,
+            active_tab,
+            notify: ModelNotify::default(),
+        }
+    }
+
+    pub fn notify_reset(&self) {
+        self.notify.reset();
+    }
+
+    pub fn notify_rows_added(&self, old_len: usize, count: usize) {
+        if count > 0 {
+            self.notify.row_added(old_len, count);
+        }
+    }
+
+    pub fn notify_row_changed(&self, row: usize) {
+        self.notify.row_changed(row);
+    }
+}
+
+impl Model for LazyLogModel {
+    type Data = LogRowView;
+
+    fn row_count(&self) -> usize {
+        let tabs = self.tabs.borrow();
+        let idx = *self.active_tab.borrow();
+        tabs.get(idx).map(|t| t.visible_indices.len()).unwrap_or(0)
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let tabs = self.tabs.borrow();
+        let idx = *self.active_tab.borrow();
+        let tab = tabs.get(idx)?;
+        let &raw_idx = tab.visible_indices.get(row)?;
+        let entry = tab.entries.get(raw_idx)?;
+        Some(LogRowView {
+            seq: entry.seq as i32,
+            timestamp: entry.timestamp.clone().into(),
+            level: entry.level.as_str().into(),
+            module: entry.module.clone().into(),
+            message: entry.message.clone().into(),
+            bookmarked: tab.bookmarks.contains(&entry.seq),
+            selected: tab.selected_visible_row == Some(row),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct ControllerState {
+    settings: AppSettings,
+    settings_path: PathBuf,
+    tabs: Rc<RefCell<Vec<LogTabSession>>>,
+    active_tab: Rc<RefCell<usize>>,
+    log_model: Rc<LazyLogModel>,
+    tab_bar_model: Rc<VecModel<TabBarItem>>,
+    inspector_fields_model: Rc<VecModel<InspectorFieldItem>>,
+    command_model: Rc<VecModel<CommandPaletteItem>>,
+    legend_model: Rc<VecModel<PlotLegendItem>>,
+    toast_model: Rc<VecModel<ToastItemData>>,
+    toasts: ToastManager,
+    commands: CommandRegistry,
+    command_ids: Vec<String>,
+    plot: RealtimePlotEngine,
+    plot_paused: bool,
+    hover_ratio: Option<f32>,
+    live_tail_active: bool,
+    auto_follow: bool,
+    search_gen: Arc<AtomicU64>,
+    clipboard: Arc<dyn ClipboardBackend>,
+    logger: DiagnosticLogger,
+    tokio_handle: Option<tokio::runtime::Handle>,
+    next_tab_seq: usize,
+    tick_counter: u64,
+}
+
+pub struct WorkbenchController {
+    state: Rc<RefCell<ControllerState>>,
+}
+
+impl WorkbenchController {
+    pub fn attach(ui: &LogWorkbenchWindow, services: WorkbenchServices) -> Self {
+        let (settings, _) = load_settings(&services.settings_path);
+
+        let tabs = Rc::new(RefCell::new(vec![
+            LogTabSession::from_synthetic(
+                "telemetry-main",
+                "telemetry-100k.jsonl",
+                services.initial_sample_lines,
+            ),
+            LogTabSession::from_synthetic("incident-stream", "incident-sample.log", 2_000),
+        ]));
+        let active_tab = Rc::new(RefCell::new(0usize));
+        let log_model = Rc::new(LazyLogModel::new(tabs.clone(), active_tab.clone()));
+        let tab_bar_model = Rc::new(VecModel::default());
+        let inspector_fields_model = Rc::new(VecModel::default());
+        let command_model = Rc::new(VecModel::default());
+        let legend_model = Rc::new(VecModel::default());
+        let toast_model = Rc::new(VecModel::default());
+
+        ui.set_log_rows(ModelRc::from(log_model.clone()));
+        ui.set_tabs(ModelRc::from(tab_bar_model.clone()));
+        ui.set_inspector_fields(ModelRc::from(inspector_fields_model.clone()));
+        ui.set_command_results(ModelRc::from(command_model.clone()));
+        ui.set_plot_legend(ModelRc::from(legend_model.clone()));
+        ui.set_active_toasts(ModelRc::from(toast_model.clone()));
+
+        let mut plot = RealtimePlotEngine::new(
+            vec![
+                PlotSeriesConfig::new("Total/s", "", [59, 130, 246, 255]),
+                PlotSeriesConfig::new("WARN/s", "", [245, 158, 11, 255]),
+                PlotSeriesConfig::new("ERROR/s", "", [239, 68, 68, 255]),
+            ],
+            120,
+        );
+        for i in 0..32 {
+            let t = i as f32 * 0.2;
+            plot.push_frame(&[
+                180.0 + t.sin() * 45.0,
+                22.0 + t.cos() * 8.0,
+                6.0 + (t * 1.3).sin().abs() * 5.0,
+            ]);
+        }
+
+        let commands = build_command_registry();
+        let mut logger = services.logger;
+        logger.record("INFO", "boot", "LogWorkbenchController initialized");
+
+        let initial_lang = settings.language.clone();
+        let initial_theme = settings.theme;
+
+        let state = Rc::new(RefCell::new(ControllerState {
+            settings,
+            settings_path: services.settings_path,
+            tabs,
+            active_tab,
+            log_model,
+            tab_bar_model,
+            inspector_fields_model,
+            command_model,
+            legend_model,
+            toast_model,
+            toasts: ToastManager::new(),
+            commands,
+            command_ids: Vec::new(),
+            plot,
+            plot_paused: false,
+            hover_ratio: None,
+            live_tail_active: false,
+            auto_follow: true,
+            search_gen: Arc::new(AtomicU64::new(0)),
+            clipboard: services.clipboard,
+            logger,
+            tokio_handle: services.tokio_handle,
+            next_tab_seq: 3,
+            tick_counter: 0,
+        }));
+
+        apply_language(ui, &state, &initial_lang, false);
+        apply_theme(ui, &state, initial_theme, false);
+        sync_tabs_ui(ui, &state);
+        sync_active_tab_metrics(ui, &state);
+        sync_inspector(ui, &state);
+        render_plot(ui, &state);
+        refresh_command_results(&state, "");
+
+        wire_callbacks(ui, &state);
+        Self { state }
+    }
+
+    /// Periodic tick (live tail polling / synthetic stream + ingestion rate graph update).
+    pub fn step_live_tick(&self, ui: &LogWorkbenchWindow) {
+        let should_scroll = {
+            let mut st = self.state.borrow_mut();
+            st.tick_counter += 1;
+            let live = st.live_tail_active;
+            let mut added_total = 0usize;
+            let mut added_warn = 0usize;
+            let mut added_err = 0usize;
+            let mut auto_scroll = false;
+
+            if live {
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    if tab.file_path.is_some() {
+                        if let Ok((old_vis, added, rotated)) = tab.poll_file_tail() {
+                            if rotated {
+                                st.log_model.notify_reset();
+                            } else if added > 0 {
+                                st.log_model.notify_rows_added(old_vis, added);
+                                added_total = added;
+                                auto_scroll = st.auto_follow;
+                            }
+                        }
+                    } else {
+                        let start_seq = tab.entries.last().map(|e| e.seq + 1).unwrap_or(1);
+                        let batch = generate_synthetic_logs(24, start_seq);
+                        added_total = batch.len();
+                        added_warn = batch.iter().filter(|e| e.level == SeverityLevel::Warn).count();
+                        added_err = batch.iter().filter(|e| e.level == SeverityLevel::Error).count();
+                        let (old_vis, added_vis) = tab.append_entries(batch);
+                        if added_vis > 0 {
+                            // Wall 1 solution: incremental row_added instead of full reset!
+                            st.log_model.notify_rows_added(old_vis, added_vis);
+                            auto_scroll = st.auto_follow;
+                        }
+                    }
+                }
+            }
+
+            if !st.plot_paused {
+                let t = st.tick_counter as f32 * 0.25;
+                let total_rate = if live {
+                    (added_total * 4) as f32
+                } else {
+                    120.0 + t.sin() * 25.0
+                };
+                let warn_rate = if live {
+                    (added_warn * 4) as f32
+                } else {
+                    14.0 + t.cos() * 4.0
+                };
+                let err_rate = if live {
+                    (added_err * 4) as f32
+                } else {
+                    3.0 + (t * 1.4).sin().abs() * 3.0
+                };
+                st.plot.push_frame(&[total_rate, warn_rate, err_rate]);
+            }
+            auto_scroll
+        };
+
+        sync_active_tab_metrics(ui, &self.state);
+        render_plot(ui, &self.state);
+        if should_scroll {
+            ui.invoke_scroll_to_bottom();
+        }
+    }
+
+    pub fn set_theme_direct(&self, ui: &LogWorkbenchWindow, mode: ThemeMode) {
+        apply_theme(ui, &self.state, mode, false);
+        render_plot(ui, &self.state);
+    }
+
+    pub fn open_file_path(&self, ui: &LogWorkbenchWindow, path: PathBuf) -> Result<(), String> {
+        let mut st = self.state.borrow_mut();
+        let id = format!("file-{}", st.next_tab_seq);
+        st.next_tab_seq += 1;
+        let session = LogTabSession::from_file(id, path)?;
+        let new_idx = {
+            let mut tabs = st.tabs.borrow_mut();
+            tabs.push(session);
+            tabs.len() - 1
+        };
+        *st.active_tab.borrow_mut() = new_idx;
+        st.log_model.notify_reset();
+        drop(st);
+
+        sync_tabs_ui(ui, &self.state);
+        sync_filter_controls_from_tab(ui, &self.state);
+        sync_active_tab_metrics(ui, &self.state);
+        sync_inspector(ui, &self.state);
+        Ok(())
+    }
+}
+
+fn build_command_registry() -> CommandRegistry {
+    let mut reg = CommandRegistry::new();
+    for entry in [
+        CommandEntry::new(
+            "toggle-tail",
+            "ライブ監視 (tail -f) を切替 / Toggle Live Tail",
+            "Stream",
+            "Ctrl+L",
+            ["tail", "live", "stream", "監視"],
+            "Start or pause incremental log tailing",
+        ),
+        CommandEntry::new(
+            "filter-errors",
+            "ERROR ログのみ表示 / Filter Errors Only",
+            "Filter",
+            "",
+            ["error", "エラー", "filter"],
+            "Show only ERROR severity lines",
+        ),
+        CommandEntry::new(
+            "clear-filters",
+            "フィルタをリセット / Clear All Filters",
+            "Filter",
+            "",
+            ["clear", "reset", "クリア"],
+            "Reset level, query, and bookmark filters",
+        ),
+        CommandEntry::new(
+            "append-batch",
+            "250 行のライブバッチを追記 / Append +250 Lines",
+            "Stream",
+            "",
+            ["append", "batch", "追記"],
+            "Incrementally append 250 mixed JSONL/text lines via row_added",
+        ),
+        CommandEntry::new(
+            "toggle-theme",
+            "テーマを切替 / Cycle Theme (System/Light/Dark)",
+            "View",
+            "",
+            ["theme", "dark", "light", "テーマ"],
+            "Switch color scheme",
+        ),
+        CommandEntry::new(
+            "switch-lang",
+            "言語を切替 / Switch Language (JA/EN)",
+            "View",
+            "",
+            ["lang", "i18n", "言語", "japanese", "english"],
+            "Toggle Japanese and English UI",
+        ),
+        CommandEntry::new(
+            "open-about",
+            "ライセンス・AboutSlint を表示 / Show About & License",
+            "Help",
+            "",
+            ["about", "license", "slint", "ライセンス"],
+            "Display MIT license and Slint Royalty-Free attribution",
+        ),
+    ] {
+        reg.register(entry);
+    }
+    reg
+}
+
+fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_switch_language(move |lang| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            apply_language(&ui, &state, lang.as_str(), true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_set_theme(move |mode| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let parsed = match mode.as_str() {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => ThemeMode::System,
+            };
+            apply_theme(&ui, &state, parsed, true);
+            render_plot(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_tab_selected(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let len = st.tabs.borrow().len();
+                if (idx as usize) < len {
+                    *st.active_tab.borrow_mut() = idx as usize;
+                    st.log_model.notify_reset();
+                }
+            }
+            sync_tabs_ui(&ui, &state);
+            sync_filter_controls_from_tab(&ui, &state);
+            sync_active_tab_metrics(&ui, &state);
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_tab_closed(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if tabs.len() > 1 && (idx as usize) < tabs.len() {
+                    tabs.remove(idx as usize);
+                    let mut active = st.active_tab.borrow_mut();
+                    if *active >= tabs.len() {
+                        *active = tabs.len() - 1;
+                    }
+                    drop(tabs);
+                    st.log_model.notify_reset();
+                }
+            }
+            sync_tabs_ui(&ui, &state);
+            sync_filter_controls_from_tab(&ui, &state);
+            sync_active_tab_metrics(&ui, &state);
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_add_sample_tab(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let seq = st.next_tab_seq;
+                st.next_tab_seq += 1;
+                let mut tabs = st.tabs.borrow_mut();
+                tabs.push(LogTabSession::from_synthetic(
+                    format!("sample-{seq}"),
+                    format!("stream-{seq}.jsonl"),
+                    5_000,
+                ));
+                *st.active_tab.borrow_mut() = tabs.len() - 1;
+                drop(tabs);
+                st.log_model.notify_reset();
+            }
+            sync_tabs_ui(&ui, &state);
+            sync_filter_controls_from_tab(&ui, &state);
+            sync_active_tab_metrics(&ui, &state);
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_file_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .add_filter("Logs / JSONL", &["log", "jsonl", "txt", "json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let mut st = state.borrow_mut();
+                let id = format!("file-{}", st.next_tab_seq);
+                st.next_tab_seq += 1;
+                match LogTabSession::from_file(id, path) {
+                    Ok(session) => {
+                        let mut tabs = st.tabs.borrow_mut();
+                        tabs.push(session);
+                        *st.active_tab.borrow_mut() = tabs.len() - 1;
+                        drop(tabs);
+                        st.log_model.notify_reset();
+                        drop(st);
+                        sync_tabs_ui(&ui, &state);
+                        sync_filter_controls_from_tab(&ui, &state);
+                        sync_active_tab_metrics(&ui, &state);
+                        sync_inspector(&ui, &state);
+                    }
+                    Err(err) => {
+                        push_toast(&mut st, ToastSeverity::Error, "Open Failed", err);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_export_filtered_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .set_file_name("filtered-logs.jsonl")
+                .add_filter("JSONL", &["jsonl"])
+                .add_filter("CSV", &["csv"])
+                .add_filter("Log", &["log", "txt"])
+                .save_file();
+            if let Some(path) = picked {
+                let fmt = match path.extension().and_then(|e| e.to_str()) {
+                    Some("csv") => ExportFormat::Csv,
+                    Some("log") | Some("txt") => ExportFormat::Log,
+                    _ => ExportFormat::Jsonl,
+                };
+                let mut st = state.borrow_mut();
+                let idx = *st.active_tab.borrow();
+                let res = st
+                    .tabs
+                    .borrow()
+                    .get(idx)
+                    .map(|t| t.export_filtered(&path, fmt));
+                match res {
+                    Some(Ok(n)) => {
+                        let msg = format!("Exported {n} rows -> {}", path.display());
+                        push_toast(&mut st, ToastSeverity::Success, "Export Complete", msg.clone());
+                        ui.set_status_text(msg.into());
+                    }
+                    Some(Err(err)) => {
+                        push_toast(&mut st, ToastSeverity::Error, "Export Error", err);
+                    }
+                    None => {}
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_level_selected(move |lvl| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.filter.level = match lvl.as_str() {
+                        "DEBUG" => Some(SeverityLevel::Debug),
+                        "INFO" => Some(SeverityLevel::Info),
+                        "WARN" => Some(SeverityLevel::Warn),
+                        "ERROR" => Some(SeverityLevel::Error),
+                        _ => None,
+                    };
+                }
+            }
+            ui.set_active_level(lvl);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_search_query_changed(move |query| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.filter.query = query.to_string();
+                }
+            }
+            trigger_search(&ui, &state, true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_regex(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    tab.filter.use_regex = !tab.filter.use_regex;
+                    tab.filter.use_regex
+                } else {
+                    true
+                }
+            };
+            ui.set_regex_enabled(next);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_bookmarks_only(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    tab.filter.bookmarks_only = !tab.filter.bookmarks_only;
+                    tab.filter.bookmarks_only
+                } else {
+                    false
+                }
+            };
+            ui.set_bookmarks_only(next);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_live_tail(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let mut st = state.borrow_mut();
+                st.live_tail_active = !st.live_tail_active;
+                st.live_tail_active
+            };
+            ui.set_live_tail_active(next);
+            ui.set_status_text(if next { "Live tail started" } else { "Live tail paused" }.into());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_auto_follow(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let mut st = state.borrow_mut();
+                st.auto_follow = !st.auto_follow;
+                st.auto_follow
+            };
+            ui.set_auto_follow(next);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_append_live_batch_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            append_batch_inner(&ui, &state, 250);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_jump_bookmark(move |forward| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let jumped = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    if let Some(next_row) = tab.find_adjacent_bookmark(tab.selected_visible_row, forward) {
+                        let prev = tab.selected_visible_row;
+                        tab.selected_visible_row = Some(next_row);
+                        drop(tabs);
+                        if let Some(p) = prev {
+                            st.log_model.notify_row_changed(p);
+                        }
+                        st.log_model.notify_row_changed(next_row);
+                        Some(next_row)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(r) = jumped {
+                sync_inspector(&ui, &state);
+                ui.set_status_text(format!("Jumped to bookmark row #{r}").into());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_row_selected(move |vis_row| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    let prev = tab.selected_visible_row;
+                    tab.selected_visible_row = Some(vis_row as usize);
+                    drop(tabs);
+                    if let Some(p) = prev {
+                        st.log_model.notify_row_changed(p);
+                    }
+                    st.log_model.notify_row_changed(vis_row as usize);
+                }
+            }
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_row_bookmark_toggled(move |vis_row| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let bookmarks_only = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    let _ = tab.toggle_bookmark_on_visible(vis_row as usize);
+                    let bm_only = tab.filter.bookmarks_only;
+                    drop(tabs);
+                    st.log_model.notify_row_changed(vis_row as usize);
+                    bm_only
+                } else {
+                    false
+                }
+            };
+            if bookmarks_only {
+                trigger_search(&ui, &state, false);
+            } else {
+                sync_active_tab_metrics(&ui, &state);
+                sync_inspector(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_raw_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let raw = ui.get_inspector_raw().to_string();
+            if raw.is_empty() {
+                return;
+            }
+            let mut st = state.borrow_mut();
+            match st.clipboard.set_text(&raw) {
+                Ok(()) => {
+                    push_toast(&mut st, ToastSeverity::Success, "Copied Raw", "Log line copied to clipboard");
+                    ui.set_status_text("Copied raw log line".into());
+                }
+                Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_json_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let idx = *st.active_tab.borrow();
+            let payload = {
+                let tabs = st.tabs.borrow();
+                tabs.get(idx).and_then(|t| {
+                    let vis = t.selected_visible_row?;
+                    let &raw_idx = t.visible_indices.get(vis)?;
+                    let e = t.entries.get(raw_idx)?;
+                    Some(serde_json::to_string_pretty(&serde_json::json!({
+                        "seq": e.seq,
+                        "timestamp": e.timestamp,
+                        "level": e.level.as_str(),
+                        "module": e.module,
+                        "message": e.message,
+                        "fields": e.json_fields,
+                    })).unwrap_or_else(|_| e.raw.clone()))
+                })
+            };
+            if let Some(json_text) = payload {
+                match st.clipboard.set_text(&json_text) {
+                    Ok(()) => {
+                        push_toast(&mut st, ToastSeverity::Success, "Copied JSON", "Pretty JSON copied");
+                        ui.set_status_text("Copied structured JSON".into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_inspector(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_show_inspector(!ui.get_show_inspector());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_plot(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_show_plot(!ui.get_show_plot());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_plot_pause(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            st.plot_paused = !st.plot_paused;
+            ui.set_plot_paused(st.plot_paused);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_reset_plot(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                st.plot.clear();
+                st.hover_ratio = None;
+            }
+            ui.set_plot_hover_readout("".into());
+            render_plot(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_plot_hover_changed(move |ratio| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                st.hover_ratio = if ratio >= 0.0 { Some(ratio) } else { None };
+            }
+            render_plot(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_command_palette(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_command_query("".into());
+            ui.set_command_selected_index(0);
+            refresh_command_results(&state, "");
+            ui.set_command_palette_open(true);
+            ui.invoke_focus_command_palette();
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_command_query_changed(move |q| {
+            refresh_command_results(&state, q.as_str());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_execute_command(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let cmd_id = state.borrow().command_ids.get(idx as usize).cloned();
+            ui.set_command_palette_open(false);
+            if let Some(id) = cmd_id {
+                state.borrow_mut().commands.record_used(&id);
+                match id.as_str() {
+                    "toggle-tail" => ui.invoke_toggle_live_tail(),
+                    "filter-errors" => ui.invoke_level_selected("ERROR".into()),
+                    "clear-filters" => {
+                        {
+                            let st = state.borrow();
+                            let t_idx = *st.active_tab.borrow();
+                            if let Some(tab) = st.tabs.borrow_mut().get_mut(t_idx) {
+                                tab.filter = Default::default();
+                            }
+                        }
+                        sync_filter_controls_from_tab(&ui, &state);
+                        trigger_search(&ui, &state, false);
+                    }
+                    "append-batch" => append_batch_inner(&ui, &state, 250),
+                    "toggle-theme" => {
+                        let next = match ui.get_theme_label().as_str() {
+                            "System" => "light",
+                            "Light" => "dark",
+                            _ => "system",
+                        };
+                        ui.invoke_set_theme(next.into());
+                    }
+                    "switch-lang" => {
+                        let next = if ui.get_current_language().as_str() == "ja" { "en" } else { "ja" };
+                        ui.invoke_switch_language(next.into());
+                    }
+                    "open-about" => ui.set_about_open(true),
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_overlays(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_command_palette_open(false);
+                ui.set_about_open(false);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_dismissed(move |id| {
+            let mut st = state.borrow_mut();
+            st.toasts.dismiss_active(id as u64);
+            sync_toasts(&st);
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_action_clicked(move |id, _| {
+            let mut st = state.borrow_mut();
+            st.toasts.dismiss_active(id as u64);
+            sync_toasts(&st);
+        });
+    }
+}
+
+fn append_batch_inner(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    count: usize,
+) {
+    let auto_scroll = {
+        let st = state.borrow();
+        let idx = *st.active_tab.borrow();
+        let mut tabs = st.tabs.borrow_mut();
+        if let Some(tab) = tabs.get_mut(idx) {
+            let start_seq = tab.entries.last().map(|e| e.seq + 1).unwrap_or(1);
+            let batch = generate_synthetic_logs(count, start_seq);
+            let (old_vis, added_vis) = tab.append_entries(batch);
+            drop(tabs);
+            if added_vis > 0 {
+                st.log_model.notify_rows_added(old_vis, added_vis);
+            }
+            st.auto_follow && added_vis > 0
+        } else {
+            false
+        }
+    };
+    sync_active_tab_metrics(ui, state);
+    if auto_scroll {
+        ui.invoke_scroll_to_bottom();
+    }
+}
+
+/// Wall 2 solution: When Tokio handle is present (live GUI), debounce + offload regex search
+/// to `spawn_blocking` with atomic generation cancellation. When absent (deterministic headless
+/// UI tests), execute synchronously so tests observe immediate state transitions.
+fn trigger_search(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    debounce: bool,
+) {
+    let (tokio_opt, gen_arc, generation, tab_idx, entries, filter, bookmarks) = {
+        let st = state.borrow();
+        let generation = st.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let tab_idx = *st.active_tab.borrow();
+        let tabs = st.tabs.borrow();
+        let Some(tab) = tabs.get(tab_idx) else {
+            return;
+        };
+        (
+            st.tokio_handle.clone(),
+            st.search_gen.clone(),
+            generation,
+            tab_idx,
+            tab.entries.clone(),
+            tab.filter.clone(),
+            tab.bookmarks.clone(),
+        )
+    };
+
+    if let Some(handle) = tokio_opt {
+        ui.set_search_in_progress(true);
+        let ui_weak = ui.as_weak();
+        let state_weak = Rc::downgrade(state);
+        // Note: Rc is not Send, so we pass result back onto the UI thread via invoke_from_event_loop
+        // and apply via a raw callback — wait: Rc cannot cross threads!
+        // Instead, we use `ui_weak` + `invoke_from_event_loop`, or store a channel!
+        // Let's keep `state_weak` unused across threads; apply via an mpsc channel or window-side apply.
+        let _ = state_weak;
+        handle.spawn(async move {
+            if debounce {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                if gen_arc.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+            }
+            let gen_for_worker = gen_arc.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                execute_search(&entries, &filter, &bookmarks, generation, &gen_for_worker)
+            })
+            .await;
+
+            if let Ok(outcome) = outcome {
+                if outcome.cancelled || gen_arc.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    // Deliver outcome to thread-local pending queue and invoke a UI-thread apply?
+                    // Even simpler: store in a global/thread-local PendingSearch slot and trigger callback!
+                    PENDING_SEARCH.with(|cell| {
+                        *cell.borrow_mut() = Some((tab_idx, outcome));
+                    });
+                    if let Some(ui) = ui_weak.upgrade() {
+                        // Re-trigger synchronous drain via existing state hook
+                        apply_pending_search(&ui);
+                    }
+                });
+            }
+        });
+    } else {
+        let outcome = execute_search(&entries, &filter, &bookmarks, generation, &gen_arc);
+        apply_search_outcome(ui, state, tab_idx, outcome);
+    }
+}
+
+thread_local! {
+    static PENDING_SEARCH: RefCell<Option<(usize, crate::engine::SearchOutcome)>> = const { RefCell::new(None) };
+    static ACTIVE_CONTROLLER_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
+}
+
+fn apply_pending_search(ui: &LogWorkbenchWindow) {
+    let pending = PENDING_SEARCH.with(|c| c.borrow_mut().take());
+    let Some((tab_idx, outcome)) = pending else {
+        return;
+    };
+    let state_opt = ACTIVE_CONTROLLER_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()));
+    if let Some(state) = state_opt {
+        apply_search_outcome(ui, &state, tab_idx, outcome);
+    }
+}
+
+fn apply_search_outcome(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    tab_idx: usize,
+    outcome: crate::engine::SearchOutcome,
+) {
+    ui.set_search_in_progress(false);
+    {
+        let mut st = state.borrow_mut();
+        let current_tab = *st.active_tab.borrow();
+        if current_tab != tab_idx {
+            return;
+        }
+        st.logger.record(
+            "INFO",
+            "search",
+            &format!(
+                "gen={} hits={} elapsed_ms={:.2}",
+                outcome.generation,
+                outcome.visible_indices.len(),
+                outcome.elapsed_ms
+            ),
+        );
+        let mut tabs = st.tabs.borrow_mut();
+        if let Some(tab) = tabs.get_mut(tab_idx) {
+            tab.last_search_ms = outcome.elapsed_ms;
+            tab.regex_error = outcome.regex_error.clone();
+            // Keep last valid visible rows when regex syntax is temporarily invalid while typing!
+            if outcome.regex_error.is_none() {
+                tab.visible_indices = outcome.visible_indices;
+                tab.selected_visible_row = if tab.visible_indices.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                drop(tabs);
+                st.log_model.notify_reset();
+            }
+        }
+    }
+    sync_active_tab_metrics(ui, state);
+    sync_inspector(ui, state);
+}
+
+fn sync_tabs_ui(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let active = *st.active_tab.borrow();
+    let items: Vec<TabBarItem> = st
+        .tabs
+        .borrow()
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TabBarItem {
+            id: t.id.clone().into(),
+            title: t.title.clone().into(),
+            closable: i != 0,
+            pinned: i == 0,
+            dirty: false,
+        })
+        .collect();
+    st.tab_bar_model.set_vec(items);
+    ui.set_active_tab_index(active as i32);
+    // Keep thread-local weak handle registered for async search delivery
+    ACTIVE_CONTROLLER_STATE.with(|c| {
+        *c.borrow_mut() = Some(Rc::downgrade(state));
+    });
+}
+
+fn sync_filter_controls_from_tab(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let idx = *st.active_tab.borrow();
+    if let Some(tab) = st.tabs.borrow().get(idx) {
+        ui.set_active_level(
+            tab.filter
+                .level
+                .map(|l| l.as_str())
+                .unwrap_or("ALL")
+                .into(),
+        );
+        ui.set_search_query(tab.filter.query.clone().into());
+        ui.set_regex_enabled(tab.filter.use_regex);
+        ui.set_bookmarks_only(tab.filter.bookmarks_only);
+    }
+}
+
+fn sync_active_tab_metrics(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let idx = *st.active_tab.borrow();
+    if let Some(tab) = st.tabs.borrow().get(idx) {
+        ui.set_summary_text(
+            format!("{} / {} 行", tab.visible_indices.len(), tab.entries.len()).into(),
+        );
+        ui.set_kpi_total_text(tab.entries.len().to_string().into());
+        ui.set_kpi_warn_text(tab.warn_count.to_string().into());
+        ui.set_kpi_error_text(tab.error_count.to_string().into());
+        ui.set_kpi_bookmark_text(tab.bookmarks.len().to_string().into());
+        ui.set_kpi_search_ms(format!("{:.2} ms", tab.last_search_ms).into());
+        ui.set_regex_error(tab.regex_error.clone().unwrap_or_default().into());
+    }
+}
+
+fn sync_inspector(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let idx = *st.active_tab.borrow();
+    let tabs = st.tabs.borrow();
+    let Some(tab) = tabs.get(idx) else {
+        return;
+    };
+    if let Some(vis_row) = tab.selected_visible_row
+        && let Some(&raw_idx) = tab.visible_indices.get(vis_row)
+        && let Some(entry) = tab.entries.get(raw_idx)
+    {
+        ui.set_inspector_header(
+            format!("#{} {} [{}]", entry.seq, entry.timestamp, entry.level.as_str()).into(),
+        );
+        ui.set_inspector_raw(entry.raw.clone().into());
+        ui.set_inspector_bookmarked(tab.bookmarks.contains(&entry.seq));
+        let fields: Vec<InspectorFieldItem> = entry
+            .json_fields
+            .iter()
+            .map(|(k, v)| InspectorFieldItem {
+                key: k.clone().into(),
+                val: v.clone().into(),
+            })
+            .collect();
+        st.inspector_fields_model.set_vec(fields);
+    } else {
+        ui.set_inspector_header("No line selected".into());
+        ui.set_inspector_raw("".into());
+        ui.set_inspector_bookmarked(false);
+        st.inspector_fields_model.set_vec(Vec::new());
+    }
+}
+
+fn render_plot(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let dark_mode = ui.get_theme_label().as_str() == "Dark";
+    let (rgba, legend_rows, hover_text) = {
+        let st = state.borrow();
+        let rgba = st
+            .plot
+            .render_rgba(PLOT_WIDTH, PLOT_HEIGHT, dark_mode, st.hover_ratio);
+        let latest = st.plot.latest_values();
+        let legend_rows: Vec<PlotLegendItem> = st
+            .plot
+            .series_configs()
+            .iter()
+            .enumerate()
+            .map(|(i, cfg)| PlotLegendItem {
+                label: cfg.name.clone().into(),
+                value_text: format!("{:.0}", latest.get(i).copied().unwrap_or(0.0)).into(),
+                swatch: Color::from_argb_u8(cfg.color[3], cfg.color[0], cfg.color[1], cfg.color[2]),
+            })
+            .collect();
+        let hover_text = st
+            .hover_ratio
+            .and_then(|r| st.plot.inspect_at_ratio(r))
+            .map(|info| {
+                info.values
+                    .iter()
+                    .map(|(n, v, _)| format!("{n}: {v:.0}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default();
+        (rgba, legend_rows, hover_text)
+    };
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, PLOT_WIDTH, PLOT_HEIGHT);
+    ui.set_plot_image(Image::from_rgba8(buf));
+    ui.set_plot_hover_readout(hover_text.into());
+    state.borrow().legend_model.set_vec(legend_rows);
+}
+
+fn refresh_command_results(state: &Rc<RefCell<ControllerState>>, query: &str) {
+    let mut st = state.borrow_mut();
+    let matches = st.commands.search(query);
+    st.command_ids = matches.iter().map(|c| c.id.clone()).collect();
+    let rows: Vec<CommandPaletteItem> = matches
+        .into_iter()
+        .map(|c| CommandPaletteItem {
+            id: c.id.into(),
+            title: c.title.into(),
+            category: c.category.into(),
+            shortcut: c.shortcut.into(),
+            description: c.description.into(),
+        })
+        .collect();
+    st.command_model.set_vec(rows);
+}
+
+fn apply_language(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    lang: &str,
+    persist: bool,
+) {
+    let normalized = if lang == "en" { "en" } else { "ja" };
+    let _ = slint::select_bundled_translation(normalized);
+    let mut st = state.borrow_mut();
+    st.settings.language = normalized.to_string();
+    ui.set_current_language(normalized.into());
+    if persist {
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
+    }
+}
+
+fn apply_theme(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    mode: ThemeMode,
+    persist: bool,
+) {
+    let mode_str = match mode {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    };
+    ui.invoke_apply_color_scheme(mode_str.into());
+    ui.set_theme_label(mode.label().into());
+    let mut st = state.borrow_mut();
+    st.settings.theme = mode;
+    if persist {
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
+    }
+}
+
+fn push_toast(
+    st: &mut ControllerState,
+    severity: ToastSeverity,
+    title: impl Into<String>,
+    message: impl Into<String>,
+) {
+    st.toasts.push(severity, title, message, "", "");
+    sync_toasts(st);
+}
+
+fn sync_toasts(st: &ControllerState) {
+    let rows: Vec<ToastItemData> = st
+        .toasts
+        .active_toasts()
+        .iter()
+        .map(|t| ToastItemData {
+            id: t.id as i32,
+            severity: t.severity.as_str().into(),
+            title: t.title.clone().into(),
+            message: t.message.clone().into(),
+            action_label: t.action_label.clone().into(),
+            undo_token: t.undo_token.clone().into(),
+            seq_label: format!("#{}", t.id).into(),
+        })
+        .collect();
+    st.toast_model.set_vec(rows);
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_process_rss_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: f64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_process_rss_mib() -> Option<f64> {
+    None
+}

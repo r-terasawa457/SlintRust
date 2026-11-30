@@ -2,6 +2,7 @@
 
 pub mod color_picker;
 pub mod command_registry;
+pub mod dynamic_table;
 pub mod kanban_state;
 pub mod pro_models;
 pub mod realtime_plot;

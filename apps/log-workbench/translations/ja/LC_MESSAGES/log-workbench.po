@@ -1,0 +1,49 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "SlintRust Log Workbench"
+msgstr "SlintRust ログ＆テレメトリワークベンチ"
+
+msgid "Open File"
+msgstr "ファイルを開く"
+
+msgid "Export Filtered"
+msgstr "フィルタ結果を出力"
+
+msgid "Live Tail"
+msgstr "ライブ監視"
+
+msgid "Pause Tail"
+msgstr "監視を一時停止"
+
+msgid "Auto-Follow"
+msgstr "末尾追従"
+
+msgid "Bookmarks Only"
+msgstr "ブックマークのみ"
+
+msgid "Regex"
+msgstr "正規表現"
+
+msgid "Line Inspector"
+msgstr "行詳細インスペクタ"
+
+msgid "Copy Raw"
+msgstr "原文コピー"
+
+msgid "Copy JSON"
+msgstr "JSON コピー"
+
+msgid "Toggle Bookmark"
+msgstr "ブックマーク切替"
+
+msgid "Live Ingestion Rate"
+msgstr "リアルタイム受信レート"
+
+msgid "About & License"
+msgstr "ライセンス・情報"
+
+msgid "Search regex or keyword..."
+msgstr "正規表現またはキーワードで検索..."

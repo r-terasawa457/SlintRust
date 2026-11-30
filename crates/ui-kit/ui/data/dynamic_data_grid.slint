@@ -1,0 +1,425 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct DynamicColumnHeader {
+    col-index: int,
+    name: string,
+    type-tag: string,
+    width: length,
+    sort-direction: int, // 0=none, 1=asc, 2=desc
+    align-right: bool,
+}
+
+export struct DynamicCellData {
+    text: string,
+    type-tag: string,
+    is-null: bool,
+    is-dirty: bool,
+    width: length,
+    align-right: bool,
+}
+
+export struct DynamicGridRow {
+    row-index: int,
+    row-number: string,
+    selected: bool,
+    cells: [DynamicCellData],
+}
+
+component DynamicHeaderCell inherits Rectangle {
+    in property <DynamicColumnHeader> header;
+    callback sort-clicked(int);
+    callback resized(int, length);
+
+    width: header.width;
+    height: 34px;
+    background: sort-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+    sort-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort-clicked(root.header.col-index); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 4px;
+
+        Text {
+            text: root.header.name;
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            color: root.header.sort-direction != 0 ? UiTokens.accent : UiTokens.text-primary;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        if root.header.type-tag != "": Text {
+            text: root.header.type-tag;
+            font-size: 9px;
+            font-weight: 600;
+            color: UiTokens.text-muted;
+            vertical-alignment: center;
+        }
+
+        if root.header.sort-direction != 0: Text {
+            text: root.header.sort-direction == 1 ? "▲" : "▼";
+            font-size: 10px;
+            color: UiTokens.accent;
+            vertical-alignment: center;
+        }
+    }
+
+    // Column right divider + resize drag handle
+    Rectangle {
+        x: parent.width - 6px;
+        y: 0px;
+        width: 6px;
+        height: parent.height;
+
+        Rectangle {
+            x: 3px;
+            y: 5px;
+            width: res-ta.has-hover || res-ta.pressed ? 2px : 1px;
+            height: parent.height - 10px;
+            background: res-ta.has-hover || res-ta.pressed ? UiTokens.accent : UiTokens.border;
+        }
+
+        res-ta := TouchArea {
+            mouse-cursor: col-resize;
+            moved => {
+                if self.pressed {
+                    root.resized(root.header.col-index, self.mouse-x - self.pressed-x);
+                }
+            }
+        }
+    }
+}
+
+export component DynamicDataGrid inherits Rectangle {
+    in property <[DynamicColumnHeader]> columns;
+    in property <[DynamicGridRow]> rows;
+    in property <length> total-table-width: 800px;
+    in-out property <length> scroll-x: 0px;
+
+    in-out property <int> editing-row: -1;
+    in-out property <int> editing-col: -1;
+    in-out property <string> editing-text: "";
+
+    callback sort-column-clicked(int);
+    callback column-resized(int, length);
+    callback row-selected(int);
+    callback cell-edit-committed(int, int, string); // visible_row, col_index, new_text
+    callback cell-edit-cancelled();
+
+    property <length> max-scroll-x: max(0px, root.total-table-width - max(1px, root.width - 20px));
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        // Sticky Header Viewport (horizontally synced with body via -root.scroll-x)
+        Rectangle {
+            height: 34px;
+            background: UiTokens.bg-surface-alt;
+            clip: true;
+
+            Rectangle {
+                x: -min(root.scroll-x, root.max-scroll-x);
+                y: 0px;
+                width: max(parent.width, root.total-table-width);
+                height: 34px;
+
+                HorizontalLayout {
+                    spacing: 0px;
+                    alignment: start;
+
+                    // Row number gutter header
+                    Rectangle {
+                        width: 56px;
+                        height: 34px;
+                        border-width: 0px;
+                        Text {
+                            text: "#";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            x: parent.width - 1px;
+                            y: 4px;
+                            width: 1px;
+                            height: parent.height - 8px;
+                            background: UiTokens.border;
+                        }
+                    }
+
+                    for col in root.columns: DynamicHeaderCell {
+                        header: col;
+                        sort-clicked(c) => { root.sort-column-clicked(c); }
+                        resized(c, d) => { root.column-resized(c, d); }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: UiTokens.border;
+            }
+        }
+
+        // Virtualized Vertical Body (only visible rows are materialized via custom Lazy Model)
+        ListView {
+            vertical-stretch: 1;
+
+            for row[vidx] in root.rows: Rectangle {
+                height: 30px;
+                background: row.selected ? UiTokens.bg-selected : (mod(vidx, 2) == 1 ? UiTokens.bg-surface : transparent);
+                clip: true;
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: "Row " + row.row-number;
+
+                Rectangle {
+                    x: -min(root.scroll-x, root.max-scroll-x);
+                    y: 0px;
+                    width: max(parent.width, root.total-table-width);
+                    height: 30px;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+                        alignment: start;
+
+                        // Row number gutter
+                        Rectangle {
+                            width: 56px;
+                            height: 30px;
+                            background: row.selected ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+
+                            row-num-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.row-selected(vidx); }
+                            }
+
+                            Text {
+                                text: row.row-number;
+                                font-size: 11px;
+                                color: UiTokens.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                x: parent.width - 1px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: UiTokens.border-subtle;
+                            }
+                        }
+
+                        // Dynamic N cells
+                        for cell[cidx] in row.cells: Rectangle {
+                            width: cell.width;
+                            height: 30px;
+                            background: cell.is-dirty ? UiTokens.badge-warn-bg
+                                : (cell-ta.has-hover && !row.selected ? UiTokens.bg-hover : transparent);
+
+                            cell-ta := TouchArea {
+                                clicked => {
+                                    root.row-selected(vidx);
+                                }
+                                double-clicked => {
+                                    root.row-selected(vidx);
+                                    root.editing-row = vidx;
+                                    root.editing-col = cidx;
+                                    root.editing-text = cell.is-null ? "" : cell.text;
+                                }
+                            }
+
+                            if root.editing-row == vidx && root.editing-col == cidx: FocusScope {
+                                key-pressed(ev) => {
+                                    if ev.text == Key.Escape {
+                                        root.editing-row = -1;
+                                        root.editing-col = -1;
+                                        root.cell-edit-cancelled();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.editing-text;
+                                        accepted(val) => {
+                                            let r = vidx;
+                                            let c = cidx;
+                                            root.editing-row = -1;
+                                            root.editing-col = -1;
+                                            root.cell-edit-committed(r, c, val);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !(root.editing-row == vidx && root.editing-col == cidx): HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                if cell.is-dirty: Text {
+                                    text: "•";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: UiTokens.badge-warn-fg;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: cell.text;
+                                    font-size: UiTokens.font-xs;
+                                    font-italic: cell.is-null;
+                                    font-weight: cell.is-dirty ? 600 : 400;
+                                    color: cell.is-null ? UiTokens.text-muted : UiTokens.text-primary;
+                                    horizontal-alignment: cell.align-right ? right : left;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                x: parent.width - 1px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: UiTokens.border-subtle;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: UiTokens.border-subtle;
+                }
+            }
+        }
+
+        // Synchronized Horizontal Scrollbar Bar (always mounted to avoid Slint 1.19 layout binding loops)
+        Rectangle {
+            height: 22px;
+            background: UiTokens.bg-surface-alt;
+            border-width: 1px;
+            border-color: UiTokens.border-subtle;
+            opacity: root.max-scroll-x > 0px ? 1.0 : 0.45;
+
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 4px;
+
+                Rectangle {
+                    width: 24px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: left-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+                    left-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.scroll-x = max(0px, root.scroll-x - 160px);
+                        }
+                    }
+                    Text {
+                        text: "◀";
+                        font-size: 9px;
+                        color: UiTokens.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                h-track := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    property <length> thumb-w: max(36px, self.width * (max(1px, root.width - 20px) / max(1px, root.total-table-width)));
+                    property <length> usable-w: max(1px, self.width - self.thumb-w);
+                    property <float> ratio: root.max-scroll-x > 0px ? clamp(root.scroll-x / root.max-scroll-x, 0.0, 1.0) : 0.0;
+
+                    Rectangle {
+                        x: h-track.usable-w * h-track.ratio;
+                        y: 1px;
+                        width: h-track.thumb-w;
+                        height: parent.height - 2px;
+                        border-radius: 4px;
+                        background: track-ta.pressed || track-ta.has-hover ? UiTokens.accent : UiTokens.text-muted;
+                    }
+
+                    track-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            let r = clamp((self.mouse-x - h-track.thumb-w / 2) / h-track.usable-w, 0.0, 1.0);
+                            root.scroll-x = root.max-scroll-x * r;
+                        }
+                        moved => {
+                            if self.pressed {
+                                let r = clamp((self.mouse-x - h-track.thumb-w / 2) / h-track.usable-w, 0.0, 1.0);
+                                root.scroll-x = root.max-scroll-x * r;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 24px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: right-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+                    right-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.scroll-x = min(root.max-scroll-x, root.scroll-x + 160px);
+                        }
+                    }
+                    Text {
+                        text: "▶";
+                        font-size: 9px;
+                        color: UiTokens.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

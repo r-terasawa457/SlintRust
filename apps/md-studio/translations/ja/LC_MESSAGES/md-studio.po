@@ -1,0 +1,46 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "SlintRust Markdown Studio"
+msgstr "SlintRust Markdown ナレッジスタジオ"
+
+msgid "Open Vault"
+msgstr "フォルダを開く"
+
+msgid "New Note"
+msgstr "新規ノート"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Undo"
+msgstr "元に戻す"
+
+msgid "Redo"
+msgstr "やり直す"
+
+msgid "Outline"
+msgstr "見出しアウトライン"
+
+msgid "Backlinks"
+msgstr "バックリンク"
+
+msgid "Tags"
+msgstr "タグ"
+
+msgid "About & License"
+msgstr "ライセンス・情報"
+
+msgid "Search vault notes..."
+msgstr "ノートを全文検索（日本語・タグ対応）..."
+
+msgid "External file change detected"
+msgstr "外部からのファイル変更を検出しました"
+
+msgid "Reload from Disk"
+msgstr "ディスクから再読込"
+
+msgid "Keep Local & Overwrite"
+msgstr "ローカル維持して上書き"

@@ -1,0 +1,46 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Markdown Studio"
+msgstr "SlintRust Markdown Studio"
+
+msgid "Open Vault"
+msgstr "Open Vault"
+
+msgid "New Note"
+msgstr "New Note"
+
+msgid "Save"
+msgstr "Save"
+
+msgid "Undo"
+msgstr "Undo"
+
+msgid "Redo"
+msgstr "Redo"
+
+msgid "Outline"
+msgstr "Outline"
+
+msgid "Backlinks"
+msgstr "Backlinks"
+
+msgid "Tags"
+msgstr "Tags"
+
+msgid "About & License"
+msgstr "About & License"
+
+msgid "Search vault notes..."
+msgstr "Search vault notes (title, tags, body)..."
+
+msgid "External file change detected"
+msgstr "External file change detected"
+
+msgid "Reload from Disk"
+msgstr "Reload from Disk"
+
+msgid "Keep Local & Overwrite"
+msgstr "Keep Local & Overwrite"

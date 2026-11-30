@@ -1,0 +1,761 @@
+import { AboutSlint, Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import {
+    CommandPalette,
+    CommandPaletteItem,
+    InfoBar,
+    MultiTabBar,
+    PlotLegendItem,
+    RealtimePlotCanvas,
+    StatusBar,
+    TabBarItem,
+    ToastItemData,
+    ToastOverlay,
+    UiTokens,
+} from "@ui-kit";
+
+export struct LogRowView {
+    seq: int,
+    timestamp: string,
+    level: string,
+    module: string,
+    message: string,
+    bookmarked: bool,
+    selected: bool,
+}
+
+export struct InspectorFieldItem {
+    key: string,
+    val: string,
+}
+
+component FilterPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: root.active ? UiTokens.accent : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+    border-width: 1px;
+    border-color: root.active ? UiTokens.accent : UiTokens.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            color: root.active ? UiTokens.accent-fg : UiTokens.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component LogWorkbenchWindow inherits Window {
+    out property <string> localized-app-title: @tr("SlintRust Log Workbench");
+    title: root.localized-app-title;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 860px;
+    min-height: 580px;
+    background: UiTokens.bg-app;
+
+    // Global & shell state
+    in property <string> current-language: "ja";
+    in property <string> theme-label: "System";
+    in property <string> status-text: "Ready";
+    in property <[TabBarItem]> tabs;
+    in property <int> active-tab-index: 0;
+
+    // Filter & search state
+    in property <string> active-level: "ALL";
+    in-out property <string> search-query: "";
+    in property <bool> regex-enabled: true;
+    in property <bool> bookmarks-only: false;
+    in property <bool> live-tail-active: false;
+    in property <bool> auto-follow: true;
+    in property <bool> search-in-progress: false;
+    in property <string> regex-error: "";
+    in property <string> summary-text: "0 / 0";
+    in property <string> kpi-total-text: "0";
+    in property <string> kpi-warn-text: "0";
+    in property <string> kpi-error-text: "0";
+    in property <string> kpi-bookmark-text: "0";
+    in property <string> kpi-search-ms: "0.0 ms";
+
+    // Virtualized log list (backed by custom LazyLogModel using ModelNotify::row_added)
+    in property <[LogRowView]> log-rows;
+    in-out property <length> log-viewport-y: 0px;
+
+    // Line Inspector state
+    in property <bool> show-inspector: true;
+    in property <string> inspector-header: "No line selected";
+    in property <string> inspector-raw: "";
+    in property <[InspectorFieldItem]> inspector-fields;
+    in property <bool> inspector-bookmarked: false;
+
+    // Realtime ingestion rate plot
+    in property <bool> show-plot: true;
+    in property <image> plot-image;
+    in property <[PlotLegendItem]> plot-legend;
+    in property <bool> plot-paused: false;
+    in property <string> plot-fps-text: "Live";
+    in property <string> plot-hover-readout: "";
+
+    // Overlays
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in property <[CommandPaletteItem]> command-results;
+    in-out property <int> command-selected-index: 0;
+    in-out property <bool> about-open: false;
+    in property <[ToastItemData]> active-toasts;
+
+    // Callbacks
+    callback switch-language(string);
+    callback set-theme(string);
+    callback tab-selected(int);
+    callback tab-closed(int);
+    callback add-sample-tab();
+    callback open-file-clicked();
+    callback export-filtered-clicked();
+
+    callback level-selected(string);
+    callback search-query-changed(string);
+    callback toggle-regex();
+    callback toggle-bookmarks-only();
+    callback toggle-live-tail();
+    callback toggle-auto-follow();
+    callback append-live-batch-clicked();
+    callback jump-bookmark(bool); // true=next, false=prev
+
+    callback row-selected(int);
+    callback row-bookmark-toggled(int);
+    callback copy-raw-clicked();
+    callback copy-json-clicked();
+    callback toggle-inspector();
+    callback toggle-plot();
+    callback toggle-plot-pause();
+    callback reset-plot();
+    callback plot-hover-changed(float);
+
+    callback open-command-palette();
+    callback command-query-changed(string);
+    callback execute-command(int);
+    callback dismiss-overlays();
+    callback toast-dismissed(int);
+    callback toast-action-clicked(int, string);
+
+    public function apply-color-scheme(mode: string) {
+        if mode == "dark" {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if mode == "light" {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    public function focus-search() {
+        search-input.focus();
+    }
+
+    public function focus-command-palette() {
+        cmd-palette.focus-input();
+    }
+
+    public function scroll-to-bottom() {
+        let content-h = root.log-rows.length * 24px;
+        if content-h > log-list.height {
+            log-list.content-y = -(content-h - log-list.height);
+        }
+    }
+
+    root-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
+                root.open-command-palette();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "f" || ev.text == "F") {
+                root.focus-search();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "l" || ev.text == "L") {
+                root.toggle-live-tail();
+                return accept;
+            }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
+                root.copy-raw-clicked();
+                return accept;
+            }
+            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
+                root.dismiss-overlays();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Top Action Bar
+            Rectangle {
+                height: 46px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: UiTokens.space-md;
+                    padding-right: UiTokens.space-md;
+                    spacing: UiTokens.space-xs;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("SlintRust Log Workbench");
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: @tr("Open File");
+                            clicked => { root.open-file-clicked(); }
+                        }
+                        Button {
+                            text: @tr("Export Filtered");
+                            clicked => { root.export-filtered-clicked(); }
+                        }
+                        Button {
+                            text: root.live-tail-active ? @tr("Pause Tail") : @tr("Live Tail");
+                            primary: root.live-tail-active;
+                            clicked => { root.toggle-live-tail(); }
+                        }
+                        Button {
+                            text: "+250";
+                            clicked => { root.append-live-batch-clicked(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FilterPill {
+                            label: "Plot";
+                            active: root.show-plot;
+                            clicked => { root.toggle-plot(); }
+                        }
+                        FilterPill {
+                            label: "Inspector";
+                            active: root.show-inspector;
+                            clicked => { root.toggle-inspector(); }
+                        }
+                        Button {
+                            text: "JA";
+                            primary: root.current-language == "ja";
+                            clicked => { root.switch-language("ja"); }
+                        }
+                        Button {
+                            text: "EN";
+                            primary: root.current-language == "en";
+                            clicked => { root.switch-language("en"); }
+                        }
+                        Button {
+                            text: root.theme-label;
+                            clicked => {
+                                if root.theme-label == "System" {
+                                    root.set-theme("light");
+                                } else if root.theme-label == "Light" {
+                                    root.set-theme("dark");
+                                } else {
+                                    root.set-theme("system");
+                                }
+                            }
+                        }
+                        Button {
+                            text: @tr("About & License");
+                            clicked => { root.about-open = !root.about-open; }
+                        }
+                    }
+                }
+            }
+
+            // Multi-Tab Source Bar
+            MultiTabBar {
+                tabs: root.tabs;
+                active-index: root.active-tab-index;
+                tab-selected(i) => { root.tab-selected(i); }
+                tab-closed(i) => { root.tab-closed(i); }
+                new-tab-requested => { root.add-sample-tab(); }
+            }
+
+            // Filter & Facet Toolbar
+            Rectangle {
+                background: UiTokens.bg-surface-alt;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                VerticalLayout {
+                    padding: UiTokens.space-xs;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        FilterPill { label: "ALL"; active: root.active-level == "ALL"; clicked => { root.level-selected("ALL"); } }
+                        FilterPill { label: "DEBUG"; active: root.active-level == "DEBUG"; clicked => { root.level-selected("DEBUG"); } }
+                        FilterPill { label: "INFO"; active: root.active-level == "INFO"; clicked => { root.level-selected("INFO"); } }
+                        FilterPill { label: "WARN"; active: root.active-level == "WARN"; clicked => { root.level-selected("WARN"); } }
+                        FilterPill { label: "ERROR"; active: root.active-level == "ERROR"; clicked => { root.level-selected("ERROR"); } }
+
+                        search-input := LineEdit {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            placeholder-text: @tr("Search regex or keyword...");
+                            text <=> root.search-query;
+                            edited(q) => { root.search-query-changed(q); }
+                        }
+
+                        FilterPill {
+                            label: @tr("Regex");
+                            active: root.regex-enabled;
+                            clicked => { root.toggle-regex(); }
+                        }
+                        FilterPill {
+                            label: "★ " + @tr("Bookmarks Only");
+                            active: root.bookmarks-only;
+                            clicked => { root.toggle-bookmarks-only(); }
+                        }
+                        FilterPill {
+                            label: @tr("Auto-Follow");
+                            active: root.auto-follow;
+                            clicked => { root.toggle-auto-follow(); }
+                        }
+
+                        Button {
+                            text: "★▲";
+                            clicked => { root.jump-bookmark(false); }
+                        }
+                        Button {
+                            text: "★▼";
+                            clicked => { root.jump-bookmark(true); }
+                        }
+                    }
+
+                    // Telemetry KPI strip
+                    HorizontalLayout {
+                        spacing: 12px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+
+                        Text {
+                            text: root.summary-text;
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.accent;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Total: " + root.kpi-total-text;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "WARN: " + root.kpi-warn-text;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.badge-warn-fg;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "ERROR: " + root.kpi-error-text;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.badge-error-fg;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "★ " + root.kpi-bookmark-text;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.search-in-progress ? "Searching..." : ("Query: " + root.kpi-search-ms);
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.regex-error != "": InfoBar {
+                        severity: "error";
+                        title: "Regex Error";
+                        message: root.regex-error;
+                        closable: false;
+                    }
+                }
+            }
+
+            // Optional Live Ingestion Rate Plot
+            if root.show-plot: Rectangle {
+                height: 218px;
+                background: UiTokens.bg-app;
+                clip: true;
+
+                HorizontalLayout {
+                    padding: UiTokens.space-xs;
+                    RealtimePlotCanvas {
+                        horizontal-stretch: 1;
+                        title: @tr("Live Ingestion Rate");
+                        subtitle: "lines/s (Total / WARN / ERROR) — RGBA8 60 FPS canvas";
+                        frame-image: root.plot-image;
+                        legend-items: root.plot-legend;
+                        paused: root.plot-paused;
+                        fps-text: root.plot-fps-text;
+                        hover-readout: root.plot-hover-readout;
+                        toggle-pause => { root.toggle-plot-pause(); }
+                        reset-clicked => { root.reset-plot(); }
+                        hover-changed(r) => { root.plot-hover-changed(r); }
+                    }
+                }
+            }
+
+            // Main Workspace: Virtualized Log ListView + Optional Right Line Inspector
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Virtualized 100k–200k Log ListView
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: UiTokens.bg-elevated;
+
+                    log-list := ListView {
+                        width: 100%;
+                        height: 100%;
+
+                        for item[idx] in root.log-rows: Rectangle {
+                            height: 24px;
+                            background: item.selected ? UiTokens.bg-selected
+                                : (item.level == "ERROR" ? UiTokens.diff-del-bg
+                                : (row-ta.has-hover ? UiTokens.bg-hover
+                                : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent)));
+                            accessible-role: AccessibleRole.list-item;
+                            accessible-label: item.level + " " + item.module + " " + item.message;
+
+                            row-ta := TouchArea {
+                                clicked => { root.row-selected(idx); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 16px;
+                                spacing: 6px;
+
+                                // Bookmark star button
+                                Rectangle {
+                                    width: 20px;
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: star-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+                                    star-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.row-bookmark-toggled(idx); }
+                                    }
+
+                                    Text {
+                                        text: item.bookmarked ? "★" : "☆";
+                                        font-size: 12px;
+                                        color: item.bookmarked ? UiTokens.badge-warn-fg : UiTokens.text-muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    width: 58px;
+                                    text: "#" + item.seq;
+                                    font-size: 10px;
+                                    color: UiTokens.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    width: 82px;
+                                    text: item.timestamp;
+                                    font-size: 11px;
+                                    color: UiTokens.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    width: 48px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: item.level == "ERROR" ? UiTokens.badge-error-bg
+                                        : (item.level == "WARN" ? UiTokens.badge-warn-bg
+                                        : (item.level == "DEBUG" ? UiTokens.bg-surface-alt : UiTokens.badge-info-bg));
+                                    Text {
+                                        text: item.level;
+                                        font-size: 9px;
+                                        font-weight: 700;
+                                        color: item.level == "ERROR" ? UiTokens.badge-error-fg
+                                            : (item.level == "WARN" ? UiTokens.badge-warn-fg
+                                            : (item.level == "DEBUG" ? UiTokens.text-muted : UiTokens.badge-info-fg));
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    width: 78px;
+                                    text: item.module;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: item.message;
+                                    font-size: 11px;
+                                    color: UiTokens.text-primary;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right Line Inspector Panel (full unwrapped line + structured JSON fields)
+                if root.show-inspector: Rectangle {
+                    width: 360px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-sm;
+                        spacing: UiTokens.space-xs;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: @tr("Line Inspector");
+                                font-size: UiTokens.font-md;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.inspector-header;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.accent;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: @tr("Copy Raw");
+                                clicked => { root.copy-raw-clicked(); }
+                            }
+                            Button {
+                                text: @tr("Copy JSON");
+                                clicked => { root.copy-json-clicked(); }
+                            }
+                        }
+
+                        // Full unwrapped raw line box
+                        Rectangle {
+                            height: 110px;
+                            border-radius: UiTokens.radius-sm;
+                            background: UiTokens.bg-elevated;
+                            border-width: 1px;
+                            border-color: UiTokens.border-subtle;
+                            clip: true;
+
+                            ScrollView {
+                                width: 100%;
+                                height: 100%;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    Text {
+                                        text: root.inspector-raw == "" ? "(Select a log row to inspect full payload)" : root.inspector-raw;
+                                        font-size: 11px;
+                                        color: UiTokens.text-primary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "JSON / Structured Fields (" + root.inspector-fields.length + ")";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for field[fidx] in root.inspector-fields: Rectangle {
+                                height: 26px;
+                                background: mod(fidx, 2) == 1 ? UiTokens.bg-surface-alt : UiTokens.bg-elevated;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    Text {
+                                        width: 96px;
+                                        text: field.key;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: UiTokens.accent;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: field.val;
+                                        font-size: 11px;
+                                        color: UiTokens.text-primary;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Status Bar
+            StatusBar {
+                status-text: root.status-text;
+                theme-label: root.theme-label;
+                viewport-label: root.current-language == "ja" ? "JA" : "EN";
+                active-tab-label: root.live-tail-active ? "TAIL: ON" : "TAIL: OFF";
+                open-command-palette => { root.open-command-palette(); }
+                cycle-theme => {
+                    if root.theme-label == "System" {
+                        root.set-theme("light");
+                    } else if root.theme-label == "Light" {
+                        root.set-theme("dark");
+                    } else {
+                        root.set-theme("system");
+                    }
+                }
+            }
+        }
+
+        // Command Palette Overlay (Ctrl+K)
+        cmd-palette := CommandPalette {
+            width: 100%;
+            height: 100%;
+            open: root.command-palette-open;
+            query <=> root.command-query;
+            items: root.command-results;
+            selected-index <=> root.command-selected-index;
+            query-changed(q) => { root.command-query-changed(q); }
+            execute-selected(idx) => { root.execute-command(idx); }
+            dismissed => { root.dismiss-overlays(); }
+        }
+
+        // About & Slint Attribution Modal
+        if root.about-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: UiTokens.scrim;
+
+            TouchArea {
+                clicked => { root.about-open = false; }
+            }
+
+            Rectangle {
+                width: 480px;
+                height: 270px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: UiTokens.radius-lg;
+                background: UiTokens.bg-elevated;
+                border-width: 1px;
+                border-color: UiTokens.border;
+                clip: true;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: UiTokens.space-lg;
+                    spacing: UiTokens.space-md;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: @tr("About & License");
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+                        Button {
+                            text: "×";
+                            clicked => { root.about-open = false; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: UiTokens.space-md;
+                        AboutSlint {
+                            preferred-width: 112px;
+                            preferred-height: 112px;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+                            Text {
+                                text: "SlintRust Log Workbench (MIT License)";
+                                font-size: UiTokens.font-md;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                            }
+                            Text {
+                                text: "Built with Slint 1.19 (Royalty-Free License with AboutSlint attribution) + Rust 2024 + Tokio async regex + incremental ModelNotify::row_added.";
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Toast Overlay
+        ToastOverlay {
+            x: root.width - self.width - 16px;
+            y: root.height - self.height - 40px;
+            toasts: root.active-toasts;
+            dismissed(id) => { root.toast-dismissed(id); }
+            action-clicked(id, key) => { root.toast-action-clicked(id, key); }
+        }
+    }
+}

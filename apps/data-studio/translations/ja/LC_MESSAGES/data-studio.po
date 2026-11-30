@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "SlintRust Data Studio"
+msgstr "SlintRust SQLite / CSV / JSON データスタジオ"
+
+msgid "Open SQLite"
+msgstr "SQLite を開く"
+
+msgid "Import CSV/JSON"
+msgstr "CSV/JSON 取込"
+
+msgid "Export CSV"
+msgstr "CSV 出力"
+
+msgid "Export JSON"
+msgstr "JSON 出力"
+
+msgid "Run SQL"
+msgstr "SQL 実行"
+
+msgid "Cancel Query"
+msgstr "クエリ中断"
+
+msgid "Undo Edit"
+msgstr "編集を戻す"
+
+msgid "Copy Row"
+msgstr "行をコピー"
+
+msgid "Schema"
+msgstr "スキーマ"
+
+msgid "Query History"
+msgstr "クエリ履歴"
+
+msgid "Column Stats & Histogram"
+msgstr "列統計・ヒストグラム"
+
+msgid "About & License"
+msgstr "ライセンス・情報"

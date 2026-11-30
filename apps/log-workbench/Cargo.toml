@@ -1,0 +1,31 @@
+[package]
+name = "log-workbench"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Realtime log & JSONL telemetry workbench (async regex/facet search, incremental ListView tail, bookmarks, live rate plot)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+desktop-integration = { path = "../../crates/desktop-integration" }
+png = { workspace = true }
+regex = { workspace = true }
+rfd = { workspace = true }
+serde_json = { workspace = true }
+slint = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

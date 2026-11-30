@@ -1,0 +1,177 @@
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
+use desktop_integration::diagnostics::DiagnosticLogger;
+use i_slint_backend_testing::ElementHandle;
+use slint::{ComponentHandle, Model, PhysicalSize};
+
+use crate::LogWorkbenchWindow;
+use crate::controller::{WorkbenchController, WorkbenchServices};
+
+fn ensure_test_platform() {
+    thread_local! {
+        static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    INITIALIZED.with(|init| {
+        if !init.get() {
+            i_slint_backend_testing::init_no_event_loop();
+            init.set(true);
+        }
+    });
+}
+
+fn tick() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+}
+
+fn unique_test_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "slintrust_logwb_ui_{}_{nanos}_{tag}",
+        std::process::id()
+    ))
+}
+
+fn setup_workbench(
+    tag: &str,
+) -> (
+    LogWorkbenchWindow,
+    WorkbenchController,
+    Arc<MemoryClipboard>,
+    PathBuf,
+) {
+    ensure_test_platform();
+    let dir = unique_test_dir(tag);
+    let clipboard = Arc::new(MemoryClipboard::new(""));
+    let ui = LogWorkbenchWindow::new().expect("create LogWorkbenchWindow");
+    let ctrl = WorkbenchController::attach(
+        &ui,
+        WorkbenchServices {
+            settings_path: dir.join("log-workbench.toml"),
+            clipboard: clipboard.clone(),
+            logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 64),
+            tokio_handle: None,
+            initial_sample_lines: 2_000,
+        },
+    );
+    ui.show().expect("show LogWorkbenchWindow");
+    ui.window().set_size(PhysicalSize::new(1280, 820));
+    tick();
+    (ui, ctrl, clipboard, dir)
+}
+
+#[test]
+fn logwb_01_facet_regex_and_japanese_search_with_invalid_regex_recovery() {
+    let (ui, _ctrl, _cb, dir) = setup_workbench("search");
+    assert_eq!(ui.get_log_rows().row_count(), 2_000);
+
+    // Filter by ERROR level
+    ui.invoke_level_selected("ERROR".into());
+    tick();
+    let err_rows = ui.get_log_rows().row_count();
+    assert!(err_rows > 0 && err_rows < 2_000);
+
+    // Japanese regex search
+    ui.invoke_search_query_changed("タイムアウト|スケーリング".into());
+    tick();
+    let jp_hits = ui.get_log_rows().row_count();
+    assert!(jp_hits > 0 && jp_hits <= err_rows);
+    assert!(ui.get_regex_error().as_str().is_empty());
+
+    // Invalid regex must show non-fatal error while preserving last valid rows
+    ui.invoke_search_query_changed("[unclosed(".into());
+    tick();
+    assert!(!ui.get_regex_error().as_str().is_empty());
+    assert_eq!(ui.get_log_rows().row_count(), jp_hits);
+
+    // Clearing restores valid state
+    ui.invoke_search_query_changed("".into());
+    tick();
+    assert!(ui.get_regex_error().as_str().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logwb_02_inspector_json_fields_clipboard_bookmarks_and_incremental_append() {
+    let (ui, _ctrl, clipboard, dir) = setup_workbench("inspector");
+
+    // Select JSONL row (even seq -> index 1 has seq=2 which is JSONL)
+    ui.invoke_row_selected(1);
+    tick();
+    assert!(!ui.get_inspector_raw().as_str().is_empty());
+    assert!(ui.get_inspector_fields().row_count() >= 4);
+
+    // Copy raw & JSON to mock clipboard
+    ui.invoke_copy_raw_clicked();
+    assert!(clipboard.get_text().unwrap().contains("trace_id"));
+
+    ui.invoke_copy_json_clicked();
+    assert!(clipboard.get_text().unwrap().contains("\"level\""));
+
+    // Bookmark toggle + bookmarks-only filter
+    ui.invoke_row_bookmark_toggled(1);
+    tick();
+    assert_eq!(ui.get_kpi_bookmark_text().as_str(), "1");
+
+    ui.invoke_toggle_bookmarks_only();
+    tick();
+    assert_eq!(ui.get_log_rows().row_count(), 1);
+
+    // Disable bookmarks-only and test incremental row_added batch append
+    ui.invoke_toggle_bookmarks_only();
+    tick();
+    let before_append = ui.get_log_rows().row_count();
+    ui.invoke_append_live_batch_clicked();
+    tick();
+    assert_eq!(ui.get_log_rows().row_count(), before_append + 250);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logwb_03_tabs_command_palette_i18n_and_about_slint() {
+    let (ui, _ctrl, _cb, dir) = setup_workbench("i18n_about");
+
+    // Switch tab
+    assert_eq!(ui.get_tabs().row_count(), 2);
+    ui.invoke_tab_selected(1);
+    tick();
+    assert_eq!(ui.get_active_tab_index(), 1);
+
+    // Command palette open & filter
+    ui.invoke_open_command_palette();
+    tick();
+    assert!(ui.get_command_palette_open());
+    assert!(ui.get_command_results().row_count() >= 5);
+    ui.invoke_dismiss_overlays();
+    tick();
+    assert!(!ui.get_command_palette_open());
+
+    // Runtime i18n JA <-> EN
+    assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust ログ＆テレメトリワークベンチ");
+    ui.invoke_switch_language("en".into());
+    tick();
+    assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust Log Workbench");
+    ui.invoke_switch_language("ja".into());
+    tick();
+    assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust ログ＆テレメトリワークベンチ");
+
+    // AboutSlint attribution widget
+    ui.set_about_open(true);
+    tick();
+    assert!(
+        ElementHandle::find_by_element_type_name(&ui, "AboutSlint")
+            .next()
+            .is_some(),
+        "AboutSlint must be rendered in About modal"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

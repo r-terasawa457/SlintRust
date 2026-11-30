@@ -1,0 +1,630 @@
+import { AboutSlint, Button, ComboBox, LineEdit, ListView, Palette, TextEdit } from "std-widgets.slint";
+import {
+    BarChartItem,
+    CommandPalette,
+    CommandPaletteItem,
+    DynamicCellData,
+    DynamicColumnHeader,
+    DynamicDataGrid,
+    DynamicGridRow,
+    InfoBar,
+    MiniBarChart,
+    StatusBar,
+    ToastItemData,
+    ToastOverlay,
+    UiTokens,
+} from "@ui-kit";
+
+export struct SchemaTableItem {
+    name: string,
+    row-count: int,
+    col-count: int,
+    selected: bool,
+    cols-summary: string,
+}
+
+export struct QueryHistoryItem {
+    sql: string,
+    meta: string,
+    is-error: bool,
+}
+
+export component DataStudioWindow inherits Window {
+    out property <string> localized-app-title: @tr("SlintRust Data Studio");
+    title: root.localized-app-title;
+    preferred-width: 1340px;
+    preferred-height: 850px;
+    min-width: 900px;
+    min-height: 600px;
+    background: UiTokens.bg-app;
+
+    // Global shell state
+    in property <string> current-language: "ja";
+    in property <string> theme-label: "System";
+    in property <string> status-text: "Ready";
+    in property <string> db-label: "In-Memory Sample SQLite (4 tables)";
+
+    // Schema Explorer
+    in property <[SchemaTableItem]> schema-tables;
+    in property <string> active-table-name: "";
+
+    // SQL Editor & History
+    in-out property <string> sql-text: "SELECT * FROM orders LIMIT 500;";
+    in property <bool> query-running: false;
+    in property <string> query-error: "";
+    in property <string> query-meta-text: "0 rows · 0.0 ms";
+    in property <[QueryHistoryItem]> query-history;
+
+    // Dynamic-Column Virtualized DataGrid (LazyDynamicTableModel)
+    in property <[DynamicColumnHeader]> grid-columns;
+    in property <[DynamicGridRow]> grid-rows;
+    in property <length> total-table-width: 800px;
+    in-out property <length> grid-scroll-x: 0px;
+    in property <bool> can-undo-edit: false;
+
+    // Quick Column Filter
+    in property <[string]> filter-column-names;
+    in-out property <int> filter-column-index: 0;
+    in-out property <int> filter-op-index: 0;
+    in-out property <string> filter-value: "";
+
+    // Column Stats & Histogram
+    in property <string> stats-title: "Column Stats";
+    in property <string> stats-summary: "";
+    in property <[BarChartItem]> histogram-bars;
+
+    // Overlays
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in property <[CommandPaletteItem]> command-results;
+    in-out property <int> command-selected-index: 0;
+    in-out property <bool> about-open: false;
+    in property <[ToastItemData]> active-toasts;
+
+    // Callbacks
+    callback switch-language(string);
+    callback set-theme(string);
+    callback open-sqlite-clicked();
+    callback import-file-clicked();
+    callback export-csv-clicked();
+    callback export-json-clicked();
+
+    callback schema-table-selected(string);
+    callback run-sql-clicked();
+    callback cancel-sql-clicked();
+    callback preset-sql-selected(int);
+    callback history-item-clicked(string);
+
+    callback sort-column-clicked(int);
+    callback column-resized(int, length);
+    callback row-selected(int);
+    callback cell-edit-committed(int, int, string);
+    callback undo-edit-clicked();
+    callback copy-selected-row-clicked();
+    callback apply-filter-clicked();
+    callback clear-filter-clicked();
+    callback stats-column-changed(int);
+
+    callback open-command-palette();
+    callback command-query-changed(string);
+    callback execute-command(int);
+    callback dismiss-overlays();
+    callback toast-dismissed(int);
+    callback toast-action-clicked(int, string);
+
+    public function apply-color-scheme(mode: string) {
+        if mode == "dark" {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if mode == "light" {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    public function focus-command-palette() {
+        cmd-palette.focus-input();
+    }
+
+    root-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
+                root.open-command-palette();
+                return accept;
+            }
+            if ev.modifiers.control && ev.text == Key.Return {
+                root.run-sql-clicked();
+                return accept;
+            }
+            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
+                root.dismiss-overlays();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Top Toolbar
+            Rectangle {
+                height: 46px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: UiTokens.space-md;
+                    padding-right: UiTokens.space-md;
+                    spacing: 8px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("SlintRust Data Studio");
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: @tr("Open SQLite");
+                            clicked => { root.open-sqlite-clicked(); }
+                        }
+                        Button {
+                            text: @tr("Import CSV/JSON");
+                            clicked => { root.import-file-clicked(); }
+                        }
+                        Button {
+                            text: @tr("Export CSV");
+                            clicked => { root.export-csv-clicked(); }
+                        }
+                        Button {
+                            text: @tr("Export JSON");
+                            clicked => { root.export-json-clicked(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: @tr("Undo Edit");
+                            enabled: root.can-undo-edit;
+                            clicked => { root.undo-edit-clicked(); }
+                        }
+                        Button {
+                            text: @tr("Copy Row");
+                            clicked => { root.copy-selected-row-clicked(); }
+                        }
+                        Button {
+                            text: "JA";
+                            primary: root.current-language == "ja";
+                            clicked => { root.switch-language("ja"); }
+                        }
+                        Button {
+                            text: "EN";
+                            primary: root.current-language == "en";
+                            clicked => { root.switch-language("en"); }
+                        }
+                        Button {
+                            text: root.theme-label;
+                            clicked => {
+                                if root.theme-label == "System" {
+                                    root.set-theme("light");
+                                } else if root.theme-label == "Light" {
+                                    root.set-theme("dark");
+                                } else {
+                                    root.set-theme("system");
+                                }
+                            }
+                        }
+                        Button {
+                            text: @tr("About & License");
+                            clicked => { root.about-open = !root.about-open; }
+                        }
+                    }
+                }
+            }
+
+            // Main 3-Pane Workspace: Schema Tree | SQL + DynamicDataGrid | Stats & History
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Left Schema Explorer
+                Rectangle {
+                    width: 236px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-sm;
+                        spacing: UiTokens.space-xs;
+
+                        Text {
+                            text: @tr("Schema");
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+                        Text {
+                            text: root.db-label;
+                            font-size: 10px;
+                            color: UiTokens.accent;
+                            wrap: word-wrap;
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for tbl in root.schema-tables: Rectangle {
+                                height: 54px;
+                                border-radius: UiTokens.radius-sm;
+                                background: tbl.selected ? UiTokens.bg-selected : (sta.has-hover ? UiTokens.bg-hover : transparent);
+                                accessible-role: AccessibleRole.list-item;
+                                accessible-label: tbl.name + " (" + tbl.col-count + " cols)";
+
+                                sta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.schema-table-selected(tbl.name); }
+                                }
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: tbl.name;
+                                            font-size: UiTokens.font-sm;
+                                            font-weight: tbl.selected ? 700 : 600;
+                                            color: UiTokens.text-primary;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: tbl.col-count + "c · " + tbl.row-count + "r";
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: UiTokens.accent;
+                                        }
+                                    }
+                                    Text {
+                                        text: tbl.cols-summary;
+                                        font-size: 10px;
+                                        color: UiTokens.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: UiTokens.border-subtle; }
+
+                        Text {
+                            text: "SQL Presets";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+                        Button {
+                            text: "GROUP BY Category";
+                            clicked => { root.preset-sql-selected(0); }
+                        }
+                        Button {
+                            text: "Wide 16-Col Analytics";
+                            clicked => { root.preset-sql-selected(1); }
+                        }
+                        Button {
+                            text: "Renderer FPS Avg";
+                            clicked => { root.preset-sql-selected(2); }
+                        }
+                    }
+                }
+
+                // Center Pane: SQL Query Editor + Quick Filter + DynamicDataGrid
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: UiTokens.space-xs;
+                    spacing: UiTokens.space-xs;
+
+                    // SQL Query Box
+                    Rectangle {
+                        height: 118px;
+                        border-radius: UiTokens.radius-md;
+                        background: UiTokens.bg-elevated;
+                        border-width: 1px;
+                        border-color: UiTokens.border;
+
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        text: @tr("Run SQL");
+                                        primary: true;
+                                        enabled: !root.query-running;
+                                        clicked => { root.run-sql-clicked(); }
+                                    }
+                                    Button {
+                                        text: @tr("Cancel Query");
+                                        enabled: root.query-running;
+                                        clicked => { root.cancel-sql-clicked(); }
+                                    }
+                                }
+                                Text {
+                                    text: root.query-meta-text;
+                                    font-size: UiTokens.font-xs;
+                                    font-weight: 700;
+                                    color: UiTokens.accent;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            TextEdit {
+                                vertical-stretch: 1;
+                                text <=> root.sql-text;
+                            }
+                        }
+                    }
+
+                    if root.query-error != "": InfoBar {
+                        severity: "error";
+                        title: "SQL Error";
+                        message: root.query-error;
+                        closable: false;
+                    }
+
+                    // Quick Column Filter Bar
+                    Rectangle {
+                        height: 36px;
+                        border-radius: UiTokens.radius-sm;
+                        background: UiTokens.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: UiTokens.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+
+                            Text {
+                                text: "Filter:";
+                                font-size: UiTokens.font-xs;
+                                font-weight: 700;
+                                color: UiTokens.text-muted;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                width: 136px;
+                                model: root.filter-column-names;
+                                current-index <=> root.filter-column-index;
+                                selected => { root.stats-column-changed(self.current-index); }
+                            }
+                            ComboBox {
+                                width: 96px;
+                                model: ["contains", "=", ">", "<", "IS NULL"];
+                                current-index <=> root.filter-op-index;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                placeholder-text: "値で絞り込み...";
+                                text <=> root.filter-value;
+                                accepted => { root.apply-filter-clicked(); }
+                            }
+                            Button {
+                                text: "Apply";
+                                clicked => { root.apply-filter-clicked(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.clear-filter-clicked(); }
+                            }
+                        }
+                    }
+
+                    // Dynamic-Column Virtualized DataGrid (arbitrary N columns!)
+                    DynamicDataGrid {
+                        vertical-stretch: 1;
+                        columns: root.grid-columns;
+                        rows: root.grid-rows;
+                        total-table-width: root.total-table-width;
+                        scroll-x <=> root.grid-scroll-x;
+                        sort-column-clicked(c) => { root.sort-column-clicked(c); }
+                        column-resized(c, d) => { root.column-resized(c, d); }
+                        row-selected(r) => { root.row-selected(r); }
+                        cell-edit-committed(r, c, v) => { root.cell-edit-committed(r, c, v); }
+                    }
+                }
+
+                // Right Sidebar: Column Stats Histogram + Query History
+                Rectangle {
+                    width: 272px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-sm;
+                        spacing: UiTokens.space-sm;
+
+                        Text {
+                            text: @tr("Column Stats & Histogram");
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+
+                        MiniBarChart {
+                            height: 236px;
+                            title: root.stats-title;
+                            subtitle: root.stats-summary;
+                            bars: root.histogram-bars;
+                        }
+
+                        Rectangle { height: 1px; background: UiTokens.border-subtle; }
+
+                        Text {
+                            text: @tr("Query History") + " (" + root.query-history.length + ")";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for h in root.query-history: Rectangle {
+                                height: 48px;
+                                border-radius: 4px;
+                                background: hta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+                                border-width: 1px;
+                                border-color: h.is-error ? UiTokens.badge-error-fg : UiTokens.border-subtle;
+
+                                hta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.history-item-clicked(h.sql); }
+                                }
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    Text {
+                                        text: h.sql;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: UiTokens.text-primary;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: h.meta;
+                                        font-size: 10px;
+                                        color: h.is-error ? UiTokens.badge-error-fg : UiTokens.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status Bar
+            StatusBar {
+                status-text: root.status-text;
+                theme-label: root.theme-label;
+                viewport-label: root.current-language == "ja" ? "JA" : "EN";
+                active-tab-label: root.active-table-name != "" ? root.active-table-name : "SQL Query";
+                open-command-palette => { root.open-command-palette(); }
+                cycle-theme => {
+                    if root.theme-label == "System" {
+                        root.set-theme("light");
+                    } else if root.theme-label == "Light" {
+                        root.set-theme("dark");
+                    } else {
+                        root.set-theme("system");
+                    }
+                }
+            }
+        }
+
+        // Command Palette Overlay (Ctrl+K)
+        cmd-palette := CommandPalette {
+            width: 100%;
+            height: 100%;
+            open: root.command-palette-open;
+            query <=> root.command-query;
+            items: root.command-results;
+            selected-index <=> root.command-selected-index;
+            query-changed(q) => { root.command-query-changed(q); }
+            execute-selected(idx) => { root.execute-command(idx); }
+            dismissed => { root.dismiss-overlays(); }
+        }
+
+        // About & Slint Attribution Modal
+        if root.about-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: UiTokens.scrim;
+
+            TouchArea {
+                clicked => { root.about-open = false; }
+            }
+
+            Rectangle {
+                width: 480px;
+                height: 270px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: UiTokens.radius-lg;
+                background: UiTokens.bg-elevated;
+                border-width: 1px;
+                border-color: UiTokens.border;
+                clip: true;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: UiTokens.space-lg;
+                    spacing: UiTokens.space-md;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: @tr("About & License");
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+                        Button {
+                            text: "×";
+                            clicked => { root.about-open = false; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: UiTokens.space-md;
+                        AboutSlint {
+                            preferred-width: 112px;
+                            preferred-height: 112px;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+                            Text {
+                                text: "SlintRust Data Studio (MIT License)";
+                                font-size: UiTokens.font-md;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                            }
+                            Text {
+                                text: "Built with Slint 1.19 (Royalty-Free License with AboutSlint attribution) + rusqlite (bundled) + LazyDynamicTableModel.";
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ToastOverlay {
+            x: root.width - self.width - 16px;
+            y: root.height - self.height - 40px;
+            toasts: root.active-toasts;
+            dismissed(id) => { root.toast-dismissed(id); }
+            action-clicked(id, key) => { root.toast-action-clicked(id, key); }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "data-studio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Local SQLite, CSV, and JSON data studio (dynamic-column virtualized DataGrid, Lazy Model, async SQL with sqlite3_interrupt, histograms)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+csv = { workspace = true }
+desktop-integration = { path = "../../crates/desktop-integration" }
+png = { workspace = true }
+rfd = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+slint = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
