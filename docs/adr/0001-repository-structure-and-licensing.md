@@ -1,7 +1,7 @@
 ---
 title: "ADR 0001: リポジトリ構成・運用ルール・ライセンス方針"
 status: verified
-last_updated: "2026-11-28"
+last_updated: "2026-11-30"
 slint_version: "N/A"
 platforms: ["windows-11", "linux-kubuntu-26"]
 tags: ["adr", "governance", "license"]
@@ -35,6 +35,7 @@ Slint + Rust を用いたクロスプラットフォーム・デスクトップ�
    - `main` ブランチへの直接コミットを原則禁止とし、すべての作業をトピックブランチ（`docs/*`, `feat/*`, `perf/*`, `exp/*`, `fix/*`, `chore/*`）で行う。
    - 個人運用かつ GitHub PR は不要なため、`main` への取り込みはローカルの `git merge --squash` で「1テーマ／1タスク = 1コミット」にまとめてからトピックブランチを削除する。
    - AI エージェントはユーザーの明示的な指示なしに `main` へのマージ・`git push`・履歴書き換えを行わない。
+   - **2026-11-30 改定**: Phase 5 のクロス OS CI（Linux `ubuntu-22.04` / Windows MSVC）導入に伴い、`main` が赤くなるのを防ぐため **GitHub PR 作成 → クロス OS CI 全グリーン確認 → ユーザー承認後に Squash Merge** を行う運用へ移行した（詳細: `AGENTS.md` セクション 6 および `_agents/history/010-pr-based-ci-workflow.md`）。
 
 ## 結果・影響（Consequences）
 
