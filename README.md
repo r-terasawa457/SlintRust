@@ -16,8 +16,9 @@
 - **Phase 2（完了）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と Kubuntu 26.04 LTS 実機検証
 - **Phase 3（完了）**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリパターン（`apps/desktop-patterns`）、HiDPI・ダークモード・AccessKit/AT-SPI2 実機検証
 - **Phase 4（完了）**: 拡張 UI コンポーネントギャップ分析＆実用 UI パターンカタログ、再利用 UI ライブラリ（`crates/ui-kit`）と統合ワークスペース型ショーケース（`apps/ui-showcase`）の構築・性能／視覚／全 7 セクション UI 自動操作検証
-- **Phase 5（完了）**: 配布・パッケージング・クロス OS CI 検証（`slint::set_xdg_app_id`、`.desktop`/SVG アイコン、`dpkg-deb` / `AppDir` 実機ビルド＆サイズ計測、Windows NSIS/MSI & GitHub Actions 設計）
-- **次のステップ（Windows 11 実機検証 / 実用アプリ開発）**: Windows 11 実機検証、または `crates/ui-kit` + `crates/app-core` を活用した実アプリケーション開発への移行
+- **Phase 5（完了）**: 配布・パッケージング・クロス OS CI 検証（`slint::set_xdg_app_id`、`.desktop`/SVG アイコン、`dpkg-deb` / `AppDir` 実機ビルド＆サイズ計測、Windows `.ico`/VERSIONINFO & GitHub Actions クロス OS 自動配布）
+- **Phase 6（完了）**: 実用デスクトップアプリ開発レディ基盤の完成（`crates/desktop-integration` 新設・Slint 1.19 標準 `SystemTrayIcon`・二重起動防止 IPC・クリップボード・OS 通知＋Toast フォールバック・純 Rust `RealtimePlotEngine`・WGPU 30 シェーダ埋込み・`@tr` バンドル翻訳 i18n・実用スターター `apps/app-starter`）
+- **次のステップ**: `apps/app-starter` を基盤とした実用デスクトップアプリ本体の企画・実装、および Windows 11 実機検証
 
 ## クイックスタート
 
@@ -35,6 +36,11 @@ cargo run -p desktop-patterns
 
 # 拡張 UI キット＆統合ワークスペース型ショーケース（Phase 4-2: 30+ 拡張 UI コンポーネント）
 cargo run -p ui-showcase
+
+# 実用アプリ開発スターター基盤（Phase 6: i18n / SystemTrayIcon / OS 連携 / 60 FPS グラフ / WGPU 30）
+cargo run -p app-starter
+cargo run -p app-starter -- --bench
+cargo run -p app-starter --features wgpu-embed
 
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
 SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
@@ -64,12 +70,14 @@ SlintRust/
 │   ├── knowledge/     # エージェント向け運用ノウハウ
 │   └── working/       # 一時作業用（.gitignore 対象）
 ├── crates/
-│   ├── app-core/      # Phase 3-2: Slint 非依存ドメイン・AppState・TOML 永続化・Tokio 非同期タスク層
-│   └── ui-kit/        # Phase 4-2: 外部依存ゼロの純 Rust コアモデル＆再利用 .slint コンポーネント（30+ 種）
+│   ├── app-core/            # Phase 3-2/6: Slint 非依存ドメイン・AppState・TOML 永続化・Tokio 非同期タスク層
+│   ├── desktop-integration/ # Phase 6: 二重起動防止 IPC・クリップボード・OS 通知・トレイアセット・診断ログ
+│   └── ui-kit/              # Phase 4-2/6: 外部依存ゼロの純 Rust コアモデル＆再利用 .slint コンポーネント（30+ 種・RealtimePlot）
 ├── apps/
-│   ├── ui-gallery/        # Phase 2/3-1: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
-│   ├── desktop-patterns/  # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
-│   └── ui-showcase/       # Phase 4-2: crates/ui-kit を統合した 7 セクション実用 UI ショーケース＆ベンチマーク
+│   ├── ui-gallery/          # Phase 2/3-1: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
+│   ├── desktop-patterns/    # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
+│   ├── ui-showcase/         # Phase 4-2: crates/ui-kit を統合した 7 セクション実用 UI ショーケース＆ベンチマーク
+│   └── app-starter/         # Phase 6: 複製してすぐ開発を始められる実用アプリスターター（i18n / Tray / OS 連携 / WGPU 30）
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 ├── packaging/         # Phase 5: Linux .desktop / SVG アイコン / .deb・AppDir ビルドスクリプト / cargo-packager 設定

@@ -33,23 +33,26 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
 - [実践デスクトップアプリ設計パターン（AppState・Tokio・設定永続化・マルチウィンドウ）](02-architecture/desktop-app-architecture-patterns.md) (`verified`)
 
-### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3 / Phase 4）
+### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3 / Phase 4 / Phase 6）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
 - [HiDPI 分数スケーリング・OS ダークモード自動追従・AccessKit/AT-SPI2 実機検証](03-ui-ux/hidpi-theme-accessibility-verification.md) (`verified`)
 - [拡張 UI コンポーネント搭載マトリクスと Slint 1.19 ギャップ分析（カテゴリ A）](03-ui-ux/component-gap-matrix.md) (`researched`)
 - [実用アプリ UI パターン・設計表現カタログと Slint 実装指針（カテゴリ B）](03-ui-ux/practical-ui-patterns-catalog.md) (`researched`)
 - [Phase 4-2 拡張 UI キット・実用 UI ショーケース実装ロードマップ](03-ui-ux/phase4-showcase-roadmap.md) (`verified`)
 - [Phase 4-2 拡張 UI キット（`crates/ui-kit`）＆実用 UI ショーケース（`apps/ui-showcase`）検証記録](03-ui-ux/phase4-showcase-verification.md) (`verified`)
+- [多言語対応（Slint 1.19 `@tr` バンドル翻訳）＆ 実用デスクトップアプリ開発スタートガイド](03-ui-ux/i18n-and-app-starter-guide.md) (`verified`)
 
-### 04. パフォーマンス（Phase 2 / Phase 3-1）
+### 04. パフォーマンス（Phase 2 / Phase 3-1 / Phase 6）
 - [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
 - [バイナリサイズ最適化と Cargo プロファイル・Feature 削減の実測](04-performance/binary-size-and-profile-optimization.md) (`verified`)
 - [描画レンダラ実機比較と 10,000 件リスト・ランタイムベンチマーク](04-performance/renderer-and-runtime-benchmarks.md) (`verified`)
+- [カスタム描画・リアルタイム 2D 可視化 ＆ WGPU 30 GPU テクスチャ埋込み実機計測](04-performance/custom-rendering-and-wgpu.md) (`verified`)
 
-### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1 / Phase 3-2 / Phase 5）
+### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1 / Phase 3-2 / Phase 5 / Phase 6）
 - [開発環境セットアップ（Kubuntu 26.04 LTS 実機検証済 / Windows 11 準備）](05-platform/dev-environment-setup.md) (`verified`)
 - [ネイティブファイルダイアログ（rfd）と OS 標準設定パス（directories）・実機コスト計測](05-platform/native-file-dialog-and-config-paths.md) (`verified`)
 - [配布・パッケージング・クロス OS CI（Linux `.deb` / AppDir 実機検証済 / Windows 11 設計）](05-platform/packaging-and-distribution.md) (`verified`)
+- [デスクトップ OS 周辺機能統合（SystemTrayIcon・二重起動防止 IPC・クリップボード・OS 通知・クラッシュ診断）](05-platform/desktop-os-integration.md) (`verified`)
 
 ### ADR（設計・運用判断）
 - [0001: リポジトリ構成・運用ルール・ライセンス方針](adr/0001-repository-structure-and-licensing.md) (`verified`)
@@ -58,6 +61,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Windows 11 実機検証 / 実用アプリ開発）
-- **Windows 11 実機検証**: `ui-gallery` / `desktop-patterns` / `ui-showcase` のビルド・動作確認・4 レンダラ計測・MS-IME・HiDPI・ダークモード・Win32 `rfd`・ナレーター・NSIS/MSI パッケージングと OS 間差異の追記
-- **実用アプリ開発フェーズ**: `crates/ui-kit` + `crates/app-core` を基盤とした実デスクトップアプリケーションの設計・実装
+## 次のステップ（実用アプリ本体の開発 / Windows 11 実機検証）
+- **実用アプリ本体の開発**: `apps/app-starter`（`crates/app-core` + `crates/ui-kit` + `crates/desktop-integration` + i18n + `SystemTrayIcon` + リアルタイム描画 + `AboutSlint`）を複製してターゲットアプリケーションを実装可能（手順: [docs/03-ui-ux/i18n-and-app-starter-guide.md](03-ui-ux/i18n-and-app-starter-guide.md)）
+- **Windows 11 実機検証（後続フェーズ）**: `ui-gallery` / `desktop-patterns` / `ui-showcase` / `app-starter` の実機起動・4 レンダラ＆WGPU 30 計測・Win32 `SystemTrayIcon`・WinRT 通知・MS-IME・HiDPI・ダークモード・ナレーター・NSIS/MSI パッケージングと OS 間差異の追記

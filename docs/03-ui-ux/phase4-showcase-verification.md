@@ -147,14 +147,14 @@ Slint `1.19.1` のレンダラ一次コード（`i-slint-renderer-femtovg-1.19.1
 | `dnd` | `110` | `button`: 13, `page tab`: 11, `label`: 84 | キーボード代替操作ボタン（`↑`/`↓`/`→`/Undo/Redo）がすべて `focusable` 露出 |
 | `pro`（100k ログ） | `177` | `list box`: 2, `entry`: 1, `toggle button`: 3, `button`: 16, `page tab`: 15 | **100,000 行ログでも AT-SPI2 ノード数は 177** に抑制 |
 
-- **実機で発見したアクセシビリティ改善ポイント**: 右 Inspector の `Switch`（`toggle button`）が横の `Text` と独立しているため `name=''` で露出している。実アプリ開発では `Switch` 自体に `accessible-label`（または `text`）を必ず付与すべきという具体的知見を得た。
+- **実機で発見したアクセシビリティ改善ポイント（Phase 6 で解消済み）**: 右 Inspector の `Switch`（`toggle button`）が横の `Text` と独立しているため `name=''` で露出していた課題に対し、Phase 6 で 3 つの `Switch` すべてに明示的な `accessible-label`（`"左サイドバー表示切替"` 等）を付与し、自動テスト `ui_09_inspector_switches_have_accessible_labels` で検証済み。
 
 ---
 
 ## 6. 今後の実機確認項目（Kubuntu 26.04 完了 / Windows 11 持ち越し）
 
 - [x] `backdrop-blur` サーフェス（`Pro Tools` → `Blur & MD`）の Skia / FemtoVG / WGPU 実機描画と FPS 確認（上記 5.2 完了）
-- [x] `apps/ui-showcase` の AT-SPI2（Linux）でのアクセシビリティツリー確認（上記 5.3 完了）
-- [x] Kubuntu 26 LTS（KDE Wayland）実機ウィンドウでの `DragArea` / `DropArea` ドラッグ並替え・Kanban 列間移動の対話操作感確認（**動作問題なし**。UX 改善メモ: ドラッグ中のプレビュー／ゴースト表示があるとさらに操作感が向上する）
+- [x] `apps/ui-showcase` の AT-SPI2（Linux）でのアクセシビリティツリー確認（上記 5.3 完了・Inspector `Switch` の `accessible-label` も Phase 6 で付与済み）
+- [x] Kubuntu 26 LTS（KDE Wayland）実機ウィンドウでの `DragArea` / `DropArea` ドラッグ並替え・Kanban 列間移動の対話操作感確認（Phase 6 で `ReorderableList` の「ここに挿入」インジケーターバー、`KanbanBoard` のドロップ先プレビューカード、およびネイティブ `DragArea.drag-image` プレビューも追加実装済み）
 - [x] `Command Palette` / `AutoSuggestBox` / `TagInput` / `DataGrid` インライン編集での Fcitx5（Linux Wayland `text-input-v3`）変換確定 `Enter` 対話確認（**すべて問題なし・誤送信なし**）
 - [ ] Windows 11 実機での MS-IME 変換確定 `Enter`・4 レンダラ挙動・Windows UIA / ナレーター確認（CI 上の MSVC ビルド・全 51 テスト・`release-thin` `.exe` `24.01 MiB` は確認済み）

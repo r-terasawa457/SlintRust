@@ -76,3 +76,7 @@ tags: ["references", "sources"]
 | `cargo-wix` (crates.io) | https://crates.io/crates/cargo-wix | 公式パッケージ | 2026-11-30 | WiX Toolset を用いた Windows `.msi` インストーラー生成 |
 | `winresource` (crates.io) | https://crates.io/crates/winresource | 公式パッケージ | 2026-11-30 | Rust Windows `.exe` への `.ico` アイコン・バージョンリソース（`VERSIONINFO`）埋込み |
 | Freedesktop Desktop Entry Spec | https://specifications.freedesktop.org/desktop-entry-spec/latest/ | 公式仕様 | 2026-11-30 | Linux `.desktop` ファイル・`StartupWMClass`・Wayland `app_id` 紐付け仕様 |
+| Slint 1.19 `SystemTrayIcon` / `wgpu_30` / `bundled-translations` | https://docs.rs/slint/1.19.1/slint/ | 公式 API ドキュメント & 実ソース | 2026-11-30 | 標準 `SystemTrayIcon`（Linux `ksni` / Windows `Shell_NotifyIconW`）、`unstable-wgpu-30`、`select_bundled_translation` |
+| `arboard` (v3.7.0) | https://crates.io/crates/arboard | 公式クレート | 2026-11-30 | クロスプラットフォームクリップボード（Linux X11 + `wayland-data-control` / Windows Win32） |
+| `notify-rust` (v4.19.0) | https://crates.io/crates/notify-rust | 公式クレート | 2026-11-30 | デスクトップ OS 通知（Linux D-Bus `zbus` / Windows WinRT Toast） |
+| `ksni` (v0.3.8) | https://crates.io/crates/ksni | 公式クレート | 2026-11-30 | 純 Rust StatusNotifierItem (D-Bus) システムトレイ実装（Slint 1.19 Linux バックエンド） |
