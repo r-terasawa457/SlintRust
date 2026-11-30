@@ -1,4 +1,5 @@
 pub mod document;
+pub mod file_watch;
 pub mod settings;
 pub mod state;
 pub mod tasks;

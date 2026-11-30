@@ -99,17 +99,21 @@ impl AppSettings {
 }
 
 pub fn resolve_settings_path() -> PathBuf {
+    resolve_app_settings_path("DesktopPatterns", "settings.toml")
+}
+
+pub fn resolve_app_settings_path(app_qualifier_name: &str, file_name: &str) -> PathBuf {
     if let Ok(override_path) = std::env::var(CONFIG_PATH_ENV)
         && !override_path.trim().is_empty()
     {
         return PathBuf::from(override_path);
     }
 
-    if let Some(proj_dirs) = ProjectDirs::from("dev", "SlintRust", "DesktopPatterns") {
-        return proj_dirs.config_dir().join("settings.toml");
+    if let Some(proj_dirs) = ProjectDirs::from("dev", "SlintRust", app_qualifier_name) {
+        return proj_dirs.config_dir().join(file_name);
     }
 
-    PathBuf::from("settings.toml")
+    PathBuf::from(file_name)
 }
 
 pub fn load_settings(path: &Path) -> (AppSettings, Option<String>) {
