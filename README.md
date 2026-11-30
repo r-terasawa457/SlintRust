@@ -15,8 +15,9 @@
 - **Phase 1（完了）**: デスクトップ GUI 開発の全体像・主流手法との多角的な比較、Slint + Rust の位置づけ・強み・弱み・ライセンス整理
 - **Phase 2（完了）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と Kubuntu 26.04 LTS 実機検証
 - **Phase 3（完了）**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリパターン（`apps/desktop-patterns`）、HiDPI・ダークモード・AccessKit/AT-SPI2 実機検証
-- **Phase 4（完了）**: 拡張 UI コンポーネントギャップ分析＆実用 UI パターンカタログ、再利用 UI ライブラリ（`crates/ui-kit`）と統合ワークスペース型ショーケース（`apps/ui-showcase`）の構築・性能／視覚検証
-- **次のステップ（Windows 11 実機検証 / Phase 5 予定）**: Windows 11 実機検証、配布・パッケージング検証、または `crates/ui-kit` を活用した実アプリケーション開発への移行
+- **Phase 4（完了）**: 拡張 UI コンポーネントギャップ分析＆実用 UI パターンカタログ、再利用 UI ライブラリ（`crates/ui-kit`）と統合ワークスペース型ショーケース（`apps/ui-showcase`）の構築・性能／視覚／全 7 セクション UI 自動操作検証
+- **Phase 5（完了）**: 配布・パッケージング・クロス OS CI 検証（`slint::set_xdg_app_id`、`.desktop`/SVG アイコン、`dpkg-deb` / `AppDir` 実機ビルド＆サイズ計測、Windows NSIS/MSI & GitHub Actions 設計）
+- **次のステップ（Windows 11 実機検証 / 実用アプリ開発）**: Windows 11 実機検証、または `crates/ui-kit` + `crates/app-core` を活用した実アプリケーション開発への移行
 
 ## クイックスタート
 
@@ -71,6 +72,8 @@ SlintRust/
 │   └── ui-showcase/       # Phase 4-2: crates/ui-kit を統合した 7 セクション実用 UI ショーケース＆ベンチマーク
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
+├── packaging/         # Phase 5: Linux .desktop / SVG アイコン / .deb・AppDir ビルドスクリプト / cargo-packager 設定
+├── .github/workflows/ # Phase 5: Ubuntu 22.04 glibc ベースライン & Windows MSVC クロス OS CI/リリース定義
 └── docs/              # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）
 ```
 

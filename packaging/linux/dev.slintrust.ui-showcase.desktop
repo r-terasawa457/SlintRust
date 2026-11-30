@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=SlintRust UI Showcase
+GenericName=Desktop UI Component Showcase
+Comment=Practical Slint 1.19 + Rust desktop UI kit showcase application
+Exec=ui-showcase
+Icon=dev.slintrust.ui-showcase
+Terminal=false
+Categories=Development;GUIDesigner;
+Keywords=Slint;Rust;GUI;UI;Showcase;Desktop;
+StartupNotify=true
+StartupWMClass=dev.slintrust.ui-showcase

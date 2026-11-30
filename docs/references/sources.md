@@ -66,3 +66,12 @@ tags: ["references", "sources"]
 | Ant Design Components | https://ant.design/components/overview/ | 公式ドキュメント | 2026-11-30 | 業務・管理画面系高密度 UI（`Table`, `Tree`, `TreeSelect`, `Transfer`, `Cascader`, `Segmented`, `Tour`） |
 | Radix UI / shadcn/ui | https://ui.shadcn.com/ | 公式ドキュメント | 2026-11-30 | Headless プリミティブ + コピー所有型 UI（`Command`, `Sheet`, `HoverCard`, `Resizable`, `Sonner`） |
 | TanStack Table | https://tanstack.com/table/ | 公式ドキュメント | 2026-11-30 | Web 実務デファクトのヘッドレス DataGrid エンジン |
+
+## パッケージング・配布・デスクトップ統合（Phase 5）
+
+| タイトル | URL | 種別 | 最終確認日 | メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| CrabNebula `cargo-packager` | https://docs.crabnebula.dev/packager/ | 公式ドキュメント | 2026-11-30 | Rust デスクトップアプリの `.deb` / AppImage / NSIS / WiX MSI / `.dmg` 一括生成 |
+| `cargo-deb` (crates.io) | https://crates.io/crates/cargo-deb | 公式パッケージ | 2026-11-30 | Cargo メタデータからの Debian/Ubuntu `.deb` パッケージ生成 |
+| `cargo-wix` (crates.io) | https://crates.io/crates/cargo-wix | 公式パッケージ | 2026-11-30 | WiX Toolset を用いた Windows `.msi` インストーラー生成 |
+| Freedesktop Desktop Entry Spec | https://specifications.freedesktop.org/desktop-entry-spec/latest/ | 公式仕様 | 2026-11-30 | Linux `.desktop` ファイル・`StartupWMClass`・Wayland `app_id` 紐付け仕様 |

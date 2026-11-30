@@ -1,0 +1,102 @@
+name: CI & Cross-OS Packaging
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-check:
+    name: Linux (Ubuntu 22.04 glibc baseline)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & desktop validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config \
+            libfontconfig1-dev libxkbcommon-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libxcb1-dev \
+            desktop-file-utils
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate Freedesktop desktop entry
+        run: desktop-file-validate packaging/linux/dev.slintrust.ui-showcase.desktop
+
+      - name: Run workspace tests (unit + 7-section UI interaction tests)
+        run: cargo test --workspace
+
+      - name: Run clippy on ui-kit and ui-showcase
+        run: cargo clippy -p ui-kit -p ui-showcase --all-targets -- -D warnings
+
+      - name: Build Linux release-thin binary & packages (tags / manual dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: |
+          cargo build --profile release-thin -p ui-showcase
+          ./packaging/linux/build-deb.sh --profile release-thin --out-dir dist
+          ./packaging/linux/build-appdir.sh --profile release-thin --out-dir dist
+          tar -czf dist/ui-showcase-linux-x86_64.tar.gz -C target/release-thin ui-showcase
+
+      - name: Upload Linux release artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-showcase-linux-x86_64
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+
+  windows-check:
+    name: Windows (MSVC x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run clippy on ui-kit and ui-showcase
+        run: cargo clippy -p ui-kit -p ui-showcase --all-targets -- -D warnings
+
+      - name: Build Windows release-thin archive (tags / manual dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          cargo build --profile release-thin -p ui-showcase
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release-thin/ui-showcase.exe, LICENSE -DestinationPath dist/ui-showcase-windows-x86_64.zip -Force
+          # Optional: for NSIS / WiX MSI installers on Windows, run:
+          # cargo packager --config packaging/packager.toml --release --formats nsis,wix
+
+      - name: Upload Windows release artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-showcase-windows-x86_64
+          path: dist/ui-showcase-windows-x86_64.zip

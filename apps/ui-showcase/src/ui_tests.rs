@@ -1104,3 +1104,13 @@ fn ui_07_pro_view_log100k_diff_charts_props_and_blur() {
         "StyledText should be visible in Blur & MD sub-tab"
     );
 }
+
+#[test]
+fn ui_08_xdg_app_id_sets_cleanly() {
+    ensure_test_platform();
+    let _ui = ShowcaseWindow::new().expect("create ShowcaseWindow");
+    assert!(
+        slint::set_xdg_app_id("dev.slintrust.ui-showcase").is_ok(),
+        "slint::set_xdg_app_id should succeed once Slint context exists"
+    );
+}

@@ -95,6 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let ui = ShowcaseWindow::new()?;
+    // Set XDG / Wayland app_id after context creation and before showing the window
+    // so desktop shells (KDE Plasma / GNOME) match dev.slintrust.ui-showcase.desktop.
+    let _ = slint::set_xdg_app_id("dev.slintrust.ui-showcase");
     let _controller = ShowcaseController::attach(&ui);
     let _pro = ProController::attach(&ui);
     ui.run()?;

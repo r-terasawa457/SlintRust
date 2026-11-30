@@ -1,0 +1,41 @@
+# Reference configuration for CrabNebula cargo-packager (https://docs.crabnebula.dev/packager/)
+# Usage (after installing cargo-packager):
+#   cargo build --profile release-thin -p ui-showcase
+#   cargo packager --config packaging/packager.toml --release
+
+name = "slintrust-ui-showcase"
+product-name = "SlintRust UI Showcase"
+version = "0.1.0"
+identifier = "dev.slintrust.ui-showcase"
+description = "Practical Slint 1.19 + Rust desktop UI kit showcase application"
+homepage = "https://github.com/r-terasawa457/SlintRust"
+authors = ["SlintRust Contributors"]
+license-file = "LICENSE"
+out-dir = "_agents/working/dist/packager"
+formats = ["deb", "appimage", "nsis", "wix"]
+icons = ["packaging/linux/dev.slintrust.ui-showcase.svg"]
+
+[[binaries]]
+path = "target/release-thin/ui-showcase"
+main = true
+
+[deb]
+section = "devel"
+priority = "optional"
+depends = [
+  "libc6",
+  "libfontconfig1",
+  "libgcc-s1",
+  "libxkbcommon0",
+  "libwayland-client0 | libx11-6",
+  "libegl1 | libgl1 | libvulkan1",
+]
+desktop-template = "packaging/linux/dev.slintrust.ui-showcase.desktop"
+
+[nsis]
+display-language-selector = true
+languages = ["Japanese", "English"]
+install-mode = "currentUser"
+
+[wix]
+language = "ja-JP"

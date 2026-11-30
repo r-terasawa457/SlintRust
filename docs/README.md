@@ -46,9 +46,10 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [バイナリサイズ最適化と Cargo プロファイル・Feature 削減の実測](04-performance/binary-size-and-profile-optimization.md) (`verified`)
 - [描画レンダラ実機比較と 10,000 件リスト・ランタイムベンチマーク](04-performance/renderer-and-runtime-benchmarks.md) (`verified`)
 
-### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1 / Phase 3-2）
+### 05. プラットフォーム・環境構築（Phase 2 / Phase 3-1 / Phase 3-2 / Phase 5）
 - [開発環境セットアップ（Kubuntu 26.04 LTS 実機検証済 / Windows 11 準備）](05-platform/dev-environment-setup.md) (`verified`)
 - [ネイティブファイルダイアログ（rfd）と OS 標準設定パス（directories）・実機コスト計測](05-platform/native-file-dialog-and-config-paths.md) (`verified`)
+- [配布・パッケージング・クロス OS CI（Linux `.deb` / AppDir 実機検証済 / Windows 11 設計）](05-platform/packaging-and-distribution.md) (`verified`)
 
 ### ADR（設計・運用判断）
 - [0001: リポジトリ構成・運用ルール・ライセンス方針](adr/0001-repository-structure-and-licensing.md) (`verified`)
@@ -57,6 +58,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Windows 11 実機検証 / Phase 5 予定）
-- **Windows 11 実機検証**: `ui-gallery` / `desktop-patterns` / `ui-showcase` のビルド・動作確認・4 レンダラ計測・MS-IME・HiDPI・ダークモード・Win32 `rfd`・ナレーターと OS 間差異の追記
-- **Phase 5（予定）**: 配布・パッケージング（AppImage / `.deb` / Windows MSI 等）または `crates/ui-kit` を活用した実アプリケーション開発への移行
+## 次のステップ（Windows 11 実機検証 / 実用アプリ開発）
+- **Windows 11 実機検証**: `ui-gallery` / `desktop-patterns` / `ui-showcase` のビルド・動作確認・4 レンダラ計測・MS-IME・HiDPI・ダークモード・Win32 `rfd`・ナレーター・NSIS/MSI パッケージングと OS 間差異の追記
+- **実用アプリ開発フェーズ**: `crates/ui-kit` + `crates/app-core` を基盤とした実デスクトップアプリケーションの設計・実装
