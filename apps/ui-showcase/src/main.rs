@@ -98,6 +98,7 @@ fn parse_arg_value<T: std::str::FromStr>(args: &[String], flag: &str) -> Option<
     parse_arg_str(args, flag).and_then(|v| v.parse::<T>().ok())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_status_kb(content: &str, key: &str) -> Option<u64> {
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix(key) {

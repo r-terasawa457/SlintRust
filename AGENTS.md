@@ -51,8 +51,8 @@ Slint は進化が速く、AI の事前知識だけでは古い・誤った仕�
 
 ## 6. Git・Antigravity 運用
 
-### ブランチ・マージ規約（ローカル完結・Squash Merge 基本）
-- **`main` ブランチへの直接コミットは原則禁止**（人間・AI とも）。`main` は常に整理済み・公開可能な状態のみを保つ。
+### ブランチ・PR・マージ規約（GitHub PR + クロス OS CI + Squash Merge）
+- **`main` ブランチへの直接コミット・直接 `git push` は原則禁止**（人間・AI とも）。`main` は常に CI 全グリーン・整理済み・公開可能な状態のみを保つ。
 - 編集作業を始める前に必ず現在のブランチを確認（`git branch --show-current`）し、`main` にいる場合は作業内容に応じたトピックブランチを作成してから作業する。
 - **ブランチ命名規則**:
   - `docs/<topic>` — 調査・ドキュメント追加／更新
@@ -62,9 +62,12 @@ Slint は進化が速く、AI の事前知識だけでは古い・誤った仕�
   - `fix/<topic>` — バグ修正・誤記修正
   - `chore/<topic>` — 運用ルール・環境設定・CI・依存更新
 - トピックブランチ内では途中経過をこまめにコミットしてよい（やり直しやすくするため）。
-- `main` への取り込みはローカルでの **Squash Merge**（`git checkout main && git merge --squash <branch> && git commit`）を基本とし、`main` の履歴は「1テーマ／1タスク = 1コミット」を保つ。マージ完了後はトピックブランチを削除（`git branch -D <branch>`）する。
-- **マージ前の都度確認ルール**: `main` ブランチへのマージ（Squash Merge 等）を実行する前に、必ず直前でユーザーの明示的な確認（承認）を受けること。事前の選択肢で方向性の承認を得ていた場合でも、実装・検証完了後に一度立ち止まり、結果報告のうえで「`main` へマージしてよいですか？」と改めて確認してからマージを実行する。
-- **AI エージェントの制限**: `main` へのマージ・リモートへの `git push`・履歴書き換え（`rebase` / `reset` / `amend`）は、ユーザーの明示的な指示があるまでエージェントが自動で行わない。
+- **PR ベース CI 検証フロー**:
+  - ローカル検証完了後、トピックブランチをリモートへ push（`git push -u origin <branch>`）し、GitHub PR を作成（`gh pr create`）してクロス OS CI（Linux `ubuntu-22.04` + Windows MSVC）の合格を確認する。
+  - CI が失敗した場合は、同一 PR ブランチへ修正コミットを push して全グリーンになるまで検証する（`main` 上で初めて CI を回さない）。
+- **`main` への取り込み（Squash Merge）**:
+  - PR の全 CI チェックがグリーンになったことを確認後、結果と PR URL をユーザーへ報告し、**直前でユーザーの明示的な確認（承認）を受けてから** GitHub 上で **Squash Merge ＆リモートブランチ削除**（`gh pr merge --squash --delete-branch`）を実行し、ローカル `main` を同期（`git checkout main && git pull --ff-only`）してローカル作業ブランチを削除する。これにより `main` の履歴は「1テーマ／1タスク = 1コミット」を保つ。
+- **AI エージェントの制限**: トピックブランチの `git push` および PR 作成・CI 検証まではエージェントが自律実施してよいが、**`main` へのマージ（PR マージ含む）・`main` への直接 `git push`・履歴書き換え（`rebase` / `reset` / `amend` / force-push）**は、ユーザーの明示的な指示があるまでエージェントが自動で行わない。
 
 ### コミット規約・Antigravity 起動
 - コミットメッセージは Conventional Commits を使用する（例: `docs(landscape): ...`, `feat(gallery): ...`, `perf(gallery): ...`, `fix: ...`, `chore: ...`）。
