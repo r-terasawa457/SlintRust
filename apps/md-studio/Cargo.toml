@@ -1,0 +1,30 @@
+[package]
+name = "md-studio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Local-first Markdown knowledge studio (vault tree, pulldown-cmark block preview, wikilink backlinks, IME-safe shortcuts, external conflict detection)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+desktop-integration = { path = "../../crates/desktop-integration" }
+png = { workspace = true }
+pulldown-cmark = { workspace = true }
+rfd = { workspace = true }
+slint = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
