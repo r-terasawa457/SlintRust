@@ -1,0 +1,49 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Log Workbench"
+msgstr "SlintRust Log Workbench"
+
+msgid "Open File"
+msgstr "Open File"
+
+msgid "Export Filtered"
+msgstr "Export Filtered"
+
+msgid "Live Tail"
+msgstr "Live Tail"
+
+msgid "Pause Tail"
+msgstr "Pause Tail"
+
+msgid "Auto-Follow"
+msgstr "Auto-Follow"
+
+msgid "Bookmarks Only"
+msgstr "Bookmarks Only"
+
+msgid "Regex"
+msgstr "Regex"
+
+msgid "Line Inspector"
+msgstr "Line Inspector"
+
+msgid "Copy Raw"
+msgstr "Copy Raw"
+
+msgid "Copy JSON"
+msgstr "Copy JSON"
+
+msgid "Toggle Bookmark"
+msgstr "Toggle Bookmark"
+
+msgid "Live Ingestion Rate"
+msgstr "Live Ingestion Rate"
+
+msgid "About & License"
+msgstr "About & License"
+
+msgid "Search regex or keyword..."
+msgstr "Search regex or keyword..."
