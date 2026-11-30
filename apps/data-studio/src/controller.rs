@@ -1,0 +1,1036 @@
+//! Controller wiring `DataStudioWindow` to `rusqlite`, `DynamicTableState`,
+//! `LazyDynamicTableModel`, `InterruptHandle` query cancellation, CSV/JSON I/O,
+//! column histograms, Command Palette, and i18n.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use desktop_integration::clipboard::ClipboardBackend;
+use desktop_integration::diagnostics::DiagnosticLogger;
+use rusqlite::{Connection, InterruptHandle};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use ui_kit::command_registry::{CommandEntry, CommandRegistry};
+use ui_kit::dynamic_table::{ColumnFilter, DynamicTableState, FilterOperator};
+use ui_kit::toast_manager::{ToastManager, ToastSeverity};
+
+use crate::db::{
+    QueryExecutionResult, QueryHistoryEntry, execute_sql_query, export_table_to_csv,
+    export_table_to_json, get_interrupt_handle, import_csv_into_sqlite, import_json_into_sqlite,
+    introspect_schema, open_sample_database, query_table_with_rowid, update_cell_in_sqlite,
+};
+use crate::lazy_model::LazyDynamicTableModel;
+use crate::{
+    BarChartItem, CommandPaletteItem, DataStudioWindow, DynamicColumnHeader, QueryHistoryItem,
+    SchemaTableItem, ToastItemData,
+};
+
+pub struct DataStudioServices {
+    pub settings_path: PathBuf,
+    pub clipboard: Arc<dyn ClipboardBackend>,
+    pub logger: DiagnosticLogger,
+    pub tokio_handle: Option<tokio::runtime::Handle>,
+}
+
+struct ControllerState {
+    settings: AppSettings,
+    settings_path: PathBuf,
+    conn: Arc<Mutex<Connection>>,
+    interrupt_handle: Option<InterruptHandle>,
+    active_table_name: Option<String>,
+    table: Rc<RefCell<DynamicTableState>>,
+    lazy_model: Rc<LazyDynamicTableModel>,
+    schema_model: Rc<VecModel<SchemaTableItem>>,
+    header_model: Rc<VecModel<DynamicColumnHeader>>,
+    filter_col_model: Rc<VecModel<SharedString>>,
+    histogram_model: Rc<VecModel<BarChartItem>>,
+    history_model: Rc<VecModel<QueryHistoryItem>>,
+    history: Vec<QueryHistoryEntry>,
+    command_model: Rc<VecModel<CommandPaletteItem>>,
+    toast_model: Rc<VecModel<ToastItemData>>,
+    toasts: ToastManager,
+    commands: CommandRegistry,
+    command_ids: Vec<String>,
+    clipboard: Arc<dyn ClipboardBackend>,
+    logger: DiagnosticLogger,
+    tokio_handle: Option<tokio::runtime::Handle>,
+}
+
+pub struct DataStudioController {
+    state: Rc<RefCell<ControllerState>>,
+}
+
+impl DataStudioController {
+    pub fn attach(ui: &DataStudioWindow, services: DataStudioServices) -> Self {
+        let (settings, _) = load_settings(&services.settings_path);
+        let conn = open_sample_database().expect("initialize in-memory sample SQLite DB");
+        let interrupt_handle = Some(get_interrupt_handle(&conn));
+        let conn_arc = Arc::new(Mutex::new(conn));
+
+        let table = Rc::new(RefCell::new(DynamicTableState::empty()));
+        let lazy_model = Rc::new(LazyDynamicTableModel::new(table.clone()));
+        let schema_model = Rc::new(VecModel::default());
+        let header_model = Rc::new(VecModel::default());
+        let filter_col_model = Rc::new(VecModel::default());
+        let histogram_model = Rc::new(VecModel::default());
+        let history_model = Rc::new(VecModel::default());
+        let command_model = Rc::new(VecModel::default());
+        let toast_model = Rc::new(VecModel::default());
+
+        ui.set_grid_rows(ModelRc::from(lazy_model.clone()));
+        ui.set_schema_tables(ModelRc::from(schema_model.clone()));
+        ui.set_grid_columns(ModelRc::from(header_model.clone()));
+        ui.set_filter_column_names(ModelRc::from(filter_col_model.clone()));
+        ui.set_histogram_bars(ModelRc::from(histogram_model.clone()));
+        ui.set_query_history(ModelRc::from(history_model.clone()));
+        ui.set_command_results(ModelRc::from(command_model.clone()));
+        ui.set_active_toasts(ModelRc::from(toast_model.clone()));
+
+        let mut logger = services.logger;
+        logger.record("INFO", "boot", "DataStudioController initialized");
+
+        let initial_lang = settings.language.clone();
+        let initial_theme = settings.theme;
+        let commands = build_command_registry();
+
+        let state = Rc::new(RefCell::new(ControllerState {
+            settings,
+            settings_path: services.settings_path,
+            conn: conn_arc,
+            interrupt_handle,
+            active_table_name: None,
+            table,
+            lazy_model,
+            schema_model,
+            header_model,
+            filter_col_model,
+            histogram_model,
+            history_model,
+            history: Vec::new(),
+            command_model,
+            toast_model,
+            toasts: ToastManager::new(),
+            commands,
+            command_ids: Vec::new(),
+            clipboard: services.clipboard,
+            logger,
+            tokio_handle: services.tokio_handle,
+        }));
+
+        ACTIVE_DS_STATE.with(|c| {
+            *c.borrow_mut() = Some(Rc::downgrade(&state));
+        });
+
+        apply_language(ui, &state, &initial_lang, false);
+        apply_theme(ui, &state, initial_theme, false);
+        sync_schema(ui, &state);
+        load_table_by_name(ui, &state, "orders");
+        refresh_command_results(&state, "");
+
+        wire_callbacks(ui, &state);
+        Self { state }
+    }
+
+    pub fn set_theme_direct(&self, ui: &DataStudioWindow, mode: ThemeMode) {
+        apply_theme(ui, &self.state, mode, false);
+    }
+
+    pub fn select_table_direct(&self, ui: &DataStudioWindow, name: &str) {
+        load_table_by_name(ui, &self.state, name);
+    }
+}
+
+thread_local! {
+    static PENDING_SQL_RESULT: RefCell<Option<(String, Result<QueryExecutionResult, String>)>> = const { RefCell::new(None) };
+    static ACTIVE_DS_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
+}
+
+fn build_command_registry() -> CommandRegistry {
+    let mut reg = CommandRegistry::new();
+    for entry in [
+        CommandEntry::new(
+            "run-sql",
+            "SQL クエリを実行 / Execute SQL Query",
+            "SQL",
+            "Ctrl+Enter",
+            ["sql", "run", "query", "実行"],
+            "Run SQL query in editor",
+        ),
+        CommandEntry::new(
+            "table-orders",
+            "orders テーブルを開く / Open orders (6 cols)",
+            "Table",
+            "",
+            ["orders", "table", "テーブル"],
+            "Browse orders table with rowid inline editing",
+        ),
+        CommandEntry::new(
+            "table-wide",
+            "wide_analytics_16col を開く / Open 16-Col Wide Table",
+            "Table",
+            "",
+            ["wide", "16", "dynamic", "横スクロール"],
+            "Demonstrate 16 dynamic columns with synchronized horizontal scroll",
+        ),
+        CommandEntry::new(
+            "table-telemetry",
+            "telemetry_metrics を開く / Open telemetry_metrics (1,000 rows)",
+            "Table",
+            "",
+            ["telemetry", "fps", "metrics"],
+            "Inspect renderer FPS and NULL distribution",
+        ),
+        CommandEntry::new(
+            "toggle-theme",
+            "テーマ切替 / Cycle Theme",
+            "View",
+            "",
+            ["theme", "dark", "light", "テーマ"],
+            "Switch color scheme",
+        ),
+        CommandEntry::new(
+            "switch-lang",
+            "言語切替 / Switch Language (JA/EN)",
+            "View",
+            "",
+            ["lang", "i18n", "言語"],
+            "Toggle Japanese and English UI",
+        ),
+        CommandEntry::new(
+            "open-about",
+            "ライセンス・AboutSlint / Show About & License",
+            "Help",
+            "",
+            ["about", "license", "slint", "ライセンス"],
+            "Show MIT license and Slint Royalty-Free attribution",
+        ),
+    ] {
+        reg.register(entry);
+    }
+    reg
+}
+
+fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_switch_language(move |lang| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            apply_language(&ui, &state, lang.as_str(), true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_set_theme(move |mode| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let parsed = match mode.as_str() {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => ThemeMode::System,
+            };
+            apply_theme(&ui, &state, parsed, true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_sqlite_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .add_filter("SQLite DB", &["sqlite", "sqlite3", "db"])
+                .pick_file();
+            if let Some(path) = picked {
+                match Connection::open(&path) {
+                    Ok(conn) => {
+                        let ih = get_interrupt_handle(&conn);
+                        {
+                            let mut st = state.borrow_mut();
+                            st.conn = Arc::new(Mutex::new(conn));
+                            st.interrupt_handle = Some(ih);
+                            st.active_table_name = None;
+                        }
+                        let label = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("sqlite.db");
+                        ui.set_db_label(format!("SQLite: {label}").into());
+                        sync_schema(&ui, &state);
+                        let first_name = {
+                            let st = state.borrow();
+                            let guard = st.conn.lock().unwrap();
+                            introspect_schema(&guard)
+                                .ok()
+                                .and_then(|v| v.first().map(|t| t.name.clone()))
+                        };
+                        if let Some(name) = first_name {
+                            load_table_by_name(&ui, &state, &name);
+                        }
+                    }
+                    Err(e) => {
+                        let mut st = state.borrow_mut();
+                        push_toast(&mut st, ToastSeverity::Error, "Open SQLite Error", e.to_string());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_import_file_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .add_filter("CSV / JSON", &["csv", "json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let table_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("imported")
+                    .replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let res = {
+                    let st = state.borrow();
+                    let guard = st.conn.lock().unwrap();
+                    if ext == "json" {
+                        import_json_into_sqlite(&guard, &path, &table_name)
+                    } else {
+                        import_csv_into_sqlite(&guard, &path, &table_name)
+                    }
+                };
+                match res {
+                    Ok(n) => {
+                        {
+                            let mut st = state.borrow_mut();
+                            push_toast(
+                                &mut st,
+                                ToastSeverity::Success,
+                                "Import Complete",
+                                format!("Imported {n} rows into table `{table_name}`"),
+                            );
+                        }
+                        sync_schema(&ui, &state);
+                        load_table_by_name(&ui, &state, &table_name);
+                    }
+                    Err(err) => {
+                        let mut st = state.borrow_mut();
+                        push_toast(&mut st, ToastSeverity::Error, "Import Error", err);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_export_csv_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .set_file_name("export.csv")
+                .add_filter("CSV", &["csv"])
+                .save_file();
+            if let Some(path) = picked {
+                let mut st = state.borrow_mut();
+                let res = export_table_to_csv(&st.table.borrow(), &path);
+                match res {
+                    Ok(n) => {
+                        let msg = format!("Exported {n} rows -> {}", path.display());
+                        push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
+                        ui.set_status_text(msg.into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_export_json_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picked = rfd::FileDialog::new()
+                .set_file_name("export.json")
+                .add_filter("JSON", &["json"])
+                .save_file();
+            if let Some(path) = picked {
+                let mut st = state.borrow_mut();
+                let res = export_table_to_json(&st.table.borrow(), &path);
+                match res {
+                    Ok(n) => {
+                        let msg = format!("Exported {n} rows -> {}", path.display());
+                        push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
+                        ui.set_status_text(msg.into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_schema_table_selected(move |name| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            load_table_by_name(&ui, &state, name.as_str());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_run_sql_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            run_sql_from_editor(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_cancel_sql_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(ih) = &state.borrow().interrupt_handle {
+                ih.interrupt();
+                ui.set_status_text("SQLite interrupt signal sent".into());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_preset_sql_selected(move |preset| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let sql = match preset {
+                0 => "SELECT category, COUNT(*) AS order_cnt, ROUND(AVG(amount), 1) AS avg_amount, ROUND(SUM(amount), 0) AS total_sales FROM orders GROUP BY category ORDER BY total_sales DESC;",
+                1 => "SELECT * FROM wide_analytics_16col ORDER BY p99_ms DESC;",
+                _ => "SELECT renderer, COUNT(*) AS samples, ROUND(AVG(fps), 2) AS avg_fps, ROUND(AVG(rss_mib), 1) AS avg_rss FROM telemetry_metrics GROUP BY renderer ORDER BY avg_fps DESC;",
+            };
+            ui.set_sql_text(sql.into());
+            run_sql_from_editor(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_history_item_clicked(move |sql| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_sql_text(sql);
+            run_sql_from_editor(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sort_column_clicked(move |col| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                st.table.borrow_mut().toggle_sort(col.max(0) as usize);
+                st.lazy_model.notify_reset();
+            }
+            sync_grid_headers_and_width(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_column_resized(move |col, delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let changed = {
+                let st = state.borrow();
+                let ok = st.table.borrow_mut().resize_column(col.max(0) as usize, delta);
+                if ok {
+                    st.lazy_model.notify_reset();
+                }
+                ok
+            };
+            if changed {
+                sync_grid_headers_and_width(&ui, &state);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_row_selected(move |vrow| {
+            let st = state.borrow();
+            let prev = st.table.borrow().selected_visible_row();
+            st.table.borrow_mut().select_visible_row(Some(vrow.max(0) as usize));
+            if let Some(p) = prev {
+                st.lazy_model.notify_row_changed(p);
+            }
+            st.lazy_model.notify_row_changed(vrow.max(0) as usize);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_cell_edit_committed(move |vrow, col_idx, new_val| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let edited = st
+                .table
+                .borrow_mut()
+                .edit_cell(vrow.max(0) as usize, col_idx.max(0) as usize, new_val.as_str());
+            if let Some((_raw_row, rowid_opt, parsed_val)) = edited {
+                let col_name_opt = st
+                    .table
+                    .borrow()
+                    .columns()
+                    .get(col_idx.max(0) as usize)
+                    .map(|c| c.name.clone());
+                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
+                {
+                    let update_res = {
+                        let guard = st.conn.lock().unwrap();
+                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
+                    };
+                    if let Err(err) = update_res {
+                        push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
+                    } else {
+                        st.logger.record(
+                            "INFO",
+                            "edit",
+                            &format!("Updated {tbl_name}.{col_name} rowid={rowid}"),
+                        );
+                        ui.set_status_text(
+                            format!("Updated {tbl_name}.{col_name} (rowid={rowid})").into(),
+                        );
+                    }
+                }
+                st.lazy_model.notify_row_changed(vrow.max(0) as usize);
+                ui.set_can_undo_edit(st.table.borrow().can_undo());
+                drop(st);
+                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_undo_edit_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st = state.borrow();
+            let undone = st.table.borrow_mut().undo_last_edit();
+            if let Some((_raw, rowid_opt, col_idx, old_val)) = undone {
+                let col_name_opt = st
+                    .table
+                    .borrow()
+                    .columns()
+                    .get(col_idx)
+                    .map(|c| c.name.clone());
+                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
+                {
+                    let guard = st.conn.lock().unwrap();
+                    let _ = update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &old_val);
+                }
+                st.lazy_model.notify_reset();
+                ui.set_can_undo_edit(st.table.borrow().can_undo());
+                ui.set_status_text("Undid last cell edit".into());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_selected_row_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let json_row = {
+                let tbl = st.table.borrow();
+                let vrow = tbl.selected_visible_row().unwrap_or(0);
+                tbl.get_visible_row(vrow).map(|(_, _, cells)| {
+                    let mut obj = serde_json::Map::new();
+                    for (col, val) in tbl.columns().iter().zip(cells.iter()) {
+                        obj.insert(col.name.clone(), serde_json::Value::String(val.display_text()));
+                    }
+                    serde_json::to_string_pretty(&obj).unwrap_or_default()
+                })
+            };
+            if let Some(payload) = json_row {
+                match st.clipboard.set_text(&payload) {
+                    Ok(()) => {
+                        push_toast(&mut st, ToastSeverity::Success, "Copied Row", "Selected row copied as JSON");
+                        ui.set_status_text("Copied selected row as JSON".into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_apply_filter_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let col_idx = ui.get_filter_column_index().max(0) as usize;
+            let op = FilterOperator::from_index(ui.get_filter_op_index());
+            let val = ui.get_filter_value().to_string();
+            {
+                let st = state.borrow();
+                st.table.borrow_mut().set_filter(Some(ColumnFilter {
+                    col_index: col_idx,
+                    op,
+                    value: val,
+                }));
+                st.lazy_model.notify_reset();
+                let vis = st.table.borrow().visible_rows();
+                let tot = st.table.borrow().total_rows();
+                ui.set_query_meta_text(format!("{vis} / {tot} rows (filtered)").into());
+            }
+            sync_histogram(&ui, &state, col_idx);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_clear_filter_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_filter_value("".into());
+            {
+                let st = state.borrow();
+                st.table.borrow_mut().set_filter(None);
+                st.lazy_model.notify_reset();
+                let tot = st.table.borrow().total_rows();
+                ui.set_query_meta_text(format!("{tot} rows").into());
+            }
+            sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_stats_column_changed(move |col_idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            sync_histogram(&ui, &state, col_idx.max(0) as usize);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_command_palette(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_command_query("".into());
+            ui.set_command_selected_index(0);
+            refresh_command_results(&state, "");
+            ui.set_command_palette_open(true);
+            ui.invoke_focus_command_palette();
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_command_query_changed(move |q| {
+            refresh_command_results(&state, q.as_str());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_execute_command(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let cmd_id = state.borrow().command_ids.get(idx as usize).cloned();
+            ui.set_command_palette_open(false);
+            if let Some(id) = cmd_id {
+                state.borrow_mut().commands.record_used(&id);
+                match id.as_str() {
+                    "run-sql" => run_sql_from_editor(&ui, &state),
+                    "table-orders" => load_table_by_name(&ui, &state, "orders"),
+                    "table-wide" => load_table_by_name(&ui, &state, "wide_analytics_16col"),
+                    "table-telemetry" => load_table_by_name(&ui, &state, "telemetry_metrics"),
+                    "toggle-theme" => {
+                        let next = match ui.get_theme_label().as_str() {
+                            "System" => "light",
+                            "Light" => "dark",
+                            _ => "system",
+                        };
+                        ui.invoke_set_theme(next.into());
+                    }
+                    "switch-lang" => {
+                        let next = if ui.get_current_language().as_str() == "ja" { "en" } else { "ja" };
+                        ui.invoke_switch_language(next.into());
+                    }
+                    "open-about" => ui.set_about_open(true),
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_overlays(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_command_palette_open(false);
+                ui.set_about_open(false);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_dismissed(move |id| {
+            let mut st = state.borrow_mut();
+            st.toasts.dismiss_active(id as u64);
+            sync_toasts(&st);
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_action_clicked(move |id, _| {
+            let mut st = state.borrow_mut();
+            st.toasts.dismiss_active(id as u64);
+            sync_toasts(&st);
+        });
+    }
+}
+
+fn load_table_by_name(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    table_name: &str,
+) {
+    let res = {
+        let st = state.borrow();
+        let guard = st.conn.lock().unwrap();
+        query_table_with_rowid(&guard, table_name, 5_000)
+    };
+    let sql_preview = format!("SELECT * FROM \"{table_name}\" LIMIT 5000;");
+    ui.set_sql_text(sql_preview.clone().into());
+    apply_query_result(ui, state, sql_preview, res);
+    sync_schema(ui, state);
+}
+
+fn run_sql_from_editor(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let sql = ui.get_sql_text().to_string();
+    let (tokio_opt, conn_arc) = {
+        let st = state.borrow();
+        (st.tokio_handle.clone(), st.conn.clone())
+    };
+
+    if let Some(handle) = tokio_opt {
+        ui.set_query_running(true);
+        let ui_weak = ui.as_weak();
+        handle.spawn(async move {
+            let sql_for_worker = sql.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let guard = conn_arc.lock().unwrap();
+                execute_sql_query(&guard, &sql_for_worker)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+
+            let _ = slint::invoke_from_event_loop(move || {
+                PENDING_SQL_RESULT.with(|c| {
+                    *c.borrow_mut() = Some((sql, res));
+                });
+                if let Some(ui) = ui_weak.upgrade() {
+                    let pending = PENDING_SQL_RESULT.with(|c| c.borrow_mut().take());
+                    let state_opt = ACTIVE_DS_STATE
+                        .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()));
+                    if let (Some((s, r)), Some(st)) = (pending, state_opt) {
+                        apply_query_result(&ui, &st, s, r);
+                        sync_schema(&ui, &st);
+                    }
+                }
+            });
+        });
+    } else {
+        let res = {
+            let guard = conn_arc.lock().unwrap();
+            execute_sql_query(&guard, &sql)
+        };
+        apply_query_result(ui, state, sql, res);
+        sync_schema(ui, state);
+    }
+}
+
+fn apply_query_result(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    sql: String,
+    res: Result<QueryExecutionResult, String>,
+) {
+    ui.set_query_running(false);
+    match res {
+        Ok(q) => {
+            let row_count = q.rows.len();
+            let col_count = q.columns.len();
+            let elapsed_ms = q.elapsed_ms;
+            let best_numeric_col = q
+                .columns
+                .iter()
+                .position(|c| c.type_tag.is_numeric() && c.name != "id")
+                .or_else(|| q.columns.iter().position(|c| c.type_tag.is_numeric()))
+                .unwrap_or(0);
+
+            {
+                let mut st = state.borrow_mut();
+                st.active_table_name = q.source_table.clone();
+                *st.table.borrow_mut() = DynamicTableState::from_data(q.columns, q.rows, q.rowids);
+                st.lazy_model.notify_reset();
+                st.history.insert(
+                    0,
+                    QueryHistoryEntry {
+                        sql,
+                        elapsed_ms,
+                        row_count,
+                        error: None,
+                    },
+                );
+                st.history.truncate(20);
+                sync_history_model(&st);
+            }
+
+            ui.set_query_error("".into());
+            ui.set_grid_scroll_x(0.0);
+            ui.set_can_undo_edit(false);
+            ui.set_active_table_name(
+                state
+                    .borrow()
+                    .active_table_name
+                    .clone()
+                    .unwrap_or_default()
+                    .into(),
+            );
+            ui.set_query_meta_text(
+                format!("{row_count} rows · {col_count} cols · {elapsed_ms:.2} ms").into(),
+            );
+            ui.set_filter_column_index(best_numeric_col as i32);
+            ui.set_filter_value("".into());
+
+            sync_grid_headers_and_width(ui, state);
+            sync_histogram(ui, state, best_numeric_col);
+        }
+        Err(err) => {
+            ui.set_query_error(err.clone().into());
+            let mut st = state.borrow_mut();
+            st.history.insert(
+                0,
+                QueryHistoryEntry {
+                    sql,
+                    elapsed_ms: 0.0,
+                    row_count: 0,
+                    error: Some(err),
+                },
+            );
+            st.history.truncate(20);
+            sync_history_model(&st);
+        }
+    }
+}
+
+fn sync_schema(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let active = st.active_table_name.as_deref().unwrap_or("");
+    let guard = st.conn.lock().unwrap();
+    if let Ok(tables) = introspect_schema(&guard) {
+        let rows: Vec<SchemaTableItem> = tables
+            .into_iter()
+            .map(|t| {
+                let summary = t
+                    .columns
+                    .iter()
+                    .take(4)
+                    .map(|c| {
+                        if c.decl_type.is_empty() {
+                            c.name.clone()
+                        } else {
+                            format!("{}:{}", c.name, c.decl_type)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                SchemaTableItem {
+                    selected: t.name == active,
+                    col_count: t.columns.len() as i32,
+                    row_count: t.row_count as i32,
+                    name: t.name.into(),
+                    cols_summary: summary.into(),
+                }
+            })
+            .collect();
+        st.schema_model.set_vec(rows);
+    }
+    let _ = ui;
+}
+
+fn sync_grid_headers_and_width(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let tbl = st.table.borrow();
+    let sort_col = tbl.sort_column();
+    let sort_dir = tbl.sort_direction().as_i32();
+
+    let headers: Vec<DynamicColumnHeader> = tbl
+        .columns()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| DynamicColumnHeader {
+            col_index: i as i32,
+            name: c.name.clone().into(),
+            type_tag: c.type_tag.as_str().into(),
+            width: c.width_px,
+            sort_direction: if sort_col == Some(i) { sort_dir } else { 0 },
+            align_right: c.type_tag.is_numeric(),
+        })
+        .collect();
+    let col_names: Vec<SharedString> = tbl
+        .columns()
+        .iter()
+        .map(|c| SharedString::from(&c.name))
+        .collect();
+    let total_w = tbl.total_width_px();
+    drop(tbl);
+
+    st.header_model.set_vec(headers);
+    st.filter_col_model.set_vec(col_names);
+    ui.set_total_table_width(total_w);
+}
+
+fn sync_histogram(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, col_idx: usize) {
+    let st = state.borrow();
+    let tbl = st.table.borrow();
+    if let Some(stats) = tbl.compute_column_stats(col_idx, 8) {
+        ui.set_stats_title(format!("{} ({} rows)", stats.column_name, stats.total_rows).into());
+        let summary = if let (Some(min), Some(max), Some(avg), Some(_med)) =
+            (stats.min, stats.max, stats.avg, stats.median)
+        {
+            format!("{min:.0}..{max:.0} · avg {avg:.1} · NULL {}", stats.null_count)
+        } else {
+            format!("Text · non-null {} · NULL {}", stats.non_null_count, stats.null_count)
+        };
+        ui.set_stats_summary(summary.into());
+        let bars: Vec<BarChartItem> = stats
+            .bins
+            .into_iter()
+            .map(|b| BarChartItem {
+                label: b.label.into(),
+                ratio: b.ratio,
+                value_text: b.count.to_string().into(),
+            })
+            .collect();
+        st.histogram_model.set_vec(bars);
+    } else {
+        ui.set_stats_title("Column Stats".into());
+        ui.set_stats_summary("No column selected".into());
+        st.histogram_model.set_vec(Vec::new());
+    }
+}
+
+fn sync_history_model(st: &ControllerState) {
+    let rows: Vec<QueryHistoryItem> = st
+        .history
+        .iter()
+        .map(|h| QueryHistoryItem {
+            sql: h.sql.clone().into(),
+            meta: if let Some(ref e) = h.error {
+                e.clone().into()
+            } else {
+                format!("{} rows · {:.2} ms", h.row_count, h.elapsed_ms).into()
+            },
+            is_error: h.error.is_some(),
+        })
+        .collect();
+    st.history_model.set_vec(rows);
+}
+
+fn refresh_command_results(state: &Rc<RefCell<ControllerState>>, query: &str) {
+    let mut st = state.borrow_mut();
+    let matches = st.commands.search(query);
+    st.command_ids = matches.iter().map(|c| c.id.clone()).collect();
+    let rows: Vec<CommandPaletteItem> = matches
+        .into_iter()
+        .map(|c| CommandPaletteItem {
+            id: c.id.into(),
+            title: c.title.into(),
+            category: c.category.into(),
+            shortcut: c.shortcut.into(),
+            description: c.description.into(),
+        })
+        .collect();
+    st.command_model.set_vec(rows);
+}
+
+fn apply_language(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    lang: &str,
+    persist: bool,
+) {
+    let normalized = if lang == "en" { "en" } else { "ja" };
+    let _ = slint::select_bundled_translation(normalized);
+    let mut st = state.borrow_mut();
+    st.settings.language = normalized.to_string();
+    ui.set_current_language(normalized.into());
+    if persist {
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
+    }
+}
+
+fn apply_theme(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    mode: ThemeMode,
+    persist: bool,
+) {
+    let mode_str = match mode {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    };
+    ui.invoke_apply_color_scheme(mode_str.into());
+    ui.set_theme_label(mode.label().into());
+    let mut st = state.borrow_mut();
+    st.settings.theme = mode;
+    if persist {
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
+    }
+}
+
+fn push_toast(
+    st: &mut ControllerState,
+    severity: ToastSeverity,
+    title: impl Into<String>,
+    message: impl Into<String>,
+) {
+    st.toasts.push(severity, title, message, "", "");
+    sync_toasts(st);
+}
+
+fn sync_toasts(st: &ControllerState) {
+    let rows: Vec<ToastItemData> = st
+        .toasts
+        .active_toasts()
+        .iter()
+        .map(|t| ToastItemData {
+            id: t.id as i32,
+            severity: t.severity.as_str().into(),
+            title: t.title.clone().into(),
+            message: t.message.clone().into(),
+            action_label: t.action_label.clone().into(),
+            undo_token: t.undo_token.clone().into(),
+            seq_label: format!("#{}", t.id).into(),
+        })
+        .collect();
+    st.toast_model.set_vec(rows);
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_process_rss_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: f64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_process_rss_mib() -> Option<f64> {
+    None
+}

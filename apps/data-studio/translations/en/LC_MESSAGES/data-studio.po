@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Data Studio"
+msgstr "SlintRust Data Studio"
+
+msgid "Open SQLite"
+msgstr "Open SQLite"
+
+msgid "Import CSV/JSON"
+msgstr "Import CSV/JSON"
+
+msgid "Export CSV"
+msgstr "Export CSV"
+
+msgid "Export JSON"
+msgstr "Export JSON"
+
+msgid "Run SQL"
+msgstr "Run SQL"
+
+msgid "Cancel Query"
+msgstr "Cancel Query"
+
+msgid "Undo Edit"
+msgstr "Undo Edit"
+
+msgid "Copy Row"
+msgstr "Copy Row"
+
+msgid "Schema"
+msgstr "Schema"
+
+msgid "Query History"
+msgstr "Query History"
+
+msgid "Column Stats & Histogram"
+msgstr "Column Stats & Histogram"
+
+msgid "About & License"
+msgstr "About & License"

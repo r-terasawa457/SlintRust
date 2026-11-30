@@ -1,0 +1,218 @@
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
+use desktop_integration::diagnostics::DiagnosticLogger;
+use i_slint_backend_testing::ElementHandle;
+use slint::{ComponentHandle, Model, PhysicalSize};
+
+use crate::DataStudioWindow;
+use crate::controller::{DataStudioController, DataStudioServices};
+
+fn ensure_test_platform() {
+    thread_local! {
+        static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    INITIALIZED.with(|init| {
+        if !init.get() {
+            i_slint_backend_testing::init_no_event_loop();
+            init.set(true);
+        }
+    });
+}
+
+fn tick() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+}
+
+fn unique_test_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "slintrust_datastudio_ui_{}_{nanos}_{tag}",
+        std::process::id()
+    ))
+}
+
+fn setup_data_studio(
+    tag: &str,
+) -> (
+    DataStudioWindow,
+    DataStudioController,
+    Arc<MemoryClipboard>,
+    PathBuf,
+) {
+    ensure_test_platform();
+    let dir = unique_test_dir(tag);
+    let clipboard = Arc::new(MemoryClipboard::new(""));
+    let ui = DataStudioWindow::new().expect("create DataStudioWindow");
+    let ctrl = DataStudioController::attach(
+        &ui,
+        DataStudioServices {
+            settings_path: dir.join("data-studio.toml"),
+            clipboard: clipboard.clone(),
+            logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 64),
+            tokio_handle: None,
+        },
+    );
+    ui.show().expect("show DataStudioWindow");
+    ui.window().set_size(PhysicalSize::new(1340, 850));
+    tick();
+    (ui, ctrl, clipboard, dir)
+}
+
+#[test]
+fn ds_01_dynamic_column_schema_switch_resize_sort_and_scroll() {
+    let (ui, _ctrl, _cb, dir) = setup_data_studio("dynamic_cols");
+
+    // Initial table is `orders` (6 columns, 500 rows)
+    assert_eq!(ui.get_schema_tables().row_count(), 4);
+    assert_eq!(ui.get_grid_columns().row_count(), 6);
+    assert_eq!(ui.get_grid_rows().row_count(), 500);
+
+    // Switch dynamically to 16-column wide table!
+    ui.invoke_schema_table_selected("wide_analytics_16col".into());
+    tick();
+    assert_eq!(ui.get_grid_columns().row_count(), 16);
+    assert_eq!(ui.get_grid_rows().row_count(), 200);
+    assert!(ui.get_total_table_width() > 1400.0);
+
+    // Synchronized horizontal scroll & column resize
+    ui.set_grid_scroll_x(200.0);
+    assert!((ui.get_grid_scroll_x() - 200.0).abs() < 1e-3);
+
+    let col1_before = ui.get_grid_columns().row_data(1).unwrap().width;
+    ui.invoke_column_resized(1, 40.0);
+    tick();
+    assert!(ui.get_grid_columns().row_data(1).unwrap().width > col1_before);
+
+    // Sort by column 4 (p50_ms)
+    ui.invoke_sort_column_clicked(4);
+    tick();
+    assert_eq!(ui.get_grid_columns().row_data(4).unwrap().sort_direction, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ds_02_sql_execution_error_handling_inline_edit_undo_filter_and_clipboard() {
+    let (ui, _ctrl, clipboard, dir) = setup_data_studio("sql_edit");
+
+    // Inline cell edit on orders row 0, col 5 (status) -> persisted to SQLite + Undo
+    let before_val = ui
+        .get_grid_rows()
+        .row_data(0)
+        .unwrap()
+        .cells
+        .row_data(5)
+        .unwrap()
+        .text
+        .to_string();
+    ui.invoke_cell_edit_committed(0, 5, "Approved".into());
+    tick();
+    assert_eq!(
+        ui.get_grid_rows()
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(5)
+            .unwrap()
+            .text
+            .as_str(),
+        "Approved"
+    );
+    assert!(ui.get_can_undo_edit());
+
+    ui.invoke_undo_edit_clicked();
+    tick();
+    assert_eq!(
+        ui.get_grid_rows()
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(5)
+            .unwrap()
+            .text
+            .as_str(),
+        before_val.as_str()
+    );
+
+    // Copy selected row as JSON to mock clipboard
+    ui.invoke_row_selected(0);
+    ui.invoke_copy_selected_row_clicked();
+    assert!(clipboard.get_text().unwrap().contains("\"customer\""));
+
+    // Column filter + histogram update
+    ui.set_filter_column_index(4); // amount
+    ui.set_filter_op_index(2); // >
+    ui.set_filter_value("30000".into());
+    ui.invoke_apply_filter_clicked();
+    tick();
+    let filtered = ui.get_grid_rows().row_count();
+    assert!((1..500).contains(&filtered));
+    assert!(ui.get_histogram_bars().row_count() > 0);
+
+    // Execute GROUP BY SQL query
+    ui.set_sql_text(
+        "SELECT category, COUNT(*) AS cnt FROM orders GROUP BY category ORDER BY cnt DESC;".into(),
+    );
+    ui.invoke_run_sql_clicked();
+    tick();
+    assert_eq!(ui.get_grid_columns().row_count(), 2);
+    assert_eq!(ui.get_grid_rows().row_count(), 4);
+    assert!(ui.get_query_error().as_str().is_empty());
+
+    // Invalid SQL shows non-fatal error banner & logs to history
+    ui.set_sql_text("SELECT * FROM nonexistent_table_xyz;".into());
+    ui.invoke_run_sql_clicked();
+    tick();
+    assert!(!ui.get_query_error().as_str().is_empty());
+    assert!(ui.get_query_history().row_count() >= 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ds_03_command_palette_i18n_and_about_slint() {
+    let (ui, _ctrl, _cb, dir) = setup_data_studio("i18n_about");
+
+    // Command Palette
+    ui.invoke_open_command_palette();
+    tick();
+    assert!(ui.get_command_palette_open());
+    assert!(ui.get_command_results().row_count() >= 6);
+    ui.invoke_dismiss_overlays();
+    tick();
+    assert!(!ui.get_command_palette_open());
+
+    // Runtime i18n JA <-> EN
+    assert_eq!(
+        ui.get_localized_app_title().as_str(),
+        "SlintRust SQLite / CSV / JSON データスタジオ"
+    );
+    ui.invoke_switch_language("en".into());
+    tick();
+    assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust Data Studio");
+    ui.invoke_switch_language("ja".into());
+    tick();
+    assert_eq!(
+        ui.get_localized_app_title().as_str(),
+        "SlintRust SQLite / CSV / JSON データスタジオ"
+    );
+
+    // AboutSlint attribution widget
+    ui.set_about_open(true);
+    tick();
+    assert!(
+        ElementHandle::find_by_element_type_name(&ui, "AboutSlint")
+            .next()
+            .is_some(),
+        "AboutSlint must be rendered in About modal"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
