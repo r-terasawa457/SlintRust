@@ -52,6 +52,8 @@ pub struct AppSettings {
     pub last_notes: String,
     pub window_width: f32,
     pub window_height: f32,
+    pub language: String,
+    pub minimize_to_tray: bool,
 }
 
 impl Default for AppSettings {
@@ -64,6 +66,8 @@ impl Default for AppSettings {
             last_notes: String::new(),
             window_width: 1060.0,
             window_height: 700.0,
+            language: "ja".to_string(),
+            minimize_to_tray: true,
         }
     }
 }

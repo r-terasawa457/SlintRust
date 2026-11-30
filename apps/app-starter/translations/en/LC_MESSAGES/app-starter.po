@@ -1,0 +1,112 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: app-starter 0.1.0\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "SlintRust App Starter"
+msgstr "SlintRust App Starter"
+
+msgid "Dashboard"
+msgstr "Dashboard"
+
+msgid "OS Integration"
+msgstr "OS Integration"
+
+msgid "Settings & About"
+msgstr "Settings & About"
+
+msgid "Realtime Telemetry & Custom Rendering"
+msgstr "Realtime Telemetry & Custom Rendering"
+
+msgid "Pure-Rust RGBA8 60 FPS canvas (all renderers) + optional WGPU 30 GPU texture embedding"
+msgstr "Pure-Rust RGBA8 60 FPS canvas (all renderers) + optional WGPU 30 GPU texture embedding"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Resume"
+msgstr "Resume"
+
+msgid "Reset"
+msgstr "Reset"
+
+msgid "WGPU 30 Custom Shader Texture"
+msgstr "WGPU 30 Custom Shader Texture"
+
+msgid "Desktop OS Integration Lab"
+msgstr "Desktop OS Integration Lab"
+
+msgid "Built-in SystemTrayIcon, Single-Instance IPC, Clipboard, OS Notifications + Toast Fallback, and Tokio Async Jobs"
+msgstr "Built-in SystemTrayIcon, Single-Instance IPC, Clipboard, OS Notifications + Toast Fallback, and Tokio Async Jobs"
+
+msgid "Single-Instance IPC"
+msgstr "Single-Instance IPC"
+
+msgid "System Tray Resident Mode"
+msgstr "System Tray Resident Mode"
+
+msgid "Show Tray Icon"
+msgstr "Show Tray Icon"
+
+msgid "Minimize to tray on close"
+msgstr "Minimize to tray on close"
+
+msgid "Cycle Tray Status"
+msgstr "Cycle Tray Status"
+
+msgid "Clipboard Integration"
+msgstr "Clipboard Integration"
+
+msgid "Copy Metrics Summary"
+msgstr "Copy Metrics Summary"
+
+msgid "Read Clipboard"
+msgstr "Read Clipboard"
+
+msgid "Copy Chart Image"
+msgstr "Copy Chart Image"
+
+msgid "OS Native Notification"
+msgstr "OS Native Notification"
+
+msgid "Send OS Notification"
+msgstr "Send OS Notification"
+
+msgid "Tokio Background Task"
+msgstr "Tokio Background Task"
+
+msgid "Start Job"
+msgstr "Start Job"
+
+msgid "Cancel Job"
+msgstr "Cancel Job"
+
+msgid "Settings, Diagnostics & License"
+msgstr "Settings, Diagnostics & License"
+
+msgid "Language (Runtime Switch)"
+msgstr "Language (Runtime Switch)"
+
+msgid "Theme"
+msgstr "Theme"
+
+msgid "Save Settings Now"
+msgstr "Save Settings Now"
+
+msgid "Export Diagnostic Log"
+msgstr "Export Diagnostic Log"
+
+msgid "License & Attribution"
+msgstr "License & Attribution"
+
+msgid "Show / Hide Window"
+msgstr "Show / Hide Window"
+
+msgid "Send Test Notification"
+msgstr "Send Test Notification"
+
+msgid "Quit"
+msgstr "Quit"

@@ -35,6 +35,7 @@ mod tests {
             last_notes: "日本語メモテスト".to_string(),
             window_width: 1200.0,
             window_height: 800.0,
+            ..AppSettings::default()
         };
         settings.record_recent_file("/tmp/a.txt");
         settings.record_recent_file("/tmp/b.txt");
