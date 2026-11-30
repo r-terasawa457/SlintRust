@@ -19,6 +19,7 @@ export component DnDView inherits ScrollView {
     in property <string> redo-label: "";
 
     pure callback make-reorder-payload(string) -> data-transfer;
+    pure callback make-reorder-drag-image(string) -> image;
     callback can-accept-reorder(data-transfer) -> bool;
     callback reorder-dropped(string, data-transfer);
     callback reorder-move-up(int);
@@ -26,6 +27,7 @@ export component DnDView inherits ScrollView {
     callback reorder-optimistic-delete(string);
 
     pure callback make-kanban-payload(string) -> data-transfer;
+    pure callback make-kanban-drag-image(string) -> image;
     callback can-accept-kanban(data-transfer) -> bool;
     callback kanban-dropped(int, data-transfer);
     callback kanban-shift-card(string, int);
@@ -96,6 +98,7 @@ export component DnDView inherits ScrollView {
                 ReorderableList {
                     items: root.reorder-items;
                     make-drag-payload(id) => { root.make-reorder-payload(id) }
+                    make-drag-image(id) => { root.make-reorder-drag-image(id) }
                     can-accept-drop(d) => { root.can-accept-reorder(d) }
                     dropped-on-row(tid, d) => { root.reorder-dropped(tid, d); }
                     move-up(i) => { root.reorder-move-up(i); }
@@ -121,6 +124,7 @@ export component DnDView inherits ScrollView {
                     progress-cards: root.progress-cards;
                     done-cards: root.done-cards;
                     make-drag-payload(id) => { root.make-kanban-payload(id) }
+                    make-drag-image(id) => { root.make-kanban-drag-image(id) }
                     can-accept-drop(d) => { root.can-accept-kanban(d) }
                     dropped-in-column(col, d) => { root.kanban-dropped(col, d); }
                     shift-card(id, delta) => { root.kanban-shift-card(id, delta); }

@@ -1114,3 +1114,21 @@ fn ui_08_xdg_app_id_sets_cleanly() {
         "slint::set_xdg_app_id should succeed once Slint context exists"
     );
 }
+
+#[test]
+fn ui_09_inspector_switches_have_accessible_labels() {
+    let (ui, _controller, _pro) = setup_showcase(1280, 820);
+    for label in [
+        "左サイドバー表示切替",
+        "ナビゲーション折りたたみ切替",
+        "ボトムログパネル表示切替",
+    ] {
+        let found = ElementQuery::from_root(&ui)
+            .match_accessible_label(label)
+            .find_first();
+        assert!(
+            found.is_some(),
+            "Inspector Switch must expose accessible-label '{label}'"
+        );
+    }
+}

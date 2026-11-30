@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, DataTransfer, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, DataTransfer, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use ui_kit::kanban_state::{KanbanCard, KanbanState, ReorderItem, ReorderableListState};
 use ui_kit::pro_models::{DiffModelState, LogBufferState, LogLevel, PropertyGridState};
 use ui_kit::toast_manager::{ToastEntry, ToastManager, ToastSeverity};
@@ -313,6 +313,8 @@ fn wire_pro_callbacks(ui: &ShowcaseWindow, state: &Rc<RefCell<ProState>>) {
         dt
     });
 
+    ui.on_make_reorder_drag_image(|_id| build_drag_preview_image([37, 99, 235, 235]));
+
     ui.on_can_accept_reorder(|dt| {
         dt.plain_text()
             .is_ok_and(|s| s.as_str().starts_with("reorder:"))
@@ -387,6 +389,8 @@ fn wire_pro_callbacks(ui: &ShowcaseWindow, state: &Rc<RefCell<ProState>>) {
         dt.set_plain_text(SharedString::from(format!("kanban:{id}")));
         dt
     });
+
+    ui.on_make_kanban_drag_image(|_id| build_drag_preview_image([16, 185, 129, 235]));
 
     ui.on_can_accept_kanban(|dt| {
         dt.plain_text()
@@ -642,4 +646,33 @@ fn sync_props(st: &ProState) {
         })
         .collect();
     st.prop_model.set_vec(rows);
+}
+
+fn build_drag_preview_image(accent: [u8; 4]) -> Image {
+    const W: u32 = 164;
+    const H: u32 = 34;
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(W, H);
+    let pixels = buf.make_mut_slice();
+
+    for y in 0..H {
+        for x in 0..W {
+            let idx = (y * W + x) as usize;
+            let border = x < 2 || y < 2 || x >= W - 2 || y >= H - 2;
+            let left_bar = (2..8).contains(&x) && (4..H - 4).contains(&y);
+            let title_bar = (16..108).contains(&x) && (9..15).contains(&y);
+            let sub_bar = (16..76).contains(&x) && (20..24).contains(&y);
+
+            pixels[idx] = if border || left_bar {
+                Rgba8Pixel::new(accent[0], accent[1], accent[2], accent[3])
+            } else if title_bar {
+                Rgba8Pixel::new(241, 245, 249, 235)
+            } else if sub_bar {
+                Rgba8Pixel::new(148, 163, 184, 210)
+            } else {
+                Rgba8Pixel::new(30, 41, 59, 220)
+            };
+        }
+    }
+
+    Image::from_rgba8(buf)
 }

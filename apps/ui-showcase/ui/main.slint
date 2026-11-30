@@ -313,6 +313,7 @@ export component ShowcaseWindow inherits Window {
     callback cycle-sync-state();
 
     pure callback make-reorder-payload(string) -> data-transfer;
+    pure callback make-reorder-drag-image(string) -> image;
     callback can-accept-reorder(data-transfer) -> bool;
     callback reorder-dropped(string, data-transfer);
     callback reorder-move-up(int);
@@ -320,6 +321,7 @@ export component ShowcaseWindow inherits Window {
     callback reorder-optimistic-delete(string);
 
     pure callback make-kanban-payload(string) -> data-transfer;
+    pure callback make-kanban-drag-image(string) -> image;
     callback can-accept-kanban(data-transfer) -> bool;
     callback kanban-dropped(int, data-transfer);
     callback kanban-shift-card(string, int);
@@ -554,6 +556,7 @@ export component ShowcaseWindow inherits Window {
                         redo-label: root.redo-label;
 
                         make-reorder-payload(id) => { root.make-reorder-payload(id) }
+                        make-reorder-drag-image(id) => { root.make-reorder-drag-image(id) }
                         can-accept-reorder(d) => { root.can-accept-reorder(d) }
                         reorder-dropped(tid, d) => { root.reorder-dropped(tid, d); }
                         reorder-move-up(i) => { root.reorder-move-up(i); }
@@ -561,6 +564,7 @@ export component ShowcaseWindow inherits Window {
                         reorder-optimistic-delete(id) => { root.reorder-optimistic-delete(id); }
 
                         make-kanban-payload(id) => { root.make-kanban-payload(id) }
+                        make-kanban-drag-image(id) => { root.make-kanban-drag-image(id) }
                         can-accept-kanban(d) => { root.can-accept-kanban(d) }
                         kanban-dropped(col, d) => { root.kanban-dropped(col, d); }
                         kanban-shift-card(id, delta) => { root.kanban-shift-card(id, delta); }
@@ -960,6 +964,7 @@ export component ShowcaseWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Switch {
+                                    accessible-label: "左サイドバー表示切替";
                                     checked: root.sidebar-open;
                                     toggled => { root.toggle-sidebar(); }
                                 }
@@ -974,6 +979,7 @@ export component ShowcaseWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Switch {
+                                    accessible-label: "ナビゲーション折りたたみ切替";
                                     checked: root.nav-collapsed;
                                     toggled => { root.toggle-nav-collapse(); }
                                 }
@@ -988,6 +994,7 @@ export component ShowcaseWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Switch {
+                                    accessible-label: "ボトムログパネル表示切替";
                                     checked: root.bottom-panel-open;
                                     toggled => { root.toggle-bottom-panel(); }
                                 }
