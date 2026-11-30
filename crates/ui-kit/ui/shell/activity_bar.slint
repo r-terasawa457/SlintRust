@@ -1,0 +1,81 @@
+import { UiTokens } from "../tokens.slint";
+
+export struct ActivityNavItem {
+    id: string,
+    icon: string,
+    label: string,
+    badge: string,
+}
+
+export component ActivityBar inherits Rectangle {
+    in property <[ActivityNavItem]> items;
+    in property <int> active-index: 0;
+    callback item-clicked(int);
+
+    width: 54px;
+    background: UiTokens.bg-surface-alt;
+
+    // Right divider
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0px;
+        width: 1px;
+        height: parent.height;
+        background: UiTokens.border;
+    }
+
+    VerticalLayout {
+        padding-top: UiTokens.space-xs;
+        padding-bottom: UiTokens.space-xs;
+        spacing: 4px;
+        alignment: start;
+
+        for item[idx] in root.items: Rectangle {
+            height: 46px;
+            background: idx == root.active-index ? UiTokens.bg-selected : (ta.has-hover ? UiTokens.bg-hover : transparent);
+            accessible-role: tab;
+            accessible-label: item.label;
+
+            // Active left accent bar
+            if idx == root.active-index: Rectangle {
+                x: 0px;
+                y: 8px;
+                width: 3px;
+                height: parent.height - 16px;
+                border-radius: 2px;
+                background: UiTokens.accent;
+            }
+
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.item-clicked(idx); }
+            }
+
+            Tooltip {
+                text: @markdown("\{item.label}");
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: item.icon;
+                    font-size: 14px;
+                    font-weight: idx == root.active-index ? 700 : 500;
+                    color: idx == root.active-index ? UiTokens.accent : UiTokens.text-secondary;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: item.badge != "" ? item.badge : "";
+                    visible: item.badge != "";
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: UiTokens.badge-info-fg;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

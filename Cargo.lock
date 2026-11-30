@@ -4740,6 +4740,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-kit"
+version = "0.1.0"
+
+[[package]]
+name = "ui-showcase"
+version = "0.1.0"
+dependencies = [
+ "i-slint-backend-testing",
+ "png",
+ "slint",
+ "slint-build",
+ "ui-kit",
+]
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

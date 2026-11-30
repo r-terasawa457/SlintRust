@@ -1,0 +1,214 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    AutoSuggestBox,
+    ColorPicker,
+    ColorSwatchItem,
+    InlineEdit,
+    RangeSlider,
+    SegmentedControl,
+    TagInput,
+    UiTokens,
+} from "@ui-kit";
+
+component InputCard inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+        alignment: start;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-size: UiTokens.font-md;
+                font-weight: 700;
+                color: UiTokens.text-primary;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                font-size: UiTokens.font-xs;
+                color: UiTokens.text-muted;
+                wrap: word-wrap;
+            }
+        }
+
+        @children
+    }
+}
+
+export component InputsView inherits ScrollView {
+    // AutoSuggestBox
+    in-out property <string> suggest-text: "";
+    in property <[string]> suggest-items;
+    in-out property <bool> suggest-open: false;
+    callback suggest-edited(string);
+    callback suggest-selected(string);
+
+    // TagInput
+    in property <[string]> selected-tags;
+    in property <[string]> tag-presets;
+    callback tag-added(string);
+    callback tag-removed(int);
+
+    // SegmentedControl
+    in property <[string]> density-options: ["Compact", "Default", "Comfortable"];
+    in-out property <int> density-index: 1;
+    callback density-changed(int);
+
+    // RangeSlider
+    in-out property <float> latency-low: 15;
+    in-out property <float> latency-high: 180;
+    callback latency-range-changed(float, float);
+
+    // InlineEdit
+    in-out property <string> project-title: "SlintRust Desktop UI Kit";
+    callback project-title-committed(string);
+
+    // ColorPicker
+    in property <image> sv-plane;
+    in property <image> hue-bar;
+    in property <color> picked-color: #2563EB;
+    in-out property <string> picked-hex: "#2563EB";
+    in property <string> picked-rgb-text: "RGB(37, 99, 235)";
+    in property <string> contrast-white-text: "";
+    in property <string> contrast-black-text: "";
+    in property <float> hue-ratio: 0.61;
+    in property <float> sat-ratio: 0.84;
+    in property <float> val-ratio: 0.92;
+    in property <[ColorSwatchItem]> color-swatches;
+    callback color-sv-picked(float, float);
+    callback color-hue-picked(float);
+    callback color-hex-submitted(string);
+    callback color-swatch-selected(string);
+
+    VerticalLayout {
+        padding: UiTokens.space-lg;
+        spacing: UiTokens.space-md;
+        alignment: start;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: "Advanced Inputs & Pickers";
+                font-size: UiTokens.font-xl;
+                font-weight: 700;
+                color: UiTokens.text-primary;
+            }
+            Text {
+                text: "AutoSuggestBox・TagInput (FlexboxLayout)・SegmentedControl・RangeSlider・HSV ColorPicker (WCAG)・InlineEdit";
+                font-size: UiTokens.font-sm;
+                color: UiTokens.text-secondary;
+            }
+        }
+
+        // Row 1: AutoSuggestBox + TagInput
+        HorizontalLayout {
+            spacing: UiTokens.space-md;
+
+            InputCard {
+                horizontal-stretch: 1;
+                title: "AutoSuggestBox（検索補完・IME 安全設計）";
+                subtitle: "入力で候補を絞り込み、↑↓＋Enter またはクリックで確定します";
+
+                AutoSuggestBox {
+                    placeholder: "レンダラ・コンポーネントを検索...";
+                    text <=> root.suggest-text;
+                    suggestions: root.suggest-items;
+                    dropdown-open <=> root.suggest-open;
+                    text-edited(q) => { root.suggest-edited(q); }
+                    suggestion-selected(v) => { root.suggest-selected(v); }
+                }
+            }
+
+            InputCard {
+                horizontal-stretch: 1;
+                title: "TagInput / MultiSelect（FlexboxLayout 折り返し）";
+                subtitle: "チップの追加・×削除・候補からのワンクリック追加に対応";
+
+                TagInput {
+                    tags: root.selected-tags;
+                    presets: root.tag-presets;
+                    add-tag(t) => { root.tag-added(t); }
+                    remove-tag(idx) => { root.tag-removed(idx); }
+                }
+            }
+        }
+
+        // Row 2: ColorPicker + (SegmentedControl / RangeSlider / InlineEdit)
+        HorizontalLayout {
+            spacing: UiTokens.space-md;
+
+            InputCard {
+                horizontal-stretch: 1;
+                title: "ColorPicker（HSV 2D 平面 + Hue + WCAG コントラスト）";
+                subtitle: "Rust 側で SV 平面を RGB8 動的生成し、白/黒コントラスト比を即時算出";
+
+                ColorPicker {
+                    sv-plane: root.sv-plane;
+                    hue-bar: root.hue-bar;
+                    selected-color: root.picked-color;
+                    hex-text <=> root.picked-hex;
+                    rgb-text: root.picked-rgb-text;
+                    contrast-white-text: root.contrast-white-text;
+                    contrast-black-text: root.contrast-black-text;
+                    hue-ratio: root.hue-ratio;
+                    sat-ratio: root.sat-ratio;
+                    val-ratio: root.val-ratio;
+                    swatches: root.color-swatches;
+                    sv-picked(s, v) => { root.color-sv-picked(s, v); }
+                    hue-picked(h) => { root.color-hue-picked(h); }
+                    hex-submitted(hex) => { root.color-hex-submitted(hex); }
+                    swatch-selected(hex) => { root.color-swatch-selected(hex); }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: UiTokens.space-md;
+
+                InputCard {
+                    title: "SegmentedControl";
+                    subtitle: "表示密度やモード切替に使うタブ型セグメント";
+
+                    SegmentedControl {
+                        options: root.density-options;
+                        selected-index <=> root.density-index;
+                        selected(idx) => { root.density-changed(idx); }
+                    }
+                }
+
+                InputCard {
+                    title: "RangeSlider（2 ハンドル範囲選択）";
+                    subtitle: "最小値・最大値サムをドラッグして許容レイテンシ帯を指定";
+
+                    RangeSlider {
+                        min-bound: 0;
+                        max-bound: 300;
+                        unit: " ms";
+                        low-value <=> root.latency-low;
+                        high-value <=> root.latency-high;
+                        range-changed(lo, hi) => { root.latency-range-changed(lo, hi); }
+                    }
+                }
+
+                InputCard {
+                    title: "InlineEdit（クリック即編集）";
+                    subtitle: "クリックで LineEdit へ遷移し、Enter で確定・Esc で取り消し";
+
+                    InlineEdit {
+                        value <=> root.project-title;
+                        committed(val) => { root.project-title-committed(val); }
+                    }
+                }
+            }
+        }
+    }
+}

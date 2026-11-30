@@ -33,12 +33,13 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
 - [実践デスクトップアプリ設計パターン（AppState・Tokio・設定永続化・マルチウィンドウ）](02-architecture/desktop-app-architecture-patterns.md) (`verified`)
 
-### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3 / Phase 4-1）
+### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3 / Phase 4）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
 - [HiDPI 分数スケーリング・OS ダークモード自動追従・AccessKit/AT-SPI2 実機検証](03-ui-ux/hidpi-theme-accessibility-verification.md) (`verified`)
 - [拡張 UI コンポーネント搭載マトリクスと Slint 1.19 ギャップ分析（カテゴリ A）](03-ui-ux/component-gap-matrix.md) (`researched`)
 - [実用アプリ UI パターン・設計表現カタログと Slint 実装指針（カテゴリ B）](03-ui-ux/practical-ui-patterns-catalog.md) (`researched`)
-- [Phase 4-2 拡張 UI キット・実用 UI ショーケース実装ロードマップ](03-ui-ux/phase4-showcase-roadmap.md) (`draft`)
+- [Phase 4-2 拡張 UI キット・実用 UI ショーケース実装ロードマップ](03-ui-ux/phase4-showcase-roadmap.md) (`verified`)
+- [Phase 4-2 拡張 UI キット（`crates/ui-kit`）＆実用 UI ショーケース（`apps/ui-showcase`）検証記録](03-ui-ux/phase4-showcase-verification.md) (`verified`)
 
 ### 04. パフォーマンス（Phase 2 / Phase 3-1）
 - [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
@@ -56,7 +57,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Phase 4-2 実装 / Windows 11 実機検証）
-- **Phase 4-2**: [Phase 4-2 実装ロードマップ](03-ui-ux/phase4-showcase-roadmap.md) に基づく再利用 UI クレート（`crates/ui-kit`）および実用 UI ショーケースアプリ（`apps/ui-showcase`）の実装・実機検証
+## 次のステップ（Windows 11 実機検証 / Phase 5 予定）
 - **Windows 11 実機検証**: `ui-gallery` / `desktop-patterns` / `ui-showcase` のビルド・動作確認・4 レンダラ計測・MS-IME・HiDPI・ダークモード・Win32 `rfd`・ナレーターと OS 間差異の追記
-- **Phase 5（予定）**: 配布・パッケージング（AppImage / `.deb` / Windows MSI 等）または実アプリケーション開発への移行
+- **Phase 5（予定）**: 配布・パッケージング（AppImage / `.deb` / Windows MSI 等）または `crates/ui-kit` を活用した実アプリケーション開発への移行

@@ -1,0 +1,84 @@
+import { UiTokens } from "../tokens.slint";
+
+export component Drawer inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title: "Drawer";
+    in property <string> subtitle: "";
+    in property <length> panel-width: 360px;
+
+    callback dismissed();
+
+    visible: root.open;
+    background: UiTokens.scrim;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        width: min(root.panel-width, parent.width - 32px);
+        height: parent.height;
+        x: parent.width - self.width;
+        y: 0px;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: #00000044;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: UiTokens.space-md;
+            spacing: UiTokens.space-sm;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: root.title;
+                        font-size: UiTokens.font-lg;
+                        font-weight: 700;
+                        color: UiTokens.text-primary;
+                    }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-muted;
+                    }
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: "ドロワーを閉じる";
+
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+
+                    Text {
+                        text: "×";
+                        font-size: 16px;
+                        color: UiTokens.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: UiTokens.border-subtle;
+            }
+
+            @children
+        }
+    }
+}

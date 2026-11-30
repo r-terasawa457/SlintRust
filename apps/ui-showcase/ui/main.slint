@@ -1,0 +1,1136 @@
+import { AboutSlint, Button, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
+import {
+    ActivityBar,
+    ActivityNavItem,
+    BarChartItem,
+    BreadcrumbBar,
+    ColorSwatchItem,
+    CommandPalette,
+    CommandPaletteItem,
+    DataGridRowItem,
+    Drawer,
+    FilterChipItem,
+    HorizontalSplitHandle,
+    KanbanCardItem,
+    LogLineItem,
+    MultiTabBar,
+    NavSectionItem,
+    NavigationRail,
+    PropertyRowItem,
+    ReorderRowItem,
+    ShortcutOverlay,
+    ShortcutRowItem,
+    SplitDiffItem,
+    StatusBar,
+    TabBarItem,
+    ToastItemData,
+    ToastOverlay,
+    TreeRowItem,
+    UiTokens,
+    UnifiedDiffItem,
+    VerticalSplitHandle,
+} from "@ui-kit";
+import { DataView } from "views/data_view.slint";
+import { InputsView } from "views/inputs_view.slint";
+import { OverlaysView } from "views/overlays_view.slint";
+import { DnDView } from "views/dnd_view.slint";
+import { ProView } from "views/pro_view.slint";
+
+export {
+    ActivityNavItem,
+    BarChartItem,
+    ColorSwatchItem,
+    CommandPaletteItem,
+    DataGridRowItem,
+    FilterChipItem,
+    KanbanCardItem,
+    LogLineItem,
+    NavSectionItem,
+    PropertyRowItem,
+    ReorderRowItem,
+    ShortcutRowItem,
+    SplitDiffItem,
+    TabBarItem,
+    ToastItemData,
+    TreeRowItem,
+    UnifiedDiffItem,
+}
+
+component FeatureCard inherits Rectangle {
+    in property <string> badge: "LIVE";
+    in property <string> title: "";
+    in property <string> summary: "";
+    in property <bool> is-live: true;
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-xs;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: UiTokens.space-xs;
+
+            Text {
+                text: root.title;
+                font-size: UiTokens.font-md;
+                font-weight: 700;
+                color: UiTokens.text-primary;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                height: 20px;
+                border-radius: 10px;
+                background: root.is-live ? UiTokens.badge-success-bg : UiTokens.badge-info-bg;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: root.badge;
+                        font-size: 10px;
+                        font-weight: 700;
+                        color: root.is-live ? UiTokens.badge-success-fg : UiTokens.badge-info-fg;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.summary;
+            font-size: UiTokens.font-sm;
+            color: UiTokens.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component ShowcaseWindow inherits Window {
+    title: "SlintRust UI Showcase — Phase 4-2";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 540px;
+    background: UiTokens.bg-app;
+
+    // Navigation & shell models
+    in property <[ActivityNavItem]> activity-items;
+    in property <int> active-activity-index: 0;
+    in property <string> sidebar-header: "WORKSPACE";
+    in property <[NavSectionItem]> nav-items;
+    in property <string> active-section-id: "workspace";
+    in property <[TabBarItem]> tabs;
+    in property <int> active-tab-index: 0;
+    in property <string> active-tab-title: "Workspace Overview";
+    in property <string> active-tab-category: "workspace";
+    in property <[string]> breadcrumbs: ["SlintRust", "Workspace", "Overview"];
+
+    // Layout state (managed by ShellLayoutState in Rust)
+    in-out property <bool> sidebar-open: true;
+    in-out property <length> sidebar-width: 236px;
+    in-out property <bool> nav-collapsed: false;
+    in-out property <bool> inspector-open: true;
+    in-out property <length> inspector-width: 268px;
+    in-out property <bool> bottom-panel-open: true;
+    in-out property <length> bottom-panel-height: 164px;
+
+    // Theme & status
+    in-out property <string> theme-label: "Light";
+    in property <string> status-text: "Phase 4-2 Ready";
+    in property <[string]> log-entries;
+    in property <int> command-exec-count: 0;
+
+    // Overlays
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in property <[CommandPaletteItem]> command-results;
+    in-out property <int> command-selected-index: 0;
+
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items;
+
+    // Phase 4-2b: DataView props
+    in property <string> tree-count-label: "";
+    in-out property <string> tree-filter-text: "";
+    in property <[TreeRowItem]> tree-rows;
+    in property <bool> tree-benchmark-mode: false;
+
+    in-out property <string> grid-query: "";
+    in property <string> grid-active-status: "";
+    in property <string> grid-active-priority: "";
+    in property <[FilterChipItem]> grid-filter-chips;
+    in property <string> grid-summary-text: "";
+    in property <[DataGridRowItem]> grid-rows;
+    in property <int> grid-sort-column: -1;
+    in property <int> grid-sort-direction: 0;
+    in property <length> col0-width: 72px;
+    in property <length> col1-width: 240px;
+    in property <length> col2-width: 112px;
+    in property <length> col3-width: 108px;
+    in property <length> col4-width: 88px;
+    in property <length> col5-width: 92px;
+    in property <int> grid-selected-count: 0;
+    in-out property <int> grid-editing-row-id: -1;
+    in-out property <string> grid-editing-text: "";
+
+    // Phase 4-2b: InputsView props
+    in-out property <string> suggest-text: "";
+    in property <[string]> suggest-items;
+    in-out property <bool> suggest-open: false;
+    in property <[string]> selected-tags;
+    in property <[string]> tag-presets;
+    in-out property <int> density-index: 1;
+    in-out property <float> latency-low: 15;
+    in-out property <float> latency-high: 180;
+    in-out property <string> project-title: "SlintRust Desktop UI Kit";
+    in property <image> sv-plane;
+    in property <image> hue-bar;
+    in property <color> picked-color: #2563EB;
+    in-out property <string> picked-hex: "#2563EB";
+    in property <string> picked-rgb-text: "RGB(37, 99, 235)";
+    in property <string> contrast-white-text: "";
+    in property <string> contrast-black-text: "";
+    in property <float> hue-ratio: 0.61;
+    in property <float> sat-ratio: 0.84;
+    in property <float> val-ratio: 0.92;
+    in property <[ColorSwatchItem]> color-swatches;
+
+    // Phase 4-2c: Overlays, Notifications, DnD/Kanban, Pro Tools props
+    in property <[ToastItemData]> active-toasts;
+    in property <[ToastItemData]> notification-history;
+    in property <int> unread-notifications: 0;
+    in-out property <bool> notification-drawer-open: false;
+    in property <string> sync-state: "saved";
+    in-out property <bool> skeleton-loading: true;
+    in-out property <bool> show-empty-state: true;
+    in-out property <bool> demo-popover-open: false;
+
+    in property <[ReorderRowItem]> reorder-items;
+    in property <[KanbanCardItem]> backlog-cards;
+    in property <[KanbanCardItem]> progress-cards;
+    in property <[KanbanCardItem]> done-cards;
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> undo-label: "";
+    in property <string> redo-label: "";
+
+    in-out property <int> pro-sub-tab: 0;
+    in property <[LogLineItem]> pro-log-lines;
+    in property <string> pro-log-level: "ALL";
+    in-out property <string> pro-log-query: "";
+    in property <string> pro-log-summary: "";
+    in property <[UnifiedDiffItem]> pro-unified-diff;
+    in property <[SplitDiffItem]> pro-split-diff;
+    in property <string> pro-diff-stats: "";
+    in-out property <int> pro-diff-mode: 1;
+    in property <[BarChartItem]> pro-chart-bars;
+    in property <[PropertyRowItem]> pro-property-items;
+
+    // Responsive viewport classification
+    property <string> viewport-mode: root.width < 860px ? "Compact" : (root.width < 1180px ? "Medium" : "Wide");
+    property <bool> effective-inspector-visible: root.inspector-open && root.width >= 980px;
+
+    // Callbacks
+    callback activity-clicked(int);
+    callback nav-item-selected(string);
+    callback toggle-sidebar();
+    callback toggle-nav-collapse();
+    callback toggle-inspector();
+    callback toggle-bottom-panel();
+    callback resize-sidebar(length);
+    callback resize-inspector(length);
+    callback resize-bottom-panel(length);
+
+    callback tab-selected(int);
+    callback tab-closed(int);
+    callback tab-pin-toggled(int);
+    callback new-tab-requested();
+    callback close-active-tab();
+    callback breadcrumb-clicked(int);
+
+    callback open-command-palette();
+    callback command-query-changed(string);
+    callback execute-command-at(int);
+    callback open-shortcuts();
+    callback dismiss-overlays();
+
+    callback set-theme(string);
+    callback cycle-theme();
+    callback clear-logs();
+
+    // Phase 4-2b: DataView callbacks
+    callback tree-filter-changed(string);
+    callback tree-row-clicked(int);
+    callback tree-toggle-expand(int);
+    callback tree-expand-all();
+    callback tree-collapse-all();
+    callback tree-toggle-benchmark-mode();
+    callback tree-key-next();
+    callback tree-key-prev();
+    callback tree-key-expand-or-descend();
+    callback tree-key-collapse-or-ascend();
+
+    callback grid-query-changed(string);
+    callback grid-toggle-status(string);
+    callback grid-toggle-priority(string);
+    callback grid-remove-chip(string);
+    callback grid-clear-filters();
+    callback grid-sort-clicked(int);
+    callback grid-column-resized(int, length);
+    callback grid-row-selected(int, bool, bool);
+    callback grid-toggle-select-all();
+    callback grid-commit-inline-edit(int, string);
+
+    // Phase 4-2b: InputsView callbacks
+    callback suggest-edited(string);
+    callback suggest-selected(string);
+    callback tag-added(string);
+    callback tag-removed(int);
+    callback density-changed(int);
+    callback latency-range-changed(float, float);
+    callback project-title-committed(string);
+    callback color-sv-picked(float, float);
+    callback color-hue-picked(float);
+    callback color-hex-submitted(string);
+    callback color-swatch-selected(string);
+
+    // Phase 4-2c callbacks
+    callback trigger-toast(string);
+    callback trigger-optimistic-undo();
+    callback toast-action-clicked(int, string);
+    callback toast-dismissed(int);
+    callback open-notification-center();
+    callback clear-notification-history();
+    callback cycle-sync-state();
+
+    pure callback make-reorder-payload(string) -> data-transfer;
+    callback can-accept-reorder(data-transfer) -> bool;
+    callback reorder-dropped(string, data-transfer);
+    callback reorder-move-up(int);
+    callback reorder-move-down(int);
+    callback reorder-optimistic-delete(string);
+
+    pure callback make-kanban-payload(string) -> data-transfer;
+    callback can-accept-kanban(data-transfer) -> bool;
+    callback kanban-dropped(int, data-transfer);
+    callback kanban-shift-card(string, int);
+    callback undo-clicked();
+    callback redo-clicked();
+
+    callback pro-log-level-selected(string);
+    callback pro-log-query-changed(string);
+    callback pro-log-append-batch();
+    callback pro-prop-toggle-bool(string);
+    callback pro-prop-step-number(string, int);
+    callback pro-prop-cycle-enum(string);
+    callback pro-prop-commit-text(string, string);
+
+    public function focus-command-input() {
+        palette-overlay.focus-input();
+    }
+
+    public function focus-root() {
+        root-scope.focus();
+    }
+
+    public function apply-color-scheme(mode: string) {
+        if mode == "dark" {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if mode == "light" {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    root-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        KeyBinding {
+            keys: @keys(Control + K);
+            activated => { root.open-command-palette(); }
+        }
+        KeyBinding {
+            keys: @keys(Control + Shift + P);
+            activated => { root.open-command-palette(); }
+        }
+        KeyBinding {
+            keys: @keys(Control + B);
+            activated => { root.toggle-sidebar(); }
+        }
+        KeyBinding {
+            keys: @keys(Control + J);
+            activated => { root.toggle-bottom-panel(); }
+        }
+        KeyBinding {
+            keys: @keys(Control + T);
+            activated => { root.new-tab-requested(); }
+        }
+        KeyBinding {
+            keys: @keys(Control + W);
+            activated => { root.close-active-tab(); }
+        }
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => { root.dismiss-overlays(); }
+        }
+
+        key-pressed(event) => {
+            if !root.command-palette-open && event.text == "?" {
+                root.open-shortcuts();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // Main 3-pane workspace area
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // 1. Far-left VS Code style Activity Bar
+                ActivityBar {
+                    items: root.activity-items;
+                    active-index: root.active-activity-index;
+                    item-clicked(idx) => { root.activity-clicked(idx); }
+                }
+
+                // 2. Left collapsible & resizable Sidebar (NavigationRail)
+                if root.sidebar-open: NavigationRail {
+                    width: root.nav-collapsed ? 56px : root.sidebar-width;
+                    header-title: root.sidebar-header;
+                    items: root.nav-items;
+                    active-id: root.active-section-id;
+                    collapsed: root.nav-collapsed;
+                    item-selected(id) => { root.nav-item-selected(id); }
+                    toggle-collapse => { root.toggle-nav-collapse(); }
+                }
+
+                if root.sidebar-open && !root.nav-collapsed: VerticalSplitHandle {
+                    dragged(delta) => { root.resize-sidebar(delta); }
+                }
+
+                // 3. Center workspace column (Tabs + Breadcrumbs + Content + Bottom Panel)
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
+
+                    MultiTabBar {
+                        tabs: root.tabs;
+                        active-index: root.active-tab-index;
+                        tab-selected(idx) => { root.tab-selected(idx); }
+                        tab-closed(idx) => { root.tab-closed(idx); }
+                        tab-pin-toggled(idx) => { root.tab-pin-toggled(idx); }
+                        new-tab-requested => { root.new-tab-requested(); }
+                    }
+
+                    BreadcrumbBar {
+                        segments: root.breadcrumbs;
+                        segment-clicked(idx) => { root.breadcrumb-clicked(idx); }
+                    }
+
+                    // Active view content area
+                    if root.active-tab-category == "data": DataView {
+                        vertical-stretch: 1;
+                        tree-count-label: root.tree-count-label;
+                        tree-filter-text <=> root.tree-filter-text;
+                        tree-rows: root.tree-rows;
+                        tree-benchmark-mode: root.tree-benchmark-mode;
+                        grid-query <=> root.grid-query;
+                        grid-active-status: root.grid-active-status;
+                        grid-active-priority: root.grid-active-priority;
+                        grid-filter-chips: root.grid-filter-chips;
+                        grid-summary-text: root.grid-summary-text;
+                        grid-rows: root.grid-rows;
+                        grid-sort-column: root.grid-sort-column;
+                        grid-sort-direction: root.grid-sort-direction;
+                        col0-width: root.col0-width;
+                        col1-width: root.col1-width;
+                        col2-width: root.col2-width;
+                        col3-width: root.col3-width;
+                        col4-width: root.col4-width;
+                        col5-width: root.col5-width;
+                        grid-selected-count: root.grid-selected-count;
+                        grid-editing-row-id <=> root.grid-editing-row-id;
+                        grid-editing-text <=> root.grid-editing-text;
+
+                        tree-filter-changed(q) => { root.tree-filter-changed(q); }
+                        tree-row-clicked(id) => { root.tree-row-clicked(id); }
+                        tree-toggle-expand(id) => { root.tree-toggle-expand(id); }
+                        tree-expand-all => { root.tree-expand-all(); }
+                        tree-collapse-all => { root.tree-collapse-all(); }
+                        tree-toggle-benchmark-mode => { root.tree-toggle-benchmark-mode(); }
+                        tree-key-next => { root.tree-key-next(); }
+                        tree-key-prev => { root.tree-key-prev(); }
+                        tree-key-expand-or-descend => { root.tree-key-expand-or-descend(); }
+                        tree-key-collapse-or-ascend => { root.tree-key-collapse-or-ascend(); }
+
+                        grid-query-changed(q) => { root.grid-query-changed(q); }
+                        grid-toggle-status(s) => { root.grid-toggle-status(s); }
+                        grid-toggle-priority(p) => { root.grid-toggle-priority(p); }
+                        grid-remove-chip(k) => { root.grid-remove-chip(k); }
+                        grid-clear-filters => { root.grid-clear-filters(); }
+                        grid-sort-clicked(c) => { root.grid-sort-clicked(c); }
+                        grid-column-resized(c, d) => { root.grid-column-resized(c, d); }
+                        grid-row-selected(r, sh, ct) => { root.grid-row-selected(r, sh, ct); }
+                        grid-toggle-select-all => { root.grid-toggle-select-all(); }
+                        grid-commit-inline-edit(id, t) => { root.grid-commit-inline-edit(id, t); }
+                    }
+
+                    if root.active-tab-category == "inputs": InputsView {
+                        vertical-stretch: 1;
+                        suggest-text <=> root.suggest-text;
+                        suggest-items: root.suggest-items;
+                        suggest-open <=> root.suggest-open;
+                        selected-tags: root.selected-tags;
+                        tag-presets: root.tag-presets;
+                        density-index <=> root.density-index;
+                        latency-low <=> root.latency-low;
+                        latency-high <=> root.latency-high;
+                        project-title <=> root.project-title;
+                        sv-plane: root.sv-plane;
+                        hue-bar: root.hue-bar;
+                        picked-color: root.picked-color;
+                        picked-hex <=> root.picked-hex;
+                        picked-rgb-text: root.picked-rgb-text;
+                        contrast-white-text: root.contrast-white-text;
+                        contrast-black-text: root.contrast-black-text;
+                        hue-ratio: root.hue-ratio;
+                        sat-ratio: root.sat-ratio;
+                        val-ratio: root.val-ratio;
+                        color-swatches: root.color-swatches;
+
+                        suggest-edited(q) => { root.suggest-edited(q); }
+                        suggest-selected(v) => { root.suggest-selected(v); }
+                        tag-added(t) => { root.tag-added(t); }
+                        tag-removed(i) => { root.tag-removed(i); }
+                        density-changed(i) => { root.density-changed(i); }
+                        latency-range-changed(lo, hi) => { root.latency-range-changed(lo, hi); }
+                        project-title-committed(v) => { root.project-title-committed(v); }
+                        color-sv-picked(s, v) => { root.color-sv-picked(s, v); }
+                        color-hue-picked(h) => { root.color-hue-picked(h); }
+                        color-hex-submitted(hex) => { root.color-hex-submitted(hex); }
+                        color-swatch-selected(hex) => { root.color-swatch-selected(hex); }
+                    }
+
+                    if root.active-tab-category == "overlays": OverlaysView {
+                        vertical-stretch: 1;
+                        skeleton-loading <=> root.skeleton-loading;
+                        show-empty-state <=> root.show-empty-state;
+                        sync-state: root.sync-state;
+                        popover-open <=> root.demo-popover-open;
+                        trigger-toast(s) => { root.trigger-toast(s); }
+                        trigger-optimistic-undo => { root.trigger-optimistic-undo(); }
+                        open-notification-center => { root.open-notification-center(); }
+                        cycle-sync-state => { root.cycle-sync-state(); }
+                    }
+
+                    if root.active-tab-category == "dnd": DnDView {
+                        vertical-stretch: 1;
+                        reorder-items: root.reorder-items;
+                        backlog-cards: root.backlog-cards;
+                        progress-cards: root.progress-cards;
+                        done-cards: root.done-cards;
+                        can-undo: root.can-undo;
+                        can-redo: root.can-redo;
+                        undo-label: root.undo-label;
+                        redo-label: root.redo-label;
+
+                        make-reorder-payload(id) => { root.make-reorder-payload(id) }
+                        can-accept-reorder(d) => { root.can-accept-reorder(d) }
+                        reorder-dropped(tid, d) => { root.reorder-dropped(tid, d); }
+                        reorder-move-up(i) => { root.reorder-move-up(i); }
+                        reorder-move-down(i) => { root.reorder-move-down(i); }
+                        reorder-optimistic-delete(id) => { root.reorder-optimistic-delete(id); }
+
+                        make-kanban-payload(id) => { root.make-kanban-payload(id) }
+                        can-accept-kanban(d) => { root.can-accept-kanban(d) }
+                        kanban-dropped(col, d) => { root.kanban-dropped(col, d); }
+                        kanban-shift-card(id, delta) => { root.kanban-shift-card(id, delta); }
+                        undo-clicked => { root.undo-clicked(); }
+                        redo-clicked => { root.redo-clicked(); }
+                    }
+
+                    if root.active-tab-category == "pro": ProView {
+                        vertical-stretch: 1;
+                        sub-tab <=> root.pro-sub-tab;
+                        log-lines: root.pro-log-lines;
+                        log-level: root.pro-log-level;
+                        log-query <=> root.pro-log-query;
+                        log-summary: root.pro-log-summary;
+                        log-level-selected(l) => { root.pro-log-level-selected(l); }
+                        log-query-changed(q) => { root.pro-log-query-changed(q); }
+                        log-append-batch => { root.pro-log-append-batch(); }
+
+                        unified-diff: root.pro-unified-diff;
+                        split-diff: root.pro-split-diff;
+                        diff-stats: root.pro-diff-stats;
+                        diff-mode <=> root.pro-diff-mode;
+
+                        chart-bars: root.pro-chart-bars;
+                        property-items: root.pro-property-items;
+                        prop-toggle-bool(id) => { root.pro-prop-toggle-bool(id); }
+                        prop-step-number(id, d) => { root.pro-prop-step-number(id, d); }
+                        prop-cycle-enum(id) => { root.pro-prop-cycle-enum(id); }
+                        prop-commit-text(id, v) => { root.pro-prop-commit-text(id, v); }
+                    }
+
+                    if root.active-tab-category == "workspace" || root.active-tab-category == "about": ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            padding: UiTokens.space-lg;
+                            spacing: UiTokens.space-md;
+                            alignment: start;
+
+                            if root.active-tab-category == "workspace": VerticalLayout {
+                                spacing: UiTokens.space-md;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: UiTokens.space-sm;
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.active-tab-title;
+                                            font-size: UiTokens.font-xl;
+                                            font-weight: 700;
+                                            color: UiTokens.text-primary;
+                                        }
+                                        Text {
+                                            text: "crates/ui-kit の再利用シェル・キーボードファースト基盤をドッグフーディングする統合ショーケース";
+                                            font-size: UiTokens.font-md;
+                                            color: UiTokens.text-secondary;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Quick interactive action bar
+                                Rectangle {
+                                    border-radius: UiTokens.radius-md;
+                                    background: UiTokens.bg-surface;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border;
+
+                                    VerticalLayout {
+                                        padding: UiTokens.space-md;
+                                        spacing: UiTokens.space-sm;
+
+                                        Text {
+                                            text: "クイック操作（キーボードまたはボタンで即時検証）";
+                                            font-size: UiTokens.font-sm;
+                                            font-weight: 700;
+                                            color: UiTokens.text-secondary;
+                                        }
+
+                                        FlexboxLayout {
+                                            flex-wrap: wrap;
+                                            spacing: UiTokens.space-xs;
+
+                                            Button {
+                                                text: "Command Palette (Ctrl+K)";
+                                                primary: true;
+                                                clicked => { root.open-command-palette(); }
+                                            }
+                                            Button {
+                                                text: "ショートカット一覧 (?)";
+                                                clicked => { root.open-shortcuts(); }
+                                            }
+                                            Button {
+                                                text: "新規タブ (Ctrl+T)";
+                                                clicked => { root.new-tab-requested(); }
+                                            }
+                                            Button {
+                                                text: "サイドバー切替 (Ctrl+B)";
+                                                clicked => { root.toggle-sidebar(); }
+                                            }
+                                            Button {
+                                                text: "ボトムパネル (Ctrl+J)";
+                                                clicked => { root.toggle-bottom-panel(); }
+                                            }
+                                            Button {
+                                                text: "ナビ折りたたみ";
+                                                clicked => { root.toggle-nav-collapse(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Feature cards grid (2 columns via HorizontalLayout rows)
+                                HorizontalLayout {
+                                    spacing: UiTokens.space-sm;
+
+                                    FeatureCard {
+                                        horizontal-stretch: 1;
+                                        badge: "LIVE";
+                                        is-live: true;
+                                        title: "3 ペイン Resizable Shell + Activity Bar";
+                                        summary: "左 Activity Bar・折りたたみ式 NavigationRail・リサイズ可能 SplitHandle・右インスペクタ・ボトムパネルを幅連動レスポンシブで統合。";
+                                    }
+                                    FeatureCard {
+                                        horizontal-stretch: 1;
+                                        badge: "LIVE";
+                                        is-live: true;
+                                        title: "Command Palette (Ctrl+K) + Shortcut Overlay (?)";
+                                        summary: "Rust CommandRegistry による日英キーワード検索・MRU 優先・カテゴリ別ショートカット自動生成を Slint 1.19 KeyBinding で配線。";
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: UiTokens.space-sm;
+
+                                    FeatureCard {
+                                        horizontal-stretch: 1;
+                                        badge: "LIVE";
+                                        is-live: true;
+                                        title: "動的 Multi-Tab Bar + BreadcrumbBar";
+                                        summary: "TabManager によるタブ追加・切替・閉じる・ピン留め保護・現在階層パンくず表示を実装。";
+                                    }
+                                    FeatureCard {
+                                        horizontal-stretch: 1;
+                                        badge: "LIVE";
+                                        is-live: true;
+                                        title: "Phase 4-2b: 10k DataGrid / TreeView / 高度入力群";
+                                        summary: "10,000 行仮想化 DataGrid・フラット化 TreeView・ファセット検索・AutoSuggestBox・TagInput・HSV ColorPicker・RangeSlider が稼働中。";
+                                    }
+                                }
+                            }
+
+                            if root.active-tab-category == "about": VerticalLayout {
+                                spacing: UiTokens.space-md;
+
+                                Text {
+                                    text: "SlintRust UI Showcase — About & Licensing";
+                                    font-size: UiTokens.font-xl;
+                                    font-weight: 700;
+                                    color: UiTokens.text-primary;
+                                }
+
+                                Rectangle {
+                                    border-radius: UiTokens.radius-md;
+                                    background: UiTokens.bg-elevated;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border;
+
+                                    HorizontalLayout {
+                                        padding: UiTokens.space-md;
+                                        spacing: UiTokens.space-lg;
+
+                                        AboutSlint {
+                                            preferred-width: 130px;
+                                            preferred-height: 130px;
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: UiTokens.space-xs;
+
+                                            Text {
+                                                text: "Slint 1.19 + Rust 実用デスクトップ UI ショーケース";
+                                                font-size: UiTokens.font-lg;
+                                                font-weight: 700;
+                                                color: UiTokens.text-primary;
+                                            }
+                                            Text {
+                                                text: "本リポジトリのオリジナルコードは MIT License です。Slint Royalty-Free License の帰属表示要件に従い AboutSlint ウィジェットを組み込んでいます。";
+                                                font-size: UiTokens.font-sm;
+                                                color: UiTokens.text-secondary;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: "Viewport: " + root.viewport-mode + "  |  Theme: " + root.theme-label + "  |  Commands Executed: " + root.command-exec-count;
+                                                font-size: UiTokens.font-xs;
+                                                color: UiTokens.text-muted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.active-tab-category != "workspace" && root.active-tab-category != "about": VerticalLayout {
+                                spacing: UiTokens.space-md;
+
+                                Text {
+                                    text: root.active-tab-title;
+                                    font-size: UiTokens.font-xl;
+                                    font-weight: 700;
+                                    color: UiTokens.text-primary;
+                                }
+
+                                FeatureCard {
+                                    badge: "ROADMAP";
+                                    is-live: false;
+                                    title: "Phase 4-2b / 4-2c で順次実装予定のセクション";
+                                    summary: "現在稼働中のシェル（タブ切替・パンくず・サイドバー・Command Palette・イベントログ）上で、次サブフェーズの各コンポーネントデモをこの領域へ組み込みます。";
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom resizable log panel
+                    if root.bottom-panel-open: HorizontalSplitHandle {
+                        dragged(delta) => { root.resize-bottom-panel(delta); }
+                    }
+
+                    if root.bottom-panel-open: Rectangle {
+                        height: root.bottom-panel-height;
+                        background: UiTokens.bg-surface;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            HorizontalLayout {
+                                height: 30px;
+                                padding-left: UiTokens.space-sm;
+                                padding-right: UiTokens.space-sm;
+                                alignment: space-between;
+
+                                Text {
+                                    text: "OUTPUT / EVENT LOG (" + root.log-entries.length + ")";
+                                    font-size: UiTokens.font-xs;
+                                    font-weight: 700;
+                                    letter-spacing: 0.5px;
+                                    color: UiTokens.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle {
+                                        height: 22px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        background: clear-ta.has-hover ? UiTokens.bg-hover : transparent;
+                                        clear-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.clear-logs(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            Text {
+                                                text: "クリア";
+                                                font-size: UiTokens.font-xs;
+                                                color: UiTokens.text-secondary;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        background: hide-bp-ta.has-hover ? UiTokens.bg-hover : transparent;
+                                        hide-bp-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toggle-bottom-panel(); }
+                                        }
+                                        Text {
+                                            text: "×";
+                                            font-size: 13px;
+                                            color: UiTokens.text-muted;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: UiTokens.border-subtle;
+                            }
+
+                            ListView {
+                                vertical-stretch: 1;
+                                for line in root.log-entries: Rectangle {
+                                    height: 22px;
+                                    HorizontalLayout {
+                                        padding-left: UiTokens.space-sm;
+                                        padding-right: UiTokens.space-sm;
+                                        Text {
+                                            text: line;
+                                            font-size: UiTokens.font-xs;
+                                            color: UiTokens.text-secondary;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Right collapsible & resizable Inspector pane (auto-hides on narrow widths)
+                if root.effective-inspector-visible: VerticalSplitHandle {
+                    dragged(delta) => { root.resize-inspector(delta); }
+                }
+
+                if root.effective-inspector-visible: Rectangle {
+                    width: root.inspector-width;
+                    background: UiTokens.bg-surface;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-md;
+                        spacing: UiTokens.space-md;
+                        alignment: start;
+
+                        Text {
+                            text: "INSPECTOR";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                            color: UiTokens.text-muted;
+                        }
+
+                        // Theme switcher
+                        VerticalLayout {
+                            spacing: UiTokens.space-xs;
+                            Text {
+                                text: "テーマ切替";
+                                font-size: UiTokens.font-sm;
+                                font-weight: 600;
+                                color: UiTokens.text-primary;
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Button {
+                                    text: "Light";
+                                    primary: root.theme-label == "Light";
+                                    clicked => { root.set-theme("light"); }
+                                }
+                                Button {
+                                    text: "Dark";
+                                    primary: root.theme-label == "Dark";
+                                    clicked => { root.set-theme("dark"); }
+                                }
+                                Button {
+                                    text: "Auto";
+                                    primary: root.theme-label == "System";
+                                    clicked => { root.set-theme("system"); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: UiTokens.border-subtle;
+                        }
+
+                        // Panel visibility toggles
+                        VerticalLayout {
+                            spacing: UiTokens.space-xs;
+                            Text {
+                                text: "ペイン制御";
+                                font-size: UiTokens.font-sm;
+                                font-weight: 600;
+                                color: UiTokens.text-primary;
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "左サイドバー";
+                                    font-size: UiTokens.font-sm;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Switch {
+                                    checked: root.sidebar-open;
+                                    toggled => { root.toggle-sidebar(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "ナビ折りたたみ";
+                                    font-size: UiTokens.font-sm;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Switch {
+                                    checked: root.nav-collapsed;
+                                    toggled => { root.toggle-nav-collapse(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "ボトムログ";
+                                    font-size: UiTokens.font-sm;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Switch {
+                                    checked: root.bottom-panel-open;
+                                    toggled => { root.toggle-bottom-panel(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: UiTokens.border-subtle;
+                        }
+
+                        // Live metrics summary
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "レイアウト診断";
+                                font-size: UiTokens.font-sm;
+                                font-weight: 600;
+                                color: UiTokens.text-primary;
+                            }
+                            Text {
+                                text: "Viewport: " + root.viewport-mode + " (" + round(root.width / 1px) + "×" + round(root.height / 1px) + ")";
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                            }
+                            Text {
+                                text: "Sidebar: " + round(root.sidebar-width / 1px) + "px  |  Inspector: " + round(root.inspector-width / 1px) + "px";
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                            }
+                            Text {
+                                text: "Tabs: " + root.tabs.length + "  |  Commands: " + root.command-exec-count;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Bottom Status Bar
+            StatusBar {
+                status-text: root.status-text;
+                active-tab-label: root.active-tab-title;
+                theme-label: root.theme-label;
+                viewport-label: root.viewport-mode;
+                unread-notifications: root.unread-notifications;
+                sync-state: root.sync-state;
+                open-command-palette => { root.open-command-palette(); }
+                open-shortcuts => { root.open-shortcuts(); }
+                open-notifications => { root.open-notification-center(); }
+                cycle-sync-state => { root.cycle-sync-state(); }
+                cycle-theme => { root.cycle-theme(); }
+            }
+        }
+
+        // Bottom-right non-blocking Toast stack
+        ToastOverlay {
+            x: parent.width - self.width - 16px;
+            y: parent.height - self.height - 38px;
+            toasts: root.active-toasts;
+            action-clicked(id, token) => { root.toast-action-clicked(id, token); }
+            dismissed(id) => { root.toast-dismissed(id); }
+        }
+
+        // Right slide-in Notification Center Drawer
+        Drawer {
+            width: 100%;
+            height: 100%;
+            open: root.notification-drawer-open;
+            title: "Notification Center";
+            subtitle: "Toast 履歴リングバッファ（最大 100 件）";
+            dismissed => { root.notification-drawer-open = false; }
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "履歴: " + root.notification-history.length + " 件";
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-muted;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "履歴をクリア";
+                    clicked => { root.clear-notification-history(); }
+                }
+            }
+
+            ListView {
+                vertical-stretch: 1;
+                for item in root.notification-history: Rectangle {
+                    height: 60px;
+                    border-radius: UiTokens.radius-sm;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: item.title;
+                                font-size: UiTokens.font-sm;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: item.seq-label;
+                                font-size: 10px;
+                                color: UiTokens.text-muted;
+                            }
+                        }
+                        Text {
+                            text: item.message;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top-layer modal overlays
+        palette-overlay := CommandPalette {
+            width: 100%;
+            height: 100%;
+            open: root.command-palette-open;
+            query <=> root.command-query;
+            items: root.command-results;
+            selected-index <=> root.command-selected-index;
+            query-changed(q) => { root.command-query-changed(q); }
+            execute-selected(idx) => { root.execute-command-at(idx); }
+            dismissed => { root.dismiss-overlays(); }
+        }
+
+        ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => { root.dismiss-overlays(); }
+        }
+    }
+}

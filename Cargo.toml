@@ -2,8 +2,10 @@
 resolver = "2"
 members = [
     "crates/app-core",
+    "crates/ui-kit",
     "apps/ui-gallery",
     "apps/desktop-patterns",
+    "apps/ui-showcase",
     "experiments/size-bench",
 ]
 

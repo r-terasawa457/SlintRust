@@ -1,0 +1,421 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct DataGridRowItem {
+    id: int,
+    name: string,
+    category: string,
+    status: string,
+    priority: string,
+    latency-text: string,
+    owner: string,
+    selected: bool,
+    dirty: bool,
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> label: "";
+    in property <int> col-index: 0;
+    in property <int> sort-column: -1;
+    in property <int> sort-direction: 0; // 0=none, 1=asc, 2=desc
+    in property <bool> resizable: true;
+
+    callback sort-clicked(int);
+    callback resized(int, length);
+
+    height: 34px;
+    background: sort-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+    sort-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort-clicked(root.col-index); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 4px;
+
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            color: root.sort-column == root.col-index ? UiTokens.accent : UiTokens.text-secondary;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        if root.sort-column == root.col-index && root.sort-direction != 0: Text {
+            text: root.sort-direction == 1 ? "▲" : "▼";
+            font-size: 10px;
+            color: UiTokens.accent;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.resizable: Rectangle {
+        x: parent.width - 5px;
+        y: 0px;
+        width: 5px;
+        height: parent.height;
+
+        Rectangle {
+            x: 2px;
+            y: 6px;
+            width: res-ta.has-hover || res-ta.pressed ? 2px : 1px;
+            height: parent.height - 12px;
+            background: res-ta.has-hover || res-ta.pressed ? UiTokens.accent : UiTokens.border;
+        }
+
+        res-ta := TouchArea {
+            mouse-cursor: col-resize;
+            moved => {
+                if self.pressed {
+                    root.resized(root.col-index, self.mouse-x - self.pressed-x);
+                }
+            }
+        }
+    }
+}
+
+export component DataGrid inherits Rectangle {
+    in property <[DataGridRowItem]> rows;
+    in property <int> sort-column: -1;
+    in property <int> sort-direction: 0;
+    in property <length> col0-width: 72px;
+    in property <length> col1-width: 260px;
+    in property <length> col2-width: 112px;
+    in property <length> col3-width: 108px;
+    in property <length> col4-width: 88px;
+    in property <length> col5-width: 92px;
+
+    in property <int> selected-count: 0;
+    in-out property <int> editing-row-id: -1;
+    in-out property <string> editing-text: "";
+
+    callback sort-column-clicked(int);
+    callback column-resized(int, length);
+    callback row-selected(int, bool, bool); // visible_row, shift, ctrl
+    callback toggle-select-all();
+    callback commit-inline-edit(int, string);
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Unified 100%-width header (with 16px right padding matching ListView scrollbar lane)
+        Rectangle {
+            height: 34px;
+            background: UiTokens.bg-surface-alt;
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: UiTokens.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 16px;
+                spacing: 0px;
+
+                // Select-all checkbox cell
+                Rectangle {
+                    width: 30px;
+                    height: 34px;
+
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: root.selected-count > 0 ? UiTokens.accent : UiTokens.border;
+                        background: root.selected-count > 0 ? UiTokens.accent : UiTokens.bg-elevated;
+
+                        Text {
+                            text: root.selected-count > 0 ? "✓" : "";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: UiTokens.accent-fg;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-select-all(); }
+                    }
+                }
+
+                HeaderCell {
+                    width: root.col0-width;
+                    label: "ID";
+                    col-index: 0;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+                HeaderCell {
+                    horizontal-stretch: 1;
+                    min-width: root.col1-width;
+                    label: "タスク名（ダブルクリック編集）";
+                    col-index: 1;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+                HeaderCell {
+                    width: root.col2-width;
+                    label: "カテゴリ";
+                    col-index: 2;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+                HeaderCell {
+                    width: root.col3-width;
+                    label: "状態";
+                    col-index: 3;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+                HeaderCell {
+                    width: root.col4-width;
+                    label: "優先度";
+                    col-index: 4;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+                HeaderCell {
+                    width: root.col5-width;
+                    label: "レイテンシ";
+                    col-index: 5;
+                    sort-column: root.sort-column;
+                    sort-direction: root.sort-direction;
+                    resizable: false;
+                    sort-clicked(c) => { root.sort-column-clicked(c); }
+                    resized(c, d) => { root.column-resized(c, d); }
+                }
+            }
+        }
+
+        // Virtualized body
+        ListView {
+            vertical-stretch: 1;
+
+            for item[idx] in root.rows: Rectangle {
+                height: 34px;
+                background: item.selected ? UiTokens.bg-selected : (row-ta.has-hover ? UiTokens.bg-hover : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent));
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: item.name + " " + item.status;
+
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: UiTokens.border-subtle;
+                }
+
+                row-ta := TouchArea {
+                    clicked => {
+                        root.row-selected(idx, false, false);
+                    }
+                    double-clicked => {
+                        root.editing-row-id = item.id;
+                        root.editing-text = item.name;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 16px;
+                    spacing: 0px;
+
+                    // Checkbox cell (additive multi-select)
+                    Rectangle {
+                        width: 30px;
+                        height: 34px;
+
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            border-width: 1px;
+                            border-color: item.selected ? UiTokens.accent : UiTokens.border;
+                            background: item.selected ? UiTokens.accent : UiTokens.bg-elevated;
+
+                            Text {
+                                text: item.selected ? "✓" : "";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: UiTokens.accent-fg;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.row-selected(idx, false, true); }
+                        }
+                    }
+
+                    // ID
+                    Rectangle {
+                        width: root.col0-width;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            Text {
+                                text: "#" + item.id;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Name (with inline edit)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: root.col1-width;
+
+                        if root.editing-row-id == item.id: HorizontalLayout {
+                            padding: 3px;
+                            spacing: 4px;
+
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.editing-text;
+                                accepted(val) => {
+                                    let row-id = item.id;
+                                    root.editing-row-id = -1;
+                                    root.commit-inline-edit(row-id, val);
+                                }
+                            }
+                        }
+
+                        if root.editing-row-id != item.id: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 4px;
+
+                            if item.dirty: Text {
+                                text: "•";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: UiTokens.badge-warn-fg;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: item.name;
+                                font-size: UiTokens.font-sm;
+                                font-weight: item.dirty ? 600 : 400;
+                                color: UiTokens.text-primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Category
+                    Rectangle {
+                        width: root.col2-width;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            Text {
+                                text: item.category;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Status pill
+                    Rectangle {
+                        width: root.col3-width;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            alignment: start;
+                            Rectangle {
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 10px;
+                                background: item.status == "Done" ? UiTokens.badge-success-bg
+                                    : (item.status == "Blocked" ? UiTokens.badge-warn-bg : UiTokens.badge-info-bg);
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: item.status;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: item.status == "Done" ? UiTokens.badge-success-fg
+                                            : (item.status == "Blocked" ? UiTokens.badge-warn-fg : UiTokens.badge-info-fg);
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Priority
+                    Rectangle {
+                        width: root.col4-width;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            Text {
+                                text: item.priority;
+                                font-size: UiTokens.font-xs;
+                                font-weight: item.priority == "High" ? 700 : 500;
+                                color: item.priority == "High" ? UiTokens.badge-warn-fg : UiTokens.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Latency
+                    Rectangle {
+                        width: root.col5-width;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            Text {
+                                text: item.latency-text;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

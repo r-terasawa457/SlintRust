@@ -1,0 +1,186 @@
+import { LineEdit } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct ColorSwatchItem {
+    hex: string,
+    color: color,
+}
+
+export component ColorPicker inherits VerticalLayout {
+    in property <image> sv-plane;
+    in property <image> hue-bar;
+    in property <color> selected-color: #2563EB;
+    in-out property <string> hex-text: "#2563EB";
+    in property <string> rgb-text: "RGB(37, 99, 235)";
+    in property <string> contrast-white-text: "vs 白: 5.17 (AA)";
+    in property <string> contrast-black-text: "vs 黒: 4.06 (AA Large)";
+    in property <float> hue-ratio: 0.61;   // 0..1
+    in property <float> sat-ratio: 0.84;   // 0..1
+    in property <float> val-ratio: 0.92;   // 0..1
+    in property <[ColorSwatchItem]> swatches;
+
+    callback sv-picked(float, float);
+    callback hue-picked(float);
+    callback hex-submitted(string);
+    callback swatch-selected(string);
+
+    spacing: UiTokens.space-xs;
+
+    // SV 2D gradient plane
+    sv-box := Rectangle {
+        height: 132px;
+        border-radius: UiTokens.radius-sm;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.sv-plane;
+            image-fit: fill;
+        }
+
+        // Crosshair indicator
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            x: clamp(root.sat-ratio * parent.width - 7px, -2px, parent.width - 12px);
+            y: clamp((1.0 - root.val-ratio) * parent.height - 7px, -2px, parent.height - 12px);
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: #ffffff;
+            background: root.selected-color;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #00000088;
+        }
+
+        sv-ta := TouchArea {
+            mouse-cursor: crosshair;
+            clicked => {
+                root.sv-picked(
+                    clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                    clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                );
+            }
+            moved => {
+                if self.pressed {
+                    root.sv-picked(
+                        clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                        clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                    );
+                }
+            }
+        }
+    }
+
+    // Hue rainbow bar
+    Rectangle {
+        height: 18px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.hue-bar;
+            image-fit: fill;
+        }
+
+        Rectangle {
+            width: 10px;
+            height: 16px;
+            x: clamp(root.hue-ratio * parent.width - 5px, 1px, parent.width - 11px);
+            y: 1px;
+            border-radius: 5px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #111827;
+        }
+
+        hue-ta := TouchArea {
+            mouse-cursor: ew-resize;
+            clicked => {
+                root.hue-picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
+            }
+            moved => {
+                if self.pressed {
+                    root.hue-picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    // Preview + Hex input + WCAG contrast info
+    HorizontalLayout {
+        spacing: UiTokens.space-sm;
+
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: UiTokens.radius-sm;
+            background: root.selected-color;
+            border-width: 1px;
+            border-color: UiTokens.border;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    width: 112px;
+                    height: 26px;
+                    text <=> root.hex-text;
+                    accepted(val) => { root.hex-submitted(val); }
+                }
+                Text {
+                    text: root.rgb-text;
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.contrast-white-text;
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: UiTokens.text-muted;
+                }
+                Text {
+                    text: root.contrast-black-text;
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: UiTokens.text-muted;
+                }
+            }
+        }
+    }
+
+    // Preset swatches
+    if root.swatches.length > 0: FlexboxLayout {
+        flex-wrap: wrap;
+        spacing: 6px;
+
+        for sw in root.swatches: Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 5px;
+            background: sw.color;
+            border-width: sw.hex == root.hex-text ? 2px : 1px;
+            border-color: sw.hex == root.hex-text ? UiTokens.text-primary : UiTokens.border;
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.swatch-selected(sw.hex); }
+            }
+        }
+    }
+}

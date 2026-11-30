@@ -1,0 +1,135 @@
+import { Button, ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct ShortcutRowItem {
+    category: string,
+    title: string,
+    shortcut: string,
+}
+
+export component ShortcutOverlay inherits Rectangle {
+    in property <bool> open: false;
+    in property <[ShortcutRowItem]> items;
+    callback dismissed();
+
+    visible: root.open;
+    background: UiTokens.scrim;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        width: min(600px, parent.width - 40px);
+        height: min(440px, parent.height - 80px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: UiTokens.radius-lg;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000044;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: UiTokens.space-md;
+            spacing: UiTokens.space-sm;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "キーボードショートカット一覧";
+                        font-size: UiTokens.font-lg;
+                        font-weight: 700;
+                        color: UiTokens.text-primary;
+                    }
+                    Text {
+                        text: "CommandRegistry から自動生成された操作ガイド（Esc で閉じる）";
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-muted;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "閉じる";
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: UiTokens.border-subtle;
+            }
+
+            ListView {
+                vertical-stretch: 1;
+
+                for item in root.items: Rectangle {
+                    height: 36px;
+                    border-radius: UiTokens.radius-sm;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            width: 72px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: UiTokens.badge-info-bg;
+                            Text {
+                                text: item.category;
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: UiTokens.badge-info-fg;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: item.title;
+                            font-size: UiTokens.font-md;
+                            color: UiTokens.text-primary;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: UiTokens.kbd-bg;
+                            border-width: 1px;
+                            border-color: UiTokens.border;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: item.shortcut;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,55 @@
+import { UiTokens } from "../tokens.slint";
+
+/// Unmounts completely when `loading == false` so idle CPU/GPU cost stays 0%.
+export component SkeletonLoader inherits Rectangle {
+    in property <bool> loading: true;
+
+    background: transparent;
+
+    if root.loading: VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: UiTokens.bg-hover;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+
+                Rectangle {
+                    height: 12px;
+                    width: 65%;
+                    border-radius: 6px;
+                    background: UiTokens.bg-hover;
+                }
+                Rectangle {
+                    height: 10px;
+                    width: 42%;
+                    border-radius: 5px;
+                    background: UiTokens.bg-surface-alt;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 10px;
+            width: 100%;
+            border-radius: 5px;
+            background: UiTokens.bg-surface-alt;
+        }
+        Rectangle {
+            height: 10px;
+            width: 82%;
+            border-radius: 5px;
+            background: UiTokens.bg-surface-alt;
+        }
+    }
+}

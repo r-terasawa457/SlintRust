@@ -1,0 +1,59 @@
+import { Palette } from "std-widgets.slint";
+
+export global UiTokens {
+    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+
+    // Spacing
+    out property <length> space-2xs: 4px;
+    out property <length> space-xs: 6px;
+    out property <length> space-sm: 10px;
+    out property <length> space-md: 14px;
+    out property <length> space-lg: 20px;
+
+    // Radii
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+
+    // Typography
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 12px;
+    out property <length> font-md: 13px;
+    out property <length> font-lg: 15px;
+    out property <length> font-xl: 18px;
+
+    // Semantic surfaces
+    out property <color> bg-app: Palette.background;
+    out property <color> bg-surface: is-dark ? #20242b : #f5f7fa;
+    out property <color> bg-surface-alt: is-dark ? #191c22 : #eceff4;
+    out property <color> bg-elevated: is-dark ? #262b34 : #ffffff;
+    out property <color> bg-hover: is-dark ? #2f3642 : #e4e9f1;
+    out property <color> bg-selected: is-dark ? #253b59 : #dceafe;
+
+    // Borders
+    out property <color> border: is-dark ? #363d4a : #d0d7e2;
+    out property <color> border-subtle: is-dark ? #2b313c : #e2e7ef;
+
+    // Text
+    out property <color> text-primary: Palette.foreground;
+    out property <color> text-secondary: is-dark ? #b6c0cf : #495466;
+    out property <color> text-muted: is-dark ? #8893a5 : #6a7689;
+
+    // Accent & Overlay
+    out property <color> accent: Palette.accent-background;
+    out property <color> accent-fg: Palette.accent-foreground;
+    out property <color> scrim: is-dark ? #00000099 : #0f172a66;
+
+    // Semantic badges
+    out property <color> badge-info-bg: is-dark ? #1e3a5f : #dbeafe;
+    out property <color> badge-info-fg: is-dark ? #93c5fd : #1d4ed8;
+    out property <color> badge-success-bg: is-dark ? #173d2b : #dcfce7;
+    out property <color> badge-success-fg: is-dark ? #86efac : #15803d;
+    out property <color> badge-warn-bg: is-dark ? #4a3415 : #fef3c7;
+    out property <color> badge-warn-fg: is-dark ? #fcd34d : #b45309;
+    out property <color> badge-error-bg: is-dark ? #4c1d24 : #fee2e2;
+    out property <color> badge-error-fg: is-dark ? #fca5a5 : #b91c1c;
+    out property <color> diff-add-bg: is-dark ? #143324 : #e6f9ed;
+    out property <color> diff-del-bg: is-dark ? #3f1d22 : #fde8e8;
+    out property <color> kbd-bg: is-dark ? #2c3340 : #eef2f7;
+}

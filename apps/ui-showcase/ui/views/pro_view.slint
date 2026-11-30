@@ -1,0 +1,245 @@
+import { ScrollView, Switch } from "std-widgets.slint";
+import {
+    BarChartItem,
+    DiffViewer,
+    LogLineItem,
+    LogViewer,
+    MiniBarChart,
+    PropertyGrid,
+    PropertyRowItem,
+    SegmentedControl,
+    SparklineCard,
+    SplitDiffItem,
+    UiTokens,
+    UnifiedDiffItem,
+} from "@ui-kit";
+
+export component ProView inherits Rectangle {
+    in-out property <int> sub-tab: 0; // 0=Log100k, 1=Diff, 2=Charts+Inspector, 3=Blur+Markdown
+
+    // LogViewer props
+    in property <[LogLineItem]> log-lines;
+    in property <string> log-level: "ALL";
+    in-out property <string> log-query: "";
+    in property <string> log-summary: "";
+    callback log-level-selected(string);
+    callback log-query-changed(string);
+    callback log-append-batch();
+
+    // DiffViewer props
+    in property <[UnifiedDiffItem]> unified-diff;
+    in property <[SplitDiffItem]> split-diff;
+    in property <string> diff-stats: "";
+    in-out property <int> diff-mode: 1;
+
+    // Charts & PropertyGrid props
+    in property <[BarChartItem]> chart-bars;
+    in property <[PropertyRowItem]> property-items;
+    callback prop-toggle-bool(string);
+    callback prop-step-number(string, int);
+    callback prop-cycle-enum(string);
+    callback prop-commit-text(string, string);
+
+    // BackdropBlur experiment
+    in-out property <bool> blur-enabled: true;
+
+    background: UiTokens.bg-app;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: UiTokens.space-sm;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Tier 2 Pro Tools & Data Visualization";
+                    font-size: UiTokens.font-lg;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                Text {
+                    text: "100,000 行仮想化ログ・LCS Diff Viewer・軽量チャート・PropertyGrid・BackdropBlur & StyledText";
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-secondary;
+                }
+            }
+
+            SegmentedControl {
+                width: 440px;
+                options: ["Log 100k", "Diff Viewer", "Charts & Props", "Blur & MD"];
+                selected-index <=> root.sub-tab;
+            }
+        }
+
+        // Sub-tab 0: 100k LogViewer
+        if root.sub-tab == 0: LogViewer {
+            vertical-stretch: 1;
+            lines: root.log-lines;
+            active-level: root.log-level;
+            query <=> root.log-query;
+            summary-text: root.log-summary;
+            level-selected(l) => { root.log-level-selected(l); }
+            query-changed(q) => { root.log-query-changed(q); }
+            append-live-batch => { root.log-append-batch(); }
+        }
+
+        // Sub-tab 1: Diff Viewer
+        if root.sub-tab == 1: DiffViewer {
+            vertical-stretch: 1;
+            unified-lines: root.unified-diff;
+            split-rows: root.split-diff;
+            stats-text: root.diff-stats;
+            mode-index <=> root.diff-mode;
+        }
+
+        // Sub-tab 2: Charts & PropertyGrid
+        if root.sub-tab == 2: ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: UiTokens.space-md;
+                alignment: start;
+
+                // Sparkline KPI cards
+                HorizontalLayout {
+                    spacing: UiTokens.space-sm;
+
+                    SparklineCard {
+                        horizontal-stretch: 1;
+                        title: "10k DataGrid Filter + Sort";
+                        metric: "0.42 ms";
+                        delta: "60fps safe";
+                        points: [0.65, 0.52, 0.48, 0.44, 0.40, 0.42, 0.39, 0.41, 0.38, 0.42];
+                    }
+                    SparklineCard {
+                        horizontal-stretch: 1;
+                        title: "100k Log Virtualization";
+                        metric: "100,000 rows";
+                        delta: "O(1) render";
+                        points: [0.30, 0.45, 0.55, 0.62, 0.70, 0.78, 0.85, 0.90, 0.95, 1.0];
+                    }
+                    SparklineCard {
+                        horizontal-stretch: 1;
+                        title: "HSV 64×64 Plane Gen";
+                        metric: "0.26 ms";
+                        delta: "Zero deps";
+                        points: [0.35, 0.30, 0.28, 0.27, 0.26, 0.28, 0.25, 0.26, 0.26, 0.25];
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: UiTokens.space-md;
+
+                    MiniBarChart {
+                        horizontal-stretch: 1;
+                        title: "レンダラ別 10k スクロール比較（参考・純 Slint 描画）";
+                        subtitle: "外部チャートクレートゼロ（バイナリ増 0 KB）";
+                        bars: root.chart-bars;
+                    }
+
+                    PropertyGrid {
+                        horizontal-stretch: 1;
+                        items: root.property-items;
+                        toggle-bool(id) => { root.prop-toggle-bool(id); }
+                        step-number(id, d) => { root.prop-step-number(id, d); }
+                        cycle-enum(id) => { root.prop-cycle-enum(id); }
+                        commit-text(id, v) => { root.prop-commit-text(id, v); }
+                    }
+                }
+            }
+        }
+
+        // Sub-tab 3: BackdropBlur + StyledText Markdown
+        if root.sub-tab == 3: ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: UiTokens.space-md;
+                alignment: start;
+
+                // BackdropBlur card over vivid gradient
+                Rectangle {
+                    height: 196px;
+                    border-radius: UiTokens.radius-lg;
+                    background: @linear-gradient(135deg, #2563EB 0%, #8B5CF6 50%, #EC4899 100%);
+                    clip: true;
+
+                    Rectangle {
+                        x: 24px;
+                        y: 24px;
+                        width: parent.width - 48px;
+                        height: parent.height - 48px;
+                        border-radius: UiTokens.radius-md;
+                        background: UiTokens.is-dark ? #111827cc : #ffffffcc;
+                        border-width: 1px;
+                        border-color: #ffffff66;
+                        backdrop-blur: root.blur-enabled ? 14px : 0px;
+
+                        VerticalLayout {
+                            padding: UiTokens.space-md;
+                            spacing: UiTokens.space-xs;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Slint 1.19 backdrop-blur サーフェス実験";
+                                    font-size: UiTokens.font-md;
+                                    font-weight: 700;
+                                    color: UiTokens.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.blur-enabled ? "Blur ON (14px)" : "Blur OFF";
+                                        font-size: UiTokens.font-xs;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Switch {
+                                        checked <=> root.blur-enabled;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "Skia / FemtoVG レンダラでは背面グラデーションがすりガラス状にぼやけます。Software レンダラ（オフスクリーン PNG 等）では半透明フォールバック色が維持されます。";
+                                font-size: UiTokens.font-sm;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // StyledText @markdown preview
+                Rectangle {
+                    border-radius: UiTokens.radius-md;
+                    background: UiTokens.bg-elevated;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-md;
+                        spacing: UiTokens.space-xs;
+
+                        Text {
+                            text: "Slint 1.19 StyledText（@markdown インライン装飾・リスト・選択対応）";
+                            font-size: UiTokens.font-sm;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+
+                        StyledText {
+                            text: @markdown("Slint `1.19.1` の **StyledText** は *斜体*、~~打消し線~~、`インラインコード`、<u>下線</u>、およびリストを描画できます。\n\n- **対応済**: インライン装飾・箇条書き・番号リスト・テキスト選択\n- **未対応（一次コード確認）**: 見出し・表・引用・コードブロック（必要時は `pulldown-cmark` ブロック変換を併用）");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

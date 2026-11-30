@@ -1,0 +1,105 @@
+import { UiTokens } from "../tokens.slint";
+
+export component StatusBadge inherits Rectangle {
+    in property <string> text: "";
+    in property <string> tone: "info"; // info | success | warning | error
+
+    height: 20px;
+    border-radius: 10px;
+    background: root.tone == "success" ? UiTokens.badge-success-bg
+        : (root.tone == "warning" ? UiTokens.badge-warn-bg
+        : (root.tone == "error" ? UiTokens.badge-error-bg : UiTokens.badge-info-bg));
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-size: 10px;
+            font-weight: 700;
+            color: root.tone == "success" ? UiTokens.badge-success-fg
+                : (root.tone == "warning" ? UiTokens.badge-warn-fg
+                : (root.tone == "error" ? UiTokens.badge-error-fg : UiTokens.badge-info-fg));
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Avatar inherits Rectangle {
+    in property <string> initials: "SR";
+    in property <bool> online: true;
+
+    width: 34px;
+    height: 34px;
+    background: transparent;
+
+    Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: UiTokens.accent;
+        Text {
+            text: root.initials;
+            font-size: 12px;
+            font-weight: 700;
+            color: UiTokens.accent-fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        x: 22px;
+        y: 22px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.online ? UiTokens.badge-success-fg : UiTokens.text-muted;
+        border-width: 2px;
+        border-color: UiTokens.bg-elevated;
+    }
+}
+
+export component SyncPill inherits Rectangle {
+    in property <string> state: "saved"; // saved | saving | dirty | offline
+    callback clicked();
+
+    height: 24px;
+    border-radius: 12px;
+    background: root.state == "saved" ? UiTokens.badge-success-bg
+        : (root.state == "saving" ? UiTokens.badge-info-bg
+        : (root.state == "dirty" ? UiTokens.badge-warn-bg : UiTokens.badge-error-bg));
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 5px;
+
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: root.state == "saved" ? UiTokens.badge-success-fg
+                : (root.state == "saving" ? UiTokens.badge-info-fg
+                : (root.state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
+        }
+
+        Text {
+            text: root.state == "saved" ? "同期済み"
+                : (root.state == "saving" ? "保存中..."
+                : (root.state == "dirty" ? "未保存の変更" : "オフライン"));
+            font-size: 10px;
+            font-weight: 700;
+            color: root.state == "saved" ? UiTokens.badge-success-fg
+                : (root.state == "saving" ? UiTokens.badge-info-fg
+                : (root.state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
+            vertical-alignment: center;
+        }
+    }
+}

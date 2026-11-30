@@ -1,0 +1,115 @@
+import { UiTokens } from "../tokens.slint";
+
+export struct ToastItemData {
+    id: int,
+    severity: string,
+    title: string,
+    message: string,
+    action-label: string,
+    undo-token: string,
+    seq-label: string,
+}
+
+export component ToastOverlay inherits Rectangle {
+    in property <[ToastItemData]> toasts;
+    callback action-clicked(int, string);
+    callback dismissed(int);
+
+    width: 344px;
+    height: root.toasts.length > 0 ? self.preferred-height : 0px;
+    background: transparent;
+
+    if root.toasts.length > 0: VerticalLayout {
+        spacing: 8px;
+
+        for toast in root.toasts: Rectangle {
+            border-radius: UiTokens.radius-md;
+            background: UiTokens.bg-elevated;
+            border-width: 1px;
+            border-color: toast.severity == "success" ? UiTokens.badge-success-fg
+                : (toast.severity == "warning" ? UiTokens.badge-warn-fg
+                : (toast.severity == "error" ? UiTokens.badge-error-fg : UiTokens.accent));
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000033;
+
+            HorizontalLayout {
+                padding: UiTokens.space-sm;
+                spacing: UiTokens.space-xs;
+
+                Rectangle {
+                    width: 4px;
+                    border-radius: 2px;
+                    background: toast.severity == "success" ? UiTokens.badge-success-fg
+                        : (toast.severity == "warning" ? UiTokens.badge-warn-fg
+                        : (toast.severity == "error" ? UiTokens.badge-error-fg : UiTokens.accent));
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+
+                    Text {
+                        text: toast.title;
+                        font-size: UiTokens.font-sm;
+                        font-weight: 700;
+                        color: UiTokens.text-primary;
+                        overflow: elide;
+                    }
+
+                    if toast.message != "": Text {
+                        text: toast.message;
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if toast.action-label != "": Rectangle {
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: act-ta.has-hover ? UiTokens.bg-selected : UiTokens.badge-info-bg;
+
+                    act-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.action-clicked(toast.id, toast.undo-token); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: toast.action-label;
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.badge-info-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    y: 0px;
+                    border-radius: 4px;
+                    background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+                    cls-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(toast.id); }
+                    }
+
+                    Text {
+                        text: "×";
+                        font-size: 13px;
+                        color: UiTokens.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

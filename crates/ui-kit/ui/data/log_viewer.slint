@@ -1,0 +1,163 @@
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct LogLineItem {
+    seq: int,
+    timestamp: string,
+    level: string,
+    module: string,
+    message: string,
+}
+
+component LevelPill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: root.active ? UiTokens.accent : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+    border-width: 1px;
+    border-color: root.active ? UiTokens.accent : UiTokens.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            color: root.active ? UiTokens.accent-fg : UiTokens.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component LogViewer inherits Rectangle {
+    in property <[LogLineItem]> lines;
+    in property <string> active-level: "ALL";
+    in-out property <string> query: "";
+    in property <string> summary-text: "";
+    in-out property <bool> auto-follow: true;
+
+    callback level-selected(string);
+    callback query-changed(string);
+    callback append-live-batch();
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Toolbar
+        Rectangle {
+            background: UiTokens.bg-surface;
+            HorizontalLayout {
+                padding: UiTokens.space-xs;
+                spacing: UiTokens.space-xs;
+
+                LevelPill { label: "ALL"; active: root.active-level == "ALL"; clicked => { root.level-selected("ALL"); } }
+                LevelPill { label: "INFO"; active: root.active-level == "INFO"; clicked => { root.level-selected("INFO"); } }
+                LevelPill { label: "WARN"; active: root.active-level == "WARN"; clicked => { root.level-selected("WARN"); } }
+                LevelPill { label: "ERROR"; active: root.active-level == "ERROR"; clicked => { root.level-selected("ERROR"); } }
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    placeholder-text: "100,000 行ログを検索...";
+                    text <=> root.query;
+                    edited(q) => { root.query-changed(q); }
+                }
+
+                Button {
+                    text: "+50 追記";
+                    clicked => { root.append-live-batch(); }
+                }
+
+                Text {
+                    text: root.summary-text;
+                    font-size: UiTokens.font-xs;
+                    font-weight: 600;
+                    color: UiTokens.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: UiTokens.border;
+        }
+
+        // Virtualized 100k ListView
+        ListView {
+            vertical-stretch: 1;
+
+            for item[idx] in root.lines: Rectangle {
+                height: 24px;
+                background: item.level == "ERROR" ? UiTokens.diff-del-bg
+                    : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent);
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 16px;
+                    spacing: 8px;
+
+                    Text {
+                        width: 82px;
+                        text: item.timestamp;
+                        font-size: 11px;
+                        color: UiTokens.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 48px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: item.level == "ERROR" ? UiTokens.badge-error-bg
+                            : (item.level == "WARN" ? UiTokens.badge-warn-bg : UiTokens.badge-info-bg);
+                        Text {
+                            text: item.level;
+                            font-size: 9px;
+                            font-weight: 700;
+                            color: item.level == "ERROR" ? UiTokens.badge-error-fg
+                                : (item.level == "WARN" ? UiTokens.badge-warn-fg : UiTokens.badge-info-fg);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        width: 72px;
+                        text: item.module;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: item.message;
+                        font-size: 11px;
+                        color: UiTokens.text-primary;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

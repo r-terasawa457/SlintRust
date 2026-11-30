@@ -1,6 +1,6 @@
 ---
 title: "Phase 4-2 拡張 UI キット・実用 UI ショーケース実装ロードマップ"
-status: draft
+status: verified
 last_updated: "2026-11-30"
 slint_version: "1.19.1"
 platforms: ["windows-11", "linux-kubuntu-26"]

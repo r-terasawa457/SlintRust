@@ -1,0 +1,171 @@
+import { LineEdit } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct FilterChipItem {
+    key: string,
+    label: string,
+}
+
+component QuickFacetBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 6px;
+    background: root.active ? UiTokens.accent : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+    border-width: 1px;
+    border-color: root.active ? UiTokens.accent : UiTokens.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 600;
+            color: root.active ? UiTokens.accent-fg : UiTokens.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component FacetFilterBar inherits Rectangle {
+    in-out property <string> query: "";
+    in property <string> active-status: "";
+    in property <string> active-priority: "";
+    in property <[FilterChipItem]> chips;
+    in property <string> summary-text: "";
+
+    callback query-changed(string);
+    callback toggle-status(string);
+    callback toggle-priority(string);
+    callback remove-chip(string);
+    callback clear-all();
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-surface;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-sm;
+        spacing: UiTokens.space-xs;
+
+        // Top row: search + quick facet pills + summary
+        FlexboxLayout {
+            flex-wrap: wrap;
+            spacing: UiTokens.space-xs;
+
+            LineEdit {
+                width: 220px;
+                height: 28px;
+                placeholder-text: "10,000 行を全文検索...";
+                text <=> root.query;
+                edited(text) => { root.query-changed(text); }
+            }
+
+            QuickFacetBtn {
+                label: "Open";
+                active: root.active-status == "Open";
+                clicked => { root.toggle-status("Open"); }
+            }
+            QuickFacetBtn {
+                label: "In Progress";
+                active: root.active-status == "In Progress";
+                clicked => { root.toggle-status("In Progress"); }
+            }
+            QuickFacetBtn {
+                label: "Done";
+                active: root.active-status == "Done";
+                clicked => { root.toggle-status("Done"); }
+            }
+            QuickFacetBtn {
+                label: "High 優先";
+                active: root.active-priority == "High";
+                clicked => { root.toggle-priority("High"); }
+            }
+
+            Text {
+                text: root.summary-text;
+                font-size: UiTokens.font-xs;
+                font-weight: 600;
+                color: UiTokens.text-muted;
+                vertical-alignment: center;
+            }
+        }
+
+        // Active filter chips row
+        if root.chips.length > 0: FlexboxLayout {
+            flex-wrap: wrap;
+            spacing: 6px;
+
+            for chip in root.chips: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: UiTokens.badge-info-bg;
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 6px;
+                    spacing: 5px;
+
+                    Text {
+                        text: chip.label;
+                        font-size: UiTokens.font-xs;
+                        font-weight: 600;
+                        color: UiTokens.badge-info-fg;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        background: rm-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+                        rm-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.remove-chip(chip.key); }
+                        }
+
+                        Text {
+                            text: "×";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: UiTokens.badge-info-fg;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 24px;
+                border-radius: 6px;
+                background: clr-ta.has-hover ? UiTokens.bg-hover : transparent;
+                clr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clear-all(); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "すべてクリア";
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,66 @@
+import { Button } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export component EmptyState inherits Rectangle {
+    in property <string> icon: "i";
+    in property <string> title: "データがありません";
+    in property <string> description: "最初のアイテムを作成するか、フィルタ条件を見直してください。";
+    in property <string> action-label: "";
+
+    callback action-clicked();
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-surface;
+    border-width: 1px;
+    border-color: UiTokens.border-subtle;
+
+    VerticalLayout {
+        padding: UiTokens.space-lg;
+        spacing: UiTokens.space-xs;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: UiTokens.badge-info-bg;
+                Text {
+                    text: root.icon;
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: UiTokens.badge-info-fg;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: root.title;
+            font-size: UiTokens.font-md;
+            font-weight: 700;
+            color: UiTokens.text-primary;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.description;
+            font-size: UiTokens.font-xs;
+            color: UiTokens.text-muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.action-label != "": HorizontalLayout {
+            padding-top: 4px;
+            alignment: center;
+            Button {
+                text: root.action-label;
+                primary: true;
+                clicked => { root.action-clicked(); }
+            }
+        }
+    }
+}

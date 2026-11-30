@@ -1,0 +1,131 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import {
+    KanbanBoard,
+    KanbanCardItem,
+    ReorderRowItem,
+    ReorderableList,
+    UiTokens,
+} from "@ui-kit";
+
+export component DnDView inherits ScrollView {
+    in property <[ReorderRowItem]> reorder-items;
+    in property <[KanbanCardItem]> backlog-cards;
+    in property <[KanbanCardItem]> progress-cards;
+    in property <[KanbanCardItem]> done-cards;
+
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> undo-label: "";
+    in property <string> redo-label: "";
+
+    pure callback make-reorder-payload(string) -> data-transfer;
+    callback can-accept-reorder(data-transfer) -> bool;
+    callback reorder-dropped(string, data-transfer);
+    callback reorder-move-up(int);
+    callback reorder-move-down(int);
+    callback reorder-optimistic-delete(string);
+
+    pure callback make-kanban-payload(string) -> data-transfer;
+    callback can-accept-kanban(data-transfer) -> bool;
+    callback kanban-dropped(int, data-transfer);
+    callback kanban-shift-card(string, int);
+
+    callback undo-clicked();
+    callback redo-clicked();
+
+    VerticalLayout {
+        padding: UiTokens.space-lg;
+        spacing: UiTokens.space-md;
+        alignment: start;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: UiTokens.space-sm;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Drag & Drop Reorderable List + Kanban Board";
+                    font-size: UiTokens.font-xl;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                Text {
+                    text: "Slint 1.17+ 組み込み DragArea / DropArea + DataTransfer・キーボード代替ボタン・UndoStack・Optimistic Delete";
+                    font-size: UiTokens.font-sm;
+                    color: UiTokens.text-secondary;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: root.can-undo ? "元に戻す: " + root.undo-label : "元に戻す";
+                        enabled: root.can-undo;
+                        clicked => { root.undo-clicked(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: root.can-redo ? "やり直す: " + root.redo-label : "やり直す";
+                        enabled: root.can-redo;
+                        clicked => { root.redo-clicked(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: UiTokens.space-md;
+
+            // Left: ReorderableList
+            VerticalLayout {
+                width: 380px;
+                spacing: 6px;
+
+                Text {
+                    text: "ドラッグ並替えリスト（⋮ をドラッグ / ↑↓ / × で Optimistic 削除）";
+                    font-size: UiTokens.font-xs;
+                    font-weight: 700;
+                    color: UiTokens.text-secondary;
+                }
+
+                ReorderableList {
+                    items: root.reorder-items;
+                    make-drag-payload(id) => { root.make-reorder-payload(id) }
+                    can-accept-drop(d) => { root.can-accept-reorder(d) }
+                    dropped-on-row(tid, d) => { root.reorder-dropped(tid, d); }
+                    move-up(i) => { root.reorder-move-up(i); }
+                    move-down(i) => { root.reorder-move-down(i); }
+                    optimistic-delete(id) => { root.reorder-optimistic-delete(id); }
+                }
+            }
+
+            // Right: 3-column KanbanBoard
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+
+                Text {
+                    text: "Kanban Board（カードを他列へドラッグ / ← → で列間移動）";
+                    font-size: UiTokens.font-xs;
+                    font-weight: 700;
+                    color: UiTokens.text-secondary;
+                }
+
+                KanbanBoard {
+                    backlog-cards: root.backlog-cards;
+                    progress-cards: root.progress-cards;
+                    done-cards: root.done-cards;
+                    make-drag-payload(id) => { root.make-kanban-payload(id) }
+                    can-accept-drop(d) => { root.can-accept-kanban(d) }
+                    dropped-in-column(col, d) => { root.kanban-dropped(col, d); }
+                    shift-card(id, delta) => { root.kanban-shift-card(id, delta); }
+                }
+            }
+        }
+    }
+}

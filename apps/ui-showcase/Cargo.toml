@@ -1,0 +1,18 @@
+[package]
+name = "ui-showcase"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Phase 4-2 practical desktop UI showcase app built on crates/ui-kit and Slint 1.19"
+
+[dependencies]
+png = { workspace = true }
+slint = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }

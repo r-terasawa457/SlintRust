@@ -1,0 +1,218 @@
+import { UiTokens } from "../tokens.slint";
+
+export component StatusBar inherits Rectangle {
+    in property <string> status-text: "Ready";
+    in property <string> active-tab-label: "";
+    in property <string> theme-label: "Light";
+    in property <string> viewport-label: "Wide";
+    in property <int> unread-notifications: 0;
+    in property <string> sync-state: "saved";
+
+    callback open-command-palette();
+    callback open-shortcuts();
+    callback open-notifications();
+    callback cycle-sync-state();
+    callback cycle-theme();
+
+    height: 26px;
+    background: UiTokens.bg-surface-alt;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 1px;
+        background: UiTokens.border;
+    }
+
+    HorizontalLayout {
+        padding-left: UiTokens.space-sm;
+        padding-right: UiTokens.space-sm;
+        spacing: UiTokens.space-sm;
+        alignment: space-between;
+
+        // Left status group
+        HorizontalLayout {
+            spacing: UiTokens.space-md;
+
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: UiTokens.badge-success-fg;
+                }
+                Text {
+                    text: root.status-text;
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.active-tab-label != "": Text {
+                text: "Tab: " + root.active-tab-label;
+                font-size: UiTokens.font-xs;
+                color: UiTokens.text-muted;
+                vertical-alignment: center;
+            }
+        }
+
+        // Right interactive triggers
+        HorizontalLayout {
+            spacing: 6px;
+
+            Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: sync-ta.has-hover ? UiTokens.bg-hover : transparent;
+                sync-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cycle-sync-state(); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: root.sync-state == "saved" ? "● 同期済"
+                            : (root.sync-state == "saving" ? "● 保存中"
+                            : (root.sync-state == "dirty" ? "● 未保存" : "● オフライン"));
+                        font-size: UiTokens.font-xs;
+                        font-weight: 600;
+                        color: root.sync-state == "saved" ? UiTokens.badge-success-fg
+                            : (root.sync-state == "saving" ? UiTokens.badge-info-fg
+                            : (root.sync-state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: notif-ta.has-hover ? UiTokens.bg-hover : transparent;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "通知センターを開く";
+                notif-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-notifications(); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 4px;
+                    Text {
+                        text: "通知";
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    if root.unread-notifications > 0: Rectangle {
+                        height: 15px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 7px;
+                        background: UiTokens.accent;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            Text {
+                                text: root.unread-notifications;
+                                font-size: 9px;
+                                font-weight: 700;
+                                color: UiTokens.accent-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: cmd-ta.has-hover ? UiTokens.bg-hover : transparent;
+                accessible-role: button;
+                accessible-label: "コマンドパレットを開く";
+
+                cmd-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-command-palette(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "Ctrl+K コマンド";
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: key-ta.has-hover ? UiTokens.bg-hover : transparent;
+                accessible-role: button;
+                accessible-label: "ショートカット一覧を開く";
+
+                key-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-shortcuts(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "? ショートカット";
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: theme-ta.has-hover ? UiTokens.bg-hover : transparent;
+                accessible-role: button;
+                accessible-label: "テーマ切替";
+
+                theme-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cycle-theme(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "Theme: " + root.theme-label;
+                        font-size: UiTokens.font-xs;
+                        color: UiTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: root.viewport-label;
+                font-size: UiTokens.font-xs;
+                font-weight: 600;
+                color: UiTokens.text-muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

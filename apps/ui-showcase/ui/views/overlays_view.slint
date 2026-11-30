@@ -1,0 +1,270 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import {
+    AccordionItem,
+    AnchoredPopover,
+    Avatar,
+    EmptyState,
+    InfoBar,
+    SkeletonLoader,
+    StatusBadge,
+    SyncPill,
+    UiTokens,
+} from "@ui-kit";
+
+export component OverlaysView inherits Rectangle {
+    in-out property <bool> skeleton-loading: true;
+    in-out property <bool> show-empty-state: true;
+    in property <string> sync-state: "saved";
+    in-out property <bool> popover-open: false;
+    in-out property <length> popover-anchor-x: 40px;
+    in-out property <length> popover-anchor-y: 260px;
+
+    callback trigger-toast(string);
+    callback trigger-optimistic-undo();
+    callback open-notification-center();
+    callback cycle-sync-state();
+
+    background: UiTokens.bg-app;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            width: parent.visible-width;
+            padding: UiTokens.space-lg;
+            spacing: UiTokens.space-md;
+            alignment: start;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Overlays, Feedback & Micro-State Patterns";
+                    font-size: UiTokens.font-xl;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                Text {
+                    text: "InfoBar 4 種・Toast + Optimistic Undo・Notification Center Drawer・自動フリップ Popover・Accordion・Skeleton・EmptyState";
+                    font-size: UiTokens.font-sm;
+                    color: UiTokens.text-secondary;
+                }
+            }
+
+            // 1. InfoBar 4 severities
+            VerticalLayout {
+                spacing: 6px;
+                InfoBar {
+                    severity: "info";
+                    title: "Slint 1.19 Edition 有効";
+                    message: "if / for 要素の固有サイズ計算改善と Reduced Motion 自動追従が有効になっています。";
+                    action-label: "通知履歴を開く";
+                    action-clicked => { root.open-notification-center(); }
+                }
+                InfoBar {
+                    severity: "success";
+                    title: "10,000 行仮想化・100,000 行ログ検証済み";
+                    message: "カスタム slint::Model により 1ms 未満でファセット検索・ソートが完了します。";
+                    closable: false;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    InfoBar {
+                        horizontal-stretch: 1;
+                        severity: "warning";
+                        title: "Wayland CSD 注意";
+                        message: "KDE Wayland ではグローバル座標指定不可のためウィンドウ内オーバーレイを推奨します。";
+                    }
+                    InfoBar {
+                        horizontal-stretch: 1;
+                        severity: "error";
+                        title: "OS 外部ファイル D&D 未配線";
+                        message: "Slint 1.19.1 winit ではアプリ内 D&D のみ標準対応。外部ファイルは rfd 併用を推奨。";
+                    }
+                }
+            }
+
+            // 2. Toast / Drawer / Popover / Badges trigger bar
+            Rectangle {
+                border-radius: UiTokens.radius-md;
+                background: UiTokens.bg-elevated;
+                border-width: 1px;
+                border-color: UiTokens.border;
+
+                VerticalLayout {
+                    padding: UiTokens.space-md;
+                    spacing: UiTokens.space-sm;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "通知・オーバーレイ・ステータス要素";
+                            font-size: UiTokens.font-md;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SyncPill {
+                                state: root.sync-state;
+                                clicked => { root.cycle-sync-state(); }
+                            }
+                            StatusBadge { text: "v1.19.1"; tone: "info"; }
+                            StatusBadge { text: "MIT"; tone: "success"; }
+                            Avatar { initials: "SR"; online: true; }
+                        }
+                    }
+
+                    FlexboxLayout {
+                        flex-wrap: wrap;
+                        spacing: UiTokens.space-xs;
+
+                        Button {
+                            text: "Success Toast";
+                            primary: true;
+                            clicked => { root.trigger-toast("success"); }
+                        }
+                        Button {
+                            text: "Optimistic Undo Toast";
+                            clicked => { root.trigger-optimistic-undo(); }
+                        }
+                        Button {
+                            text: "Error Toast";
+                            clicked => { root.trigger-toast("error"); }
+                        }
+                        Button {
+                            text: "Notification Drawer";
+                            clicked => { root.open-notification-center(); }
+                        }
+                        Button {
+                            text: "Popover（下配置）";
+                            clicked => {
+                                root.popover-anchor-x = 240px;
+                                root.popover-anchor-y = 220px;
+                                root.popover-open = !root.popover-open;
+                            }
+                        }
+                        Button {
+                            text: "Popover（画面下端フリップ）";
+                            clicked => {
+                                root.popover-anchor-x = 520px;
+                                root.popover-anchor-y = root.height - 70px;
+                                root.popover-open = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Accordion + Skeleton & EmptyState
+            HorizontalLayout {
+                spacing: UiTokens.space-md;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+
+                    AccordionItem {
+                        title: "Accordion / Progressive Disclosure（展開中）";
+                        badge: "Slint 1.19";
+                        expanded: true;
+                        Text {
+                            text: "Slint edition 1.19 の if 固有サイズ計算改善により、折りたたみ時は子要素を完全にアンマウントしてもレイアウトが崩れません。";
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                    AccordionItem {
+                        title: "アクセシビリティ設計（AccessKit / AT-SPI2）";
+                        badge: "A11y";
+                        expanded: false;
+                        Text {
+                            text: "各ウィジェットに AccessibleRole とラベルを明示し、色だけでなくアイコン記号・テキストを併用しています。";
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: UiTokens.radius-md;
+                    background: UiTokens.bg-elevated;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+
+                    VerticalLayout {
+                        padding: UiTokens.space-md;
+                        spacing: UiTokens.space-sm;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 6px;
+                            Text {
+                                text: "Skeleton / Empty State";
+                                font-size: UiTokens.font-sm;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Button {
+                                    text: root.skeleton-loading ? "読込完了" : "Skeleton";
+                                    clicked => { root.skeleton-loading = !root.skeleton-loading; }
+                                }
+                                Button {
+                                    text: root.show-empty-state ? "空状態OFF" : "空状態ON";
+                                    clicked => { root.show-empty-state = !root.show-empty-state; }
+                                }
+                            }
+                        }
+
+                        if root.skeleton-loading: SkeletonLoader {
+                            loading: true;
+                        }
+
+                        if !root.skeleton-loading && root.show-empty-state: EmptyState {
+                            icon: "+";
+                            title: "検索条件に一致する項目がありません";
+                            description: "フィルタをリセットするか、新しい項目を作成してください。";
+                            action-label: "新規アイテムを作成";
+                            action-clicked => { root.trigger-toast("success"); }
+                        }
+
+                        if !root.skeleton-loading && !root.show-empty-state: Text {
+                            text: "✓ コンテンツ読み込み完了（Skeleton はツリーからアンマウント済み・CPU 0%）";
+                            font-size: UiTokens.font-sm;
+                            color: UiTokens.badge-success-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Window-internal AnchoredPopover with edge clamping & auto-flip
+    AnchoredPopover {
+        width: 100%;
+        height: 100%;
+        open: root.popover-open;
+        anchor-x: root.popover-anchor-x;
+        anchor-y: root.popover-anchor-y;
+        title: "境界クランプ Popover";
+        dismissed => { root.popover-open = false; }
+
+        Text {
+            text: "画面端に近づくと自動で上下フリップ＆左右クランプされます。Wayland でもフォーカス喪失せず安定動作します。";
+            font-size: UiTokens.font-xs;
+            color: UiTokens.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+}

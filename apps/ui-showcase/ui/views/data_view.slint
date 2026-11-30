@@ -1,0 +1,177 @@
+import {
+    DataGrid,
+    DataGridRowItem,
+    FacetFilterBar,
+    FilterChipItem,
+    TreeRowItem,
+    TreeView,
+    UiTokens,
+    VerticalSplitHandle,
+} from "@ui-kit";
+
+export component DataView inherits Rectangle {
+    // Tree props
+    in property <string> tree-count-label: "";
+    in-out property <string> tree-filter-text: "";
+    in property <[TreeRowItem]> tree-rows;
+    in property <bool> tree-benchmark-mode: false;
+    in-out property <length> tree-pane-width: 248px;
+
+    // Filter & Grid props
+    in-out property <string> grid-query: "";
+    in property <string> grid-active-status: "";
+    in property <string> grid-active-priority: "";
+    in property <[FilterChipItem]> grid-filter-chips;
+    in property <string> grid-summary-text: "";
+
+    in property <[DataGridRowItem]> grid-rows;
+    in property <int> grid-sort-column: -1;
+    in property <int> grid-sort-direction: 0;
+    in property <length> col0-width: 72px;
+    in property <length> col1-width: 240px;
+    in property <length> col2-width: 112px;
+    in property <length> col3-width: 108px;
+    in property <length> col4-width: 88px;
+    in property <length> col5-width: 92px;
+    in property <int> grid-selected-count: 0;
+    in-out property <int> grid-editing-row-id: -1;
+    in-out property <string> grid-editing-text: "";
+
+    // Tree callbacks
+    callback tree-filter-changed(string);
+    callback tree-row-clicked(int);
+    callback tree-toggle-expand(int);
+    callback tree-expand-all();
+    callback tree-collapse-all();
+    callback tree-toggle-benchmark-mode();
+    callback tree-key-next();
+    callback tree-key-prev();
+    callback tree-key-expand-or-descend();
+    callback tree-key-collapse-or-ascend();
+
+    // Grid callbacks
+    callback grid-query-changed(string);
+    callback grid-toggle-status(string);
+    callback grid-toggle-priority(string);
+    callback grid-remove-chip(string);
+    callback grid-clear-filters();
+    callback grid-sort-clicked(int);
+    callback grid-column-resized(int, length);
+    callback grid-row-selected(int, bool, bool);
+    callback grid-toggle-select-all();
+    callback grid-commit-inline-edit(int, string);
+
+    background: UiTokens.bg-app;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "TreeView & 10,000-Row Virtualized DataGrid";
+                    font-size: UiTokens.font-lg;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                Text {
+                    text: "カスタム slint::Model によるゼロコピー仮想化・ファセット検索チップ・列ソート/リサイズ・複数選択・インライン編集";
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-secondary;
+                }
+            }
+
+            if root.grid-selected-count > 0: Rectangle {
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: UiTokens.badge-success-bg;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.grid-selected-count + " 行選択中";
+                        font-size: UiTokens.font-xs;
+                        font-weight: 700;
+                        color: UiTokens.badge-success-fg;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Left: Virtualized TreeView
+            TreeView {
+                width: root.tree-pane-width;
+                title: "HIERARCHY";
+                count-label: root.tree-count-label;
+                filter-text <=> root.tree-filter-text;
+                rows: root.tree-rows;
+                benchmark-mode: root.tree-benchmark-mode;
+                filter-changed(q) => { root.tree-filter-changed(q); }
+                row-clicked(id) => { root.tree-row-clicked(id); }
+                toggle-expand(id) => { root.tree-toggle-expand(id); }
+                expand-all => { root.tree-expand-all(); }
+                collapse-all => { root.tree-collapse-all(); }
+                toggle-benchmark-mode => { root.tree-toggle-benchmark-mode(); }
+                key-next => { root.tree-key-next(); }
+                key-prev => { root.tree-key-prev(); }
+                key-expand-or-descend => { root.tree-key-expand-or-descend(); }
+                key-collapse-or-ascend => { root.tree-key-collapse-or-ascend(); }
+            }
+
+            VerticalSplitHandle {
+                dragged(delta) => {
+                    root.tree-pane-width = clamp(root.tree-pane-width + delta, 180px, 380px);
+                }
+            }
+
+            // Right: FacetFilterBar + 10k DataGrid
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: UiTokens.space-xs;
+
+                FacetFilterBar {
+                    query <=> root.grid-query;
+                    active-status: root.grid-active-status;
+                    active-priority: root.grid-active-priority;
+                    chips: root.grid-filter-chips;
+                    summary-text: root.grid-summary-text;
+                    query-changed(q) => { root.grid-query-changed(q); }
+                    toggle-status(s) => { root.grid-toggle-status(s); }
+                    toggle-priority(p) => { root.grid-toggle-priority(p); }
+                    remove-chip(k) => { root.grid-remove-chip(k); }
+                    clear-all => { root.grid-clear-filters(); }
+                }
+
+                DataGrid {
+                    vertical-stretch: 1;
+                    rows: root.grid-rows;
+                    sort-column: root.grid-sort-column;
+                    sort-direction: root.grid-sort-direction;
+                    col0-width: root.col0-width;
+                    col1-width: root.col1-width;
+                    col2-width: root.col2-width;
+                    col3-width: root.col3-width;
+                    col4-width: root.col4-width;
+                    col5-width: root.col5-width;
+                    selected-count: root.grid-selected-count;
+                    editing-row-id <=> root.grid-editing-row-id;
+                    editing-text <=> root.grid-editing-text;
+                    sort-column-clicked(c) => { root.grid-sort-clicked(c); }
+                    column-resized(c, d) => { root.grid-column-resized(c, d); }
+                    row-selected(r, sh, ct) => { root.grid-row-selected(r, sh, ct); }
+                    toggle-select-all => { root.grid-toggle-select-all(); }
+                    commit-inline-edit(id, text) => { root.grid-commit-inline-edit(id, text); }
+                }
+            }
+        }
+    }
+}

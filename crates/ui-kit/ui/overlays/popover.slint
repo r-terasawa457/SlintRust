@@ -1,0 +1,72 @@
+import { UiTokens } from "../tokens.slint";
+
+/// Window-internal popover with automatic horizontal clamping and vertical edge flipping.
+export component AnchoredPopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <length> anchor-x: 24px;
+    in property <length> anchor-y: 60px;
+    in property <length> anchor-height: 32px;
+    in property <length> card-width: 260px;
+    in property <length> card-height: 132px;
+    in property <string> title: "Popover";
+
+    callback dismissed();
+
+    property <bool> flip-up: (root.anchor-y + root.anchor-height + root.card-height + 12px) > root.height;
+    property <length> clamped-x: clamp(root.anchor-x, 12px, max(12px, root.width - root.card-width - 12px));
+    property <length> placed-y: root.flip-up
+        ? max(12px, root.anchor-y - root.card-height - 6px)
+        : (root.anchor-y + root.anchor-height + 6px);
+
+    visible: root.open;
+    background: transparent;
+
+    TouchArea {
+        enabled: root.open;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        visible: root.open;
+        x: root.clamped-x;
+        y: root.placed-y;
+        width: root.card-width;
+        height: root.card-height;
+        border-radius: UiTokens.radius-md;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000033;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: UiTokens.space-sm;
+            spacing: UiTokens.space-xs;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.title;
+                    font-size: UiTokens.font-sm;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                Text {
+                    text: root.flip-up ? "▲ 上方向フリップ" : "▼ 下方向配置";
+                    font-size: 10px;
+                    color: UiTokens.badge-info-fg;
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: UiTokens.border-subtle;
+            }
+
+            @children
+        }
+    }
+}

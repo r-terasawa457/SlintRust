@@ -1,0 +1,155 @@
+import { UiTokens } from "../tokens.slint";
+
+export struct TabBarItem {
+    id: string,
+    title: string,
+    closable: bool,
+    pinned: bool,
+    dirty: bool,
+}
+
+export component MultiTabBar inherits Rectangle {
+    in property <[TabBarItem]> tabs;
+    in property <int> active-index: 0;
+
+    callback tab-selected(int);
+    callback tab-closed(int);
+    callback tab-pin-toggled(int);
+    callback new-tab-requested();
+
+    height: 36px;
+    background: UiTokens.bg-surface-alt;
+    clip: true;
+
+    // Bottom border
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: UiTokens.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 6px;
+        spacing: 2px;
+        alignment: start;
+
+        for tab[idx] in root.tabs: Rectangle {
+            min-width: 112px;
+            max-width: 210px;
+            height: 35px;
+            background: idx == root.active-index ? UiTokens.bg-app : (tab-ta.has-hover ? UiTokens.bg-hover : transparent);
+            accessible-role: AccessibleRole.tab;
+            accessible-label: tab.title;
+
+            // Active top accent bar
+            if idx == root.active-index: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 2px;
+                background: UiTokens.accent;
+            }
+
+            // Right subtle separator
+            Rectangle {
+                x: parent.width - 1px;
+                y: 6px;
+                width: 1px;
+                height: parent.height - 12px;
+                background: UiTokens.border-subtle;
+            }
+
+            tab-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.tab-selected(idx); }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 6px;
+                alignment: start;
+
+                if tab.pinned: Text {
+                    text: "★";
+                    font-size: 11px;
+                    color: UiTokens.accent;
+                    vertical-alignment: center;
+                }
+
+                if tab.dirty: Text {
+                    text: "•";
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: UiTokens.badge-warn-fg;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: tab.title;
+                    font-size: UiTokens.font-sm;
+                    font-weight: idx == root.active-index ? 700 : 400;
+                    color: idx == root.active-index ? UiTokens.text-primary : UiTokens.text-secondary;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                if tab.closable && !tab.pinned: Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: tab.title + " を閉じる";
+
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tab-closed(idx); }
+                    }
+
+                    Text {
+                        text: "×";
+                        font-size: 13px;
+                        color: UiTokens.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // New tab (+) button
+        Rectangle {
+            width: 28px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: UiTokens.radius-sm;
+            background: add-ta.has-hover ? UiTokens.bg-hover : transparent;
+            accessible-role: button;
+            accessible-label: "新しいタブを開く";
+
+            add-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.new-tab-requested(); }
+            }
+
+            Tooltip {
+                text: @markdown("新しいタブを開く (Ctrl+T)");
+            }
+
+            Text {
+                text: "+";
+                font-size: 15px;
+                font-weight: 600;
+                color: UiTokens.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

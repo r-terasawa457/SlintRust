@@ -1,0 +1,120 @@
+import { LineEdit } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export component TagInput inherits VerticalLayout {
+    in property <[string]> tags;
+    in property <[string]> presets;
+    in-out property <string> draft: "";
+
+    callback add-tag(string);
+    callback remove-tag(int);
+
+    spacing: UiTokens.space-xs;
+
+    // Selected tags + input box inside FlexboxLayout
+    Rectangle {
+        border-radius: UiTokens.radius-sm;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+
+        FlexboxLayout {
+            padding: 6px;
+            flex-wrap: wrap;
+            spacing: 6px;
+
+            for tag[idx] in root.tags: Rectangle {
+                height: 26px;
+                border-radius: 13px;
+                background: UiTokens.badge-info-bg;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    spacing: 4px;
+
+                    Text {
+                        text: tag;
+                        font-size: UiTokens.font-xs;
+                        font-weight: 600;
+                        color: UiTokens.badge-info-fg;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        background: del-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+                        del-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.remove-tag(idx); }
+                        }
+
+                        Text {
+                            text: "×";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: UiTokens.badge-info-fg;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            LineEdit {
+                width: 150px;
+                height: 26px;
+                placeholder-text: "タグを入力 + Enter";
+                text <=> root.draft;
+                accepted(val) => {
+                    if val != "" {
+                        root.add-tag(val);
+                        root.draft = "";
+                    }
+                }
+            }
+        }
+    }
+
+    // One-click preset suggestions
+    if root.presets.length > 0: FlexboxLayout {
+        flex-wrap: wrap;
+        spacing: 5px;
+
+        Text {
+            height: 22px;
+            text: "候補:";
+            font-size: UiTokens.font-xs;
+            color: UiTokens.text-muted;
+            vertical-alignment: center;
+        }
+
+        for preset in root.presets: Rectangle {
+            height: 22px;
+            border-radius: 11px;
+            background: pre-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+            border-width: 1px;
+            border-color: UiTokens.border-subtle;
+
+            pre-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.add-tag(preset); }
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: "+ " + preset;
+                    font-size: 10px;
+                    color: UiTokens.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

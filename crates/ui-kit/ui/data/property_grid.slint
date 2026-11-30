@@ -1,0 +1,151 @@
+import { LineEdit, Switch } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct PropertyRowItem {
+    id: string,
+    group: string,
+    label: string,
+    kind: string, // bool | number | enum | text
+    bool-val: bool,
+    num-val: int,
+    text-val: string,
+}
+
+export component PropertyGrid inherits Rectangle {
+    in property <[PropertyRowItem]> items;
+
+    callback toggle-bool(string);
+    callback step-number(string, int);
+    callback cycle-enum(string);
+    callback commit-text(string, string);
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-sm;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            text: "PROPERTY GRID / INSPECTOR";
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: UiTokens.text-muted;
+        }
+
+        Rectangle { height: 1px; background: UiTokens.border-subtle; }
+
+        for prop in root.items: HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+
+            VerticalLayout {
+                width: 150px;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: prop.label;
+                    font-size: UiTokens.font-xs;
+                    font-weight: 600;
+                    color: UiTokens.text-primary;
+                    overflow: elide;
+                }
+                Text {
+                    text: prop.group;
+                    font-size: 9px;
+                    color: UiTokens.text-muted;
+                }
+            }
+
+            if prop.kind == "bool": HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                Switch {
+                    checked: prop.bool-val;
+                    toggled => { root.toggle-bool(prop.id); }
+                }
+            }
+
+            if prop.kind == "number": HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                spacing: 6px;
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: dec-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                    dec-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.step-number(prop.id, -4); }
+                    }
+                    Text { text: "-"; font-size: 14px; color: UiTokens.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+
+                Text {
+                    width: 36px;
+                    text: prop.num-val;
+                    font-size: UiTokens.font-sm;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: inc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                    inc-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.step-number(prop.id, 4); }
+                    }
+                    Text { text: "+"; font-size: 13px; color: UiTokens.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+
+            if prop.kind == "enum": HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                Rectangle {
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: enum-ta.has-hover ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                    border-width: 1px;
+                    border-color: UiTokens.border;
+                    enum-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cycle-enum(prop.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: prop.text-val + " ▾";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 600;
+                            color: UiTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if prop.kind == "text": LineEdit {
+                horizontal-stretch: 1;
+                height: 26px;
+                text: prop.text-val;
+                accepted(val) => { root.commit-text(prop.id, val); }
+            }
+        }
+    }
+}

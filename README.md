@@ -14,9 +14,11 @@
 
 - **Phase 1（完了）**: デスクトップ GUI 開発の全体像・主流手法との多角的な比較、Slint + Rust の位置づけ・強み・弱み・ライセンス整理
 - **Phase 2（完了）**: WinUI Gallery 風の基本 UI パーツ見本市アプリ（`apps/ui-gallery`）の構築と Kubuntu 26.04 LTS 実機検証
-- **Phase 3（進行中）**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリ開発パターンへの高度化
+- **Phase 3（完了）**: パフォーマンス計測・最適化、レンダラ比較（FemtoVG / WGPU / Skia / Software）、実践デスクトップアプリパターン（`apps/desktop-patterns`）、HiDPI・ダークモード・AccessKit/AT-SPI2 実機検証
+- **Phase 4（完了）**: 拡張 UI コンポーネントギャップ分析＆実用 UI パターンカタログ、再利用 UI ライブラリ（`crates/ui-kit`）と統合ワークスペース型ショーケース（`apps/ui-showcase`）の構築・性能／視覚検証
+- **次のステップ（Windows 11 実機検証 / Phase 5 予定）**: Windows 11 実機検証、配布・パッケージング検証、または `crates/ui-kit` を活用した実アプリケーション開発への移行
 
-## クイックスタート（`apps/ui-gallery`）
+## クイックスタート
 
 環境構築の詳細は [docs/05-platform/dev-environment-setup.md](docs/05-platform/dev-environment-setup.md) を参照してください。
 
@@ -30,11 +32,17 @@ cargo run -p ui-gallery
 # 実践デスクトップアプリパターン（Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ）
 cargo run -p desktop-patterns
 
+# 拡張 UI キット＆統合ワークスペース型ショーケース（Phase 4-2: 30+ 拡張 UI コンポーネント）
+cargo run -p ui-showcase
+
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
 SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
 
 # 100 / 1,000 / 10,000 件 ListView ヘッドレスベンチマーク
 cargo run --release -p ui-gallery -- --bench-list
+
+# ui-showcase 10k TreeView / 10k DataGrid / 100k LogViewer / HSV / Diff ベンチマーク
+cargo run --profile release-thin -p ui-showcase -- --bench
 
 # 実機起動時間・RSS プローブ計測（2 秒後に自動終了）
 SLINT_BACKEND=winit-femtovg cargo run --release -p ui-gallery -- --perf-probe --auto-exit-ms 2000
@@ -55,10 +63,12 @@ SlintRust/
 │   ├── knowledge/     # エージェント向け運用ノウハウ
 │   └── working/       # 一時作業用（.gitignore 対象）
 ├── crates/
-│   └── app-core/      # Phase 3-2: Slint 非依存ドメイン・AppState・TOML 永続化・Tokio 非同期タスク層
+│   ├── app-core/      # Phase 3-2: Slint 非依存ドメイン・AppState・TOML 永続化・Tokio 非同期タスク層
+│   └── ui-kit/        # Phase 4-2: 外部依存ゼロの純 Rust コアモデル＆再利用 .slint コンポーネント（30+ 種）
 ├── apps/
 │   ├── ui-gallery/        # Phase 2/3-1: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
-│   └── desktop-patterns/  # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
+│   ├── desktop-patterns/  # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
+│   └── ui-showcase/       # Phase 4-2: crates/ui-kit を統合した 7 セクション実用 UI ショーケース＆ベンチマーク
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 └── docs/              # 公開用 Slint + Rust ナレッジベース（索引: docs/README.md）

@@ -1,0 +1,109 @@
+import { UiTokens } from "../tokens.slint";
+
+export struct BarChartItem {
+    label: string,
+    ratio: float, // 0..1
+    value-text: string,
+}
+
+export component MiniBarChart inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <[BarChartItem]> bars;
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text { text: root.title; font-size: UiTokens.font-sm; font-weight: 700; color: UiTokens.text-primary; }
+            if root.subtitle != "": Text { text: root.subtitle; font-size: UiTokens.font-xs; color: UiTokens.text-muted; }
+        }
+
+        HorizontalLayout {
+            height: 132px;
+            spacing: 12px;
+            alignment: stretch;
+
+            for bar in root.bars: VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                alignment: end;
+
+                Text {
+                    text: bar.value-text;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: UiTokens.text-secondary;
+                    horizontal-alignment: center;
+                }
+
+                Rectangle {
+                    height: max(8px, 84px * clamp(bar.ratio, 0.05, 1.0));
+                    border-radius: 4px;
+                    background: UiTokens.accent;
+                }
+
+                Text {
+                    text: bar.label;
+                    font-size: 10px;
+                    color: UiTokens.text-muted;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+export component SparklineCard inherits Rectangle {
+    in property <string> title: "";
+    in property <string> metric: "";
+    in property <string> delta: "";
+    in property <[float]> points; // normalized 0..1
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-sm;
+        spacing: 6px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text { text: root.title; font-size: UiTokens.font-xs; font-weight: 600; color: UiTokens.text-muted; }
+            if root.delta != "": Text { text: root.delta; font-size: 10px; font-weight: 700; color: UiTokens.badge-success-fg; }
+        }
+
+        Text {
+            text: root.metric;
+            font-size: UiTokens.font-xl;
+            font-weight: 700;
+            color: UiTokens.text-primary;
+        }
+
+        HorizontalLayout {
+            height: 36px;
+            spacing: 3px;
+
+            for pt in root.points: VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+
+                Rectangle {
+                    height: max(4px, 34px * clamp(pt, 0.08, 1.0));
+                    border-radius: 2px;
+                    background: UiTokens.badge-info-fg;
+                }
+            }
+        }
+    }
+}

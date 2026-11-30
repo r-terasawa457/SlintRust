@@ -1,0 +1,170 @@
+import { ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+import { SegmentedControl } from "../inputs/segmented_control.slint";
+
+export struct UnifiedDiffItem {
+    old-line: string,
+    new-line: string,
+    kind: string, // equal | added | removed
+    text: string,
+}
+
+export struct SplitDiffItem {
+    left-no: string,
+    left-text: string,
+    left-kind: string,
+    right-no: string,
+    right-text: string,
+    right-kind: string,
+}
+
+export component DiffViewer inherits Rectangle {
+    in property <[UnifiedDiffItem]> unified-lines;
+    in property <[SplitDiffItem]> split-rows;
+    in property <string> stats-text: "";
+    in-out property <int> mode-index: 1; // 0 = Unified, 1 = Split
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            background: UiTokens.bg-surface;
+            HorizontalLayout {
+                padding: UiTokens.space-xs;
+                alignment: space-between;
+                spacing: UiTokens.space-sm;
+
+                Text {
+                    text: "Diff Viewer  " + root.stats-text;
+                    font-size: UiTokens.font-sm;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                    vertical-alignment: center;
+                }
+
+                SegmentedControl {
+                    width: 200px;
+                    options: ["Unified", "Split"];
+                    selected-index <=> root.mode-index;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: UiTokens.border;
+        }
+
+        if root.mode-index == 0: ListView {
+            vertical-stretch: 1;
+            for line in root.unified-lines: Rectangle {
+                height: 24px;
+                background: line.kind == "added" ? UiTokens.diff-add-bg
+                    : (line.kind == "removed" ? UiTokens.diff-del-bg : transparent);
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 16px;
+                    spacing: 8px;
+
+                    Text { width: 28px; text: line.old-line; font-size: 11px; color: UiTokens.text-muted; vertical-alignment: center; }
+                    Text { width: 28px; text: line.new-line; font-size: 11px; color: UiTokens.text-muted; vertical-alignment: center; }
+                    Text {
+                        width: 14px;
+                        text: line.kind == "added" ? "+" : (line.kind == "removed" ? "-" : " ");
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: line.kind == "added" ? UiTokens.badge-success-fg
+                            : (line.kind == "removed" ? UiTokens.badge-error-fg : UiTokens.text-muted);
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: line.text;
+                        font-size: 12px;
+                        color: UiTokens.text-primary;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        if root.mode-index == 1: ListView {
+            vertical-stretch: 1;
+            for row in root.split-rows: HorizontalLayout {
+                height: 24px;
+                spacing: 0px;
+
+                // Left pane (old) — fixed 50% width so center divider stays strictly aligned
+                Rectangle {
+                    width: (parent.width - 1px) / 2;
+                    clip: true;
+                    background: row.left-kind == "removed" ? UiTokens.diff-del-bg : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Text { width: 26px; text: row.left-no; font-size: 11px; color: UiTokens.text-muted; vertical-alignment: center; }
+                        Text {
+                            width: 12px;
+                            text: row.left-kind == "removed" ? "-" : " ";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: UiTokens.badge-error-fg;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: row.left-text;
+                            font-size: 12px;
+                            color: UiTokens.text-primary;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: UiTokens.border;
+                }
+
+                // Right pane (new) — fixed 50% width
+                Rectangle {
+                    width: (parent.width - 1px) / 2;
+                    clip: true;
+                    background: row.right-kind == "added" ? UiTokens.diff-add-bg : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 16px;
+                        spacing: 6px;
+                        Text { width: 26px; text: row.right-no; font-size: 11px; color: UiTokens.text-muted; vertical-alignment: center; }
+                        Text {
+                            width: 12px;
+                            text: row.right-kind == "added" ? "+" : " ";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: UiTokens.badge-success-fg;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: row.right-text;
+                            font-size: 12px;
+                            color: UiTokens.text-primary;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

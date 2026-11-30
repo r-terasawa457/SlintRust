@@ -1,0 +1,97 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export component AutoSuggestBox inherits VerticalLayout {
+    in property <string> placeholder: "候補を検索...";
+    in-out property <string> text: "";
+    in property <[string]> suggestions;
+    in-out property <bool> dropdown-open: false;
+    in-out property <int> highlighted-index: -1;
+
+    callback text-edited(string);
+    callback suggestion-selected(string);
+
+    spacing: 4px;
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && root.dropdown-open {
+                root.dropdown-open = false;
+                root.highlighted-index = -1;
+                return accept;
+            }
+            if event.text == Key.DownArrow && root.suggestions.length > 0 {
+                root.dropdown-open = true;
+                root.highlighted-index = mod(root.highlighted-index + 1, root.suggestions.length);
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.suggestions.length > 0 {
+                root.dropdown-open = true;
+                root.highlighted-index = mod(root.highlighted-index - 1 + root.suggestions.length, root.suggestions.length);
+                return accept;
+            }
+            return reject;
+        }
+
+        LineEdit {
+            width: 100%;
+            placeholder-text: root.placeholder;
+            text <=> root.text;
+            edited(val) => {
+                root.dropdown-open = true;
+                root.highlighted-index = -1;
+                root.text-edited(val);
+            }
+            accepted => {
+                // Only pick a suggestion on Enter if user explicitly highlighted one (IME-safe)
+                if root.dropdown-open && root.highlighted-index >= 0 && root.highlighted-index < root.suggestions.length {
+                    root.text = root.suggestions[root.highlighted-index];
+                    root.dropdown-open = false;
+                    root.suggestion-selected(root.text);
+                }
+            }
+        }
+    }
+
+    if root.dropdown-open && root.suggestions.length > 0: Rectangle {
+        height: min(156px, root.suggestions.length * 30px + 8px);
+        border-radius: UiTokens.radius-sm;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        clip: true;
+
+        ListView {
+            width: 100%;
+            height: 100%;
+
+            for item[idx] in root.suggestions: Rectangle {
+                height: 30px;
+                background: idx == root.highlighted-index ? UiTokens.bg-selected : (item-ta.has-hover ? UiTokens.bg-hover : transparent);
+
+                item-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    moved => { root.highlighted-index = idx; }
+                    clicked => {
+                        root.text = item;
+                        root.dropdown-open = false;
+                        root.highlighted-index = -1;
+                        root.suggestion-selected(item);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: item;
+                        font-size: UiTokens.font-sm;
+                        color: UiTokens.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,49 @@
+import { UiTokens } from "../tokens.slint";
+
+export component VerticalSplitHandle inherits Rectangle {
+    callback dragged(length);
+
+    width: 6px;
+    background: transparent;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: ta.has-hover || ta.pressed ? 2px : 1px;
+        height: parent.height;
+        background: ta.has-hover || ta.pressed ? UiTokens.accent : UiTokens.border;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: col-resize;
+        moved => {
+            if self.pressed {
+                root.dragged(self.mouse-x - self.pressed-x);
+            }
+        }
+    }
+}
+
+export component HorizontalSplitHandle inherits Rectangle {
+    callback dragged(length);
+
+    height: 6px;
+    background: transparent;
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: ta.has-hover || ta.pressed ? 2px : 1px;
+        background: ta.has-hover || ta.pressed ? UiTokens.accent : UiTokens.border;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: row-resize;
+        moved => {
+            if self.pressed {
+                root.dragged(self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+import { UiTokens } from "../tokens.slint";
+
+export component RangeSlider inherits VerticalLayout {
+    in property <float> min-bound: 0;
+    in property <float> max-bound: 100;
+    in property <string> unit: "";
+    in-out property <float> low-value: 20;
+    in-out property <float> high-value: 75;
+
+    callback range-changed(float, float);
+
+    property <float> span: max(1.0, root.max-bound - root.min-bound);
+    property <float> low-ratio: clamp((root.low-value - root.min-bound) / root.span, 0.0, 1.0);
+    property <float> high-ratio: clamp((root.high-value - root.min-bound) / root.span, 0.0, 1.0);
+
+    spacing: 4px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        Text {
+            text: "最小: " + round(root.low-value) + root.unit;
+            font-size: UiTokens.font-xs;
+            font-weight: 600;
+            color: UiTokens.text-secondary;
+        }
+        Text {
+            text: "最大: " + round(root.high-value) + root.unit;
+            font-size: UiTokens.font-xs;
+            font-weight: 600;
+            color: UiTokens.text-secondary;
+        }
+    }
+
+    track-area := Rectangle {
+        height: 26px;
+        background: transparent;
+
+        property <length> usable-w: max(1px, self.width - 18px);
+
+        // Background track
+        Rectangle {
+            x: 9px;
+            y: (parent.height - self.height) / 2;
+            width: track-area.usable-w;
+            height: 6px;
+            border-radius: 3px;
+            background: UiTokens.bg-surface-alt;
+            border-width: 1px;
+            border-color: UiTokens.border;
+        }
+
+        // Active selected range highlight
+        Rectangle {
+            x: 9px + track-area.usable-w * root.low-ratio;
+            y: (parent.height - self.height) / 2;
+            width: max(2px, track-area.usable-w * (root.high-ratio - root.low-ratio));
+            height: 6px;
+            border-radius: 3px;
+            background: UiTokens.accent;
+        }
+
+        // Low thumb
+        Rectangle {
+            x: track-area.usable-w * root.low-ratio;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: UiTokens.bg-elevated;
+            border-width: 2px;
+            border-color: UiTokens.accent;
+
+            low-ta := TouchArea {
+                mouse-cursor: ew-resize;
+                moved => {
+                    if self.pressed {
+                        let next_x = (parent.x + self.mouse-x - 9px) / track-area.usable-w;
+                        let next_val = clamp(root.min-bound + next_x * root.span, root.min-bound, root.high-value - 1.0);
+                        root.low-value = round(next_val);
+                        root.range-changed(root.low-value, root.high-value);
+                    }
+                }
+            }
+        }
+
+        // High thumb
+        Rectangle {
+            x: track-area.usable-w * root.high-ratio;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: UiTokens.bg-elevated;
+            border-width: 2px;
+            border-color: UiTokens.accent;
+
+            high-ta := TouchArea {
+                mouse-cursor: ew-resize;
+                moved => {
+                    if self.pressed {
+                        let next_x = (parent.x + self.mouse-x - 9px) / track-area.usable-w;
+                        let next_val = clamp(root.min-bound + next_x * root.span, root.low-value + 1.0, root.max-bound);
+                        root.high-value = round(next_val);
+                        root.range-changed(root.low-value, root.high-value);
+                    }
+                }
+            }
+        }
+    }
+}

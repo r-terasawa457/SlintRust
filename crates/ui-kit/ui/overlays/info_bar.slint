@@ -1,0 +1,125 @@
+import { UiTokens } from "../tokens.slint";
+
+export component InfoBar inherits Rectangle {
+    in property <string> severity: "info"; // info | success | warning | error
+    in property <string> title: "";
+    in property <string> message: "";
+    in property <string> action-label: "";
+    in property <bool> closable: true;
+    in-out property <bool> open: true;
+
+    callback action-clicked();
+    callback closed();
+
+    visible: root.open;
+    height: root.open ? self.preferred-height : 0px;
+    border-radius: UiTokens.radius-md;
+    background: root.severity == "success" ? UiTokens.badge-success-bg
+        : (root.severity == "warning" ? UiTokens.badge-warn-bg
+        : (root.severity == "error" ? UiTokens.badge-error-bg : UiTokens.badge-info-bg));
+    border-width: 1px;
+    border-color: root.severity == "success" ? UiTokens.badge-success-fg
+        : (root.severity == "warning" ? UiTokens.badge-warn-fg
+        : (root.severity == "error" ? UiTokens.badge-error-fg : UiTokens.badge-info-fg));
+
+    property <color> fg: root.severity == "success" ? UiTokens.badge-success-fg
+        : (root.severity == "warning" ? UiTokens.badge-warn-fg
+        : (root.severity == "error" ? UiTokens.badge-error-fg : UiTokens.badge-info-fg));
+
+    if root.open: HorizontalLayout {
+        padding-left: UiTokens.space-sm;
+        padding-right: UiTokens.space-sm;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: UiTokens.space-sm;
+
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.fg;
+
+            Text {
+                text: root.severity == "success" ? "✓"
+                    : (root.severity == "warning" ? "!"
+                    : (root.severity == "error" ? "×" : "i"));
+                font-size: 12px;
+                font-weight: 700;
+                color: UiTokens.bg-elevated;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            if root.title != "": Text {
+                text: root.title;
+                font-size: UiTokens.font-sm;
+                font-weight: 700;
+                color: root.fg;
+            }
+
+            if root.message != "": Text {
+                text: root.message;
+                font-size: UiTokens.font-xs;
+                color: UiTokens.text-primary;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.action-label != "": Rectangle {
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: act-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+            border-width: 1px;
+            border-color: root.fg;
+
+            act-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.action-clicked(); }
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: root.action-label;
+                    font-size: UiTokens.font-xs;
+                    font-weight: 600;
+                    color: root.fg;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.closable: Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+            cls-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    root.closed();
+                }
+            }
+
+            Text {
+                text: "×";
+                font-size: 13px;
+                font-weight: 700;
+                color: root.fg;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

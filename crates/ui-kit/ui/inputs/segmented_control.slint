@@ -1,0 +1,45 @@
+import { UiTokens } from "../tokens.slint";
+
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected-index: 0;
+    callback selected(int);
+
+    height: 34px;
+    border-radius: UiTokens.radius-sm;
+    background: UiTokens.bg-surface-alt;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+
+        for opt[idx] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 4px;
+            background: idx == root.selected-index ? UiTokens.bg-elevated : (seg-ta.has-hover ? UiTokens.bg-hover : transparent);
+            border-width: idx == root.selected-index ? 1px : 0px;
+            border-color: UiTokens.border;
+            accessible-role: AccessibleRole.tab;
+            accessible-label: opt;
+
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.selected-index = idx;
+                    root.selected(idx);
+                }
+            }
+
+            Text {
+                text: opt;
+                font-size: UiTokens.font-sm;
+                font-weight: idx == root.selected-index ? 700 : 500;
+                color: idx == root.selected-index ? UiTokens.text-primary : UiTokens.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

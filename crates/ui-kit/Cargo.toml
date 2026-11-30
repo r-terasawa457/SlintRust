@@ -1,0 +1,9 @@
+[package]
+name = "ui-kit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Reusable Slint 1.19 UI components and pure-Rust state/model controllers for SlintRust desktop apps"
+
+[dependencies]

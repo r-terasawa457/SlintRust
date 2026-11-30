@@ -1,0 +1,87 @@
+import { UiTokens } from "../tokens.slint";
+
+export component AccordionItem inherits Rectangle {
+    in property <string> title: "";
+    in property <string> badge: "";
+    in-out property <bool> expanded: false;
+
+    border-radius: UiTokens.radius-sm;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            height: 36px;
+            background: hdr-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface;
+            accessible-role: AccessibleRole.button;
+            accessible-label: root.title;
+
+            hdr-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
+
+            HorizontalLayout {
+                padding-left: UiTokens.space-sm;
+                padding-right: UiTokens.space-sm;
+                spacing: UiTokens.space-xs;
+
+                Text {
+                    text: root.expanded ? "▾" : "▸";
+                    font-size: 13px;
+                    color: UiTokens.text-secondary;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.title;
+                    font-size: UiTokens.font-sm;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                if root.badge != "": Rectangle {
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 9px;
+                    background: UiTokens.badge-info-bg;
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        Text {
+                            text: root.badge;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: UiTokens.badge-info-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: root.expanded ? 1px : 0px;
+            visible: root.expanded;
+            background: UiTokens.border-subtle;
+        }
+
+        Rectangle {
+            visible: root.expanded;
+            height: root.expanded ? content-box.preferred-height : 0px;
+            clip: true;
+
+            content-box := VerticalLayout {
+                padding: UiTokens.space-sm;
+                spacing: UiTokens.space-xs;
+                @children
+            }
+        }
+    }
+}

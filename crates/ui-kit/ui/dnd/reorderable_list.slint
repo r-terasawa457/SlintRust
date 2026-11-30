@@ -1,0 +1,173 @@
+import { UiTokens } from "../tokens.slint";
+
+export struct ReorderRowItem {
+    id: string,
+    title: string,
+    tag: string,
+}
+
+export component ReorderableList inherits Rectangle {
+    in property <[ReorderRowItem]> items;
+
+    pure callback make-drag-payload(string) -> data-transfer;
+    callback can-accept-drop(data-transfer) -> bool;
+    callback dropped-on-row(string, data-transfer);
+    callback move-up(int);
+    callback move-down(int);
+    callback optimistic-delete(string);
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-sm;
+        spacing: 6px;
+        alignment: start;
+
+        for item[idx] in root.items: Rectangle {
+            height: 42px;
+            border-radius: UiTokens.radius-sm;
+            background: drop-area.has-drag ? UiTokens.bg-selected : UiTokens.bg-surface;
+            border-width: drop-area.has-drag ? 2px : 1px;
+            border-color: drop-area.has-drag ? UiTokens.accent : UiTokens.border-subtle;
+            opacity: drag-area.dragging ? 0.55 : 1.0;
+
+            drop-area := DropArea {
+                width: 100%;
+                height: 100%;
+                can-drop(event) => {
+                    root.can-accept-drop(event.data) ? DragAction.move : DragAction.none
+                }
+                dropped(event) => {
+                    root.dropped-on-row(item.id, event.data);
+                    DragAction.move
+                }
+
+                // DragArea wraps the whole row + child TouchArea so GrabMouse is established
+                // and dragging past 8px reliably triggers StartDrag without premature Exit cancel.
+                drag-area := DragArea {
+                    width: 100%;
+                    height: 100%;
+                    allow-move: true;
+                    data: root.make-drag-payload(item.id);
+
+                    TouchArea {
+                        mouse-cursor: drag-area.dragging ? grabbing : grab;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+
+                        // Visual drag grip badge
+                        Rectangle {
+                            width: 22px;
+                            height: 26px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: UiTokens.bg-surface-alt;
+
+                            Text {
+                                text: "⋮";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: UiTokens.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: item.title;
+                            font-size: UiTokens.font-sm;
+                            font-weight: 600;
+                            color: UiTokens.text-primary;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 10px;
+                            background: UiTokens.badge-info-bg;
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                Text {
+                                    text: item.tag;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: UiTokens.badge-info-fg;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Accessible keyboard/click reorder alternatives (clicks <8px pass through DragArea)
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: up-ta.has-hover ? UiTokens.bg-hover : transparent;
+                            up-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.move-up(idx); }
+                            }
+                            Text {
+                                text: "↑";
+                                font-size: 12px;
+                                color: UiTokens.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: dn-ta.has-hover ? UiTokens.bg-hover : transparent;
+                            dn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.move-down(idx); }
+                            }
+                            Text {
+                                text: "↓";
+                                font-size: 12px;
+                                color: UiTokens.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: del-ta.has-hover ? UiTokens.badge-error-bg : transparent;
+                            del-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.optimistic-delete(item.id); }
+                            }
+                            Text {
+                                text: "×";
+                                font-size: 13px;
+                                color: UiTokens.badge-error-fg;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
