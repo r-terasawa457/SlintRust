@@ -4,6 +4,7 @@ pub mod color_picker;
 pub mod command_registry;
 pub mod kanban_state;
 pub mod pro_models;
+pub mod realtime_plot;
 pub mod shell_state;
 pub mod tab_manager;
 pub mod table_model;

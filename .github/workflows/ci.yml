@@ -40,11 +40,14 @@ jobs:
       - name: Validate Freedesktop desktop entry
         run: desktop-file-validate packaging/linux/dev.slintrust.ui-showcase.desktop
 
-      - name: Run workspace tests (unit + 7-section UI interaction tests)
+      - name: Run workspace tests (unit + UI interaction tests)
         run: cargo test --workspace
 
-      - name: Run clippy on ui-kit and ui-showcase
-        run: cargo clippy -p ui-kit -p ui-showcase --all-targets -- -D warnings
+      - name: Run clippy on workspace foundation crates and apps
+        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter --all-targets -- -D warnings
+
+      - name: Run app-starter headless benchmark
+        run: cargo run -p app-starter -- --bench
 
       - name: Build Linux release-thin binary & packages (tags / manual dispatch)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -81,8 +84,11 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
-      - name: Run clippy on ui-kit and ui-showcase
-        run: cargo clippy -p ui-kit -p ui-showcase --all-targets -- -D warnings
+      - name: Run clippy on workspace foundation crates and apps
+        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter --all-targets -- -D warnings
+
+      - name: Run app-starter headless benchmark
+        run: cargo run -p app-starter -- --bench
 
       - name: Build ui-showcase and verify Windows resources & CLI bench
         shell: pwsh

@@ -13,6 +13,7 @@ component KanbanColumnLane inherits Rectangle {
     in property <[KanbanCardItem]> cards;
 
     pure callback make-drag-payload(string) -> data-transfer;
+    pure callback make-drag-image(string) -> image;
     callback can-accept-drop(data-transfer) -> bool;
     callback dropped-in-column(int, data-transfer);
     callback shift-card(string, int);
@@ -70,15 +71,18 @@ component KanbanColumnLane inherits Rectangle {
             for card in root.cards: Rectangle {
                 border-radius: UiTokens.radius-sm;
                 background: UiTokens.bg-elevated;
-                border-width: 1px;
-                border-color: UiTokens.border;
-                opacity: card-drag.dragging ? 0.55 : 1.0;
+                border-width: card-drag.dragging ? 2px : 1px;
+                border-color: card-drag.dragging ? UiTokens.accent : UiTokens.border;
+                opacity: card-drag.dragging ? 0.45 : 1.0;
 
                 card-drag := DragArea {
                     width: 100%;
                     height: 100%;
                     allow-move: true;
                     data: root.make-drag-payload(card.id);
+                    drag-image: root.make-drag-image(card.id);
+                    drag-image-offset-x: 16;
+                    drag-image-offset-y: 16;
 
                     TouchArea {
                         mouse-cursor: card-drag.dragging ? grabbing : grab;
@@ -158,6 +162,30 @@ component KanbanColumnLane inherits Rectangle {
                     }
                 }
             }
+
+            // Drop target preview card shown when dragging over this lane
+            if lane-drop.has-drag: Rectangle {
+                height: 46px;
+                border-radius: UiTokens.radius-sm;
+                background: UiTokens.bg-selected;
+                border-width: 2px;
+                border-color: UiTokens.accent;
+
+                HorizontalLayout {
+                    padding-left: UiTokens.space-sm;
+                    padding-right: UiTokens.space-sm;
+                    alignment: center;
+                    spacing: 6px;
+
+                    Text {
+                        text: "+ ここにドロップ（" + root.heading + "）";
+                        font-size: UiTokens.font-xs;
+                        font-weight: 700;
+                        color: UiTokens.accent;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 }
@@ -168,6 +196,7 @@ export component KanbanBoard inherits HorizontalLayout {
     in property <[KanbanCardItem]> done-cards;
 
     pure callback make-drag-payload(string) -> data-transfer;
+    pure callback make-drag-image(string) -> image;
     callback can-accept-drop(data-transfer) -> bool;
     callback dropped-in-column(int, data-transfer);
     callback shift-card(string, int);
@@ -180,6 +209,7 @@ export component KanbanBoard inherits HorizontalLayout {
         column-index: 0;
         cards: root.backlog-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }
+        make-drag-image(id) => { root.make-drag-image(id) }
         can-accept-drop(d) => { root.can-accept-drop(d) }
         dropped-in-column(c, d) => { root.dropped-in-column(c, d); }
         shift-card(id, delta) => { root.shift-card(id, delta); }
@@ -191,6 +221,7 @@ export component KanbanBoard inherits HorizontalLayout {
         column-index: 1;
         cards: root.progress-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }
+        make-drag-image(id) => { root.make-drag-image(id) }
         can-accept-drop(d) => { root.can-accept-drop(d) }
         dropped-in-column(c, d) => { root.dropped-in-column(c, d); }
         shift-card(id, delta) => { root.shift-card(id, delta); }
@@ -202,6 +233,7 @@ export component KanbanBoard inherits HorizontalLayout {
         column-index: 2;
         cards: root.done-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }
+        make-drag-image(id) => { root.make-drag-image(id) }
         can-accept-drop(d) => { root.can-accept-drop(d) }
         dropped-in-column(c, d) => { root.dropped-in-column(c, d); }
         shift-card(id, delta) => { root.shift-card(id, delta); }

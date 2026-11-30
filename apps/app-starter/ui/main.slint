@@ -1,0 +1,763 @@
+import { AboutSlint, Button, LineEdit, Palette, ProgressIndicator, ScrollView, Switch } from "std-widgets.slint";
+import {
+    PlotLegendItem,
+    RealtimePlotCanvas,
+    StatusBar,
+    ToastItemData,
+    ToastOverlay,
+    UiTokens,
+} from "@ui-kit";
+
+// Built-in Slint 1.19 SystemTrayIcon (Linux: ksni D-Bus SNI, Windows: Shell_NotifyIconW, macOS: AppKit).
+// Defaults to `visible: false` so headless tests / `--bench` never keep the event loop alive unintentionally.
+export component AppTray inherits SystemTrayIcon {
+    in property <image> tray-icon;
+    in property <string> tray-tooltip: "SlintRust App Starter";
+    in property <bool> tray-visible: false;
+
+    callback toggle-window();
+    callback send-test-notification();
+    callback cycle-tray-status();
+    callback quit-app();
+
+    icon: root.tray-icon;
+    tooltip: root.tray-tooltip;
+    title: "SlintRust App Starter";
+    visible: root.tray-visible;
+
+    clicked => {
+        root.toggle-window();
+    }
+
+    Menu {
+        MenuItem {
+            title: @tr("Show / Hide Window");
+            activated => { root.toggle-window(); }
+        }
+        MenuItem {
+            title: @tr("Send Test Notification");
+            activated => { root.send-test-notification(); }
+        }
+        MenuItem {
+            title: @tr("Cycle Tray Status");
+            activated => { root.cycle-tray-status(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: @tr("Quit");
+            activated => { root.quit-app(); }
+        }
+    }
+}
+
+component NavTabButton inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> active;
+    callback clicked();
+
+    height: 38px;
+    border-radius: UiTokens.radius-sm;
+    background: root.active ? UiTokens.bg-selected : (ta.has-hover ? UiTokens.bg-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: UiTokens.accent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: root.glyph;
+            font-size: UiTokens.font-md;
+            color: root.active ? UiTokens.accent : UiTokens.text-muted;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-sm;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? UiTokens.text-primary : UiTokens.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component PanelCard inherits Rectangle {
+    in property <string> heading;
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+
+        Text {
+            text: root.heading;
+            font-size: UiTokens.font-md;
+            font-weight: 700;
+            color: UiTokens.text-primary;
+        }
+
+        @children
+    }
+}
+
+export component StarterWindow inherits Window {
+    out property <string> localized-app-title: @tr("SlintRust App Starter");
+    title: root.localized-app-title;
+    preferred-width: 1120px;
+    preferred-height: 740px;
+    min-width: 780px;
+    min-height: 540px;
+    background: UiTokens.bg-app;
+
+    // Navigation & global state
+    in-out property <int> active-section: 0;
+    in property <string> current-language: "ja";
+    in property <string> theme-label: "System";
+    in property <string> status-text: "Ready";
+    in property <string> renderer-badge: "FemtoVG / RGBA8";
+
+    // Dashboard: Realtime 2D Plot & WGPU 30 panel
+    in property <image> plot-image;
+    in property <[PlotLegendItem]> plot-legend;
+    in property <bool> plot-paused: false;
+    in property <string> plot-fps-text: "60.0 FPS";
+    in property <string> plot-hover-readout: "";
+    in property <string> kpi-frame-ms: "0.00 ms";
+    in property <string> kpi-samples: "0";
+    in property <string> kpi-rss: "-- MiB";
+    in property <bool> wgpu-enabled: false;
+    in property <image> wgpu-texture;
+    in property <string> wgpu-status-text: "Feature `wgpu-embed` inactive (using lightweight default build)";
+
+    // OS Integration state
+    in property <string> single-instance-status: "Primary";
+    in property <string> single-instance-endpoint: "";
+    in property <[string]> activation-log;
+    in-out property <bool> tray-visible: false;
+    in-out property <bool> minimize-to-tray: true;
+    in property <string> tray-status-label: "Normal";
+    in property <string> clipboard-preview: "";
+    in property <string> clipboard-status: "";
+    in-out property <string> notify-title: "SlintRust Notification";
+    in-out property <string> notify-body: "Native OS notification with automatic in-app Toast fallback.";
+    in property <string> notify-outcome-text: "";
+    in property <bool> job-running: false;
+    in property <float> job-progress: 0.0;
+    in property <string> job-status-text: "Idle";
+
+    // Settings & diagnostics
+    in property <string> settings-path: "";
+    in property <string> diagnostics-status: "";
+    in property <[ToastItemData]> active-toasts;
+
+    // Callbacks
+    callback switch-language(string);
+    callback set-theme(string);
+    callback toggle-plot-pause();
+    callback reset-plot();
+    callback plot-hover-changed(float);
+
+    callback toggle-tray-visible(bool);
+    callback toggle-minimize-to-tray(bool);
+    callback cycle-tray-status();
+    callback copy-summary-clicked();
+    callback read-clipboard-clicked();
+    callback copy-chart-image-clicked();
+    callback send-notification-clicked();
+    callback start-job-clicked();
+    callback cancel-job-clicked();
+
+    callback save-settings-clicked();
+    callback export-diagnostics-clicked();
+    callback toast-dismissed(int);
+    callback toast-action-clicked(int, string);
+
+    public function apply-color-scheme(mode: string) {
+        if mode == "dark" {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if mode == "light" {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Top Header Bar
+        Rectangle {
+            height: 48px;
+            background: UiTokens.bg-surface;
+            border-width: 1px;
+            border-color: UiTokens.border-subtle;
+
+            HorizontalLayout {
+                padding-left: UiTokens.space-md;
+                padding-right: UiTokens.space-md;
+                spacing: UiTokens.space-sm;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: @tr("SlintRust App Starter");
+                        font-size: UiTokens.font-lg;
+                        font-weight: 700;
+                        color: UiTokens.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 22px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 11px;
+                        background: UiTokens.badge-info-bg;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.renderer-badge;
+                                font-size: UiTokens.font-xs;
+                                font-weight: 700;
+                                color: UiTokens.badge-info-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: "JA";
+                        primary: root.current-language == "ja";
+                        clicked => { root.switch-language("ja"); }
+                    }
+                    Button {
+                        text: "EN";
+                        primary: root.current-language == "en";
+                        clicked => { root.switch-language("en"); }
+                    }
+                    Button {
+                        text: root.theme-label;
+                        clicked => {
+                            if root.theme-label == "System" {
+                                root.set-theme("light");
+                            } else if root.theme-label == "Light" {
+                                root.set-theme("dark");
+                            } else {
+                                root.set-theme("system");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Workspace: Sidebar + Content
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Left Navigation Rail
+            Rectangle {
+                width: 210px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                VerticalLayout {
+                    padding: UiTokens.space-sm;
+                    spacing: 6px;
+                    alignment: start;
+
+                    NavTabButton {
+                        glyph: "◈";
+                        label: @tr("Dashboard");
+                        active: root.active-section == 0;
+                        clicked => { root.active-section = 0; }
+                    }
+                    NavTabButton {
+                        glyph: "⚙";
+                        label: @tr("OS Integration");
+                        active: root.active-section == 1;
+                        clicked => { root.active-section = 1; }
+                    }
+                    NavTabButton {
+                        glyph: "ℹ";
+                        label: @tr("Settings & About");
+                        active: root.active-section == 2;
+                        clicked => { root.active-section = 2; }
+                    }
+                }
+            }
+
+            // Right Active Section
+            ScrollView {
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding: UiTokens.space-lg;
+                    spacing: UiTokens.space-md;
+                    alignment: start;
+
+                    // === Section 0: Dashboard (Realtime 2D Plot + Optional WGPU 30) ===
+                    if root.active-section == 0: VerticalLayout {
+                        spacing: UiTokens.space-md;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: @tr("Realtime Telemetry & Custom Rendering");
+                                font-size: UiTokens.font-xl;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                            }
+                            Text {
+                                text: @tr("Pure-Rust RGBA8 60 FPS canvas (all renderers) + optional WGPU 30 GPU texture embedding");
+                                font-size: UiTokens.font-sm;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // KPI Cards
+                        HorizontalLayout {
+                            spacing: UiTokens.space-sm;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 68px;
+                                border-radius: UiTokens.radius-md;
+                                background: UiTokens.bg-elevated;
+                                border-width: 1px;
+                                border-color: UiTokens.border;
+                                VerticalLayout {
+                                    padding: UiTokens.space-sm;
+                                    spacing: 4px;
+                                    Text { text: "CPU Plot Raster"; font-size: UiTokens.font-xs; color: UiTokens.text-muted; }
+                                    Text { text: root.kpi-frame-ms; font-size: UiTokens.font-lg; font-weight: 700; color: UiTokens.text-primary; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 68px;
+                                border-radius: UiTokens.radius-md;
+                                background: UiTokens.bg-elevated;
+                                border-width: 1px;
+                                border-color: UiTokens.border;
+                                VerticalLayout {
+                                    padding: UiTokens.space-sm;
+                                    spacing: 4px;
+                                    Text { text: "Ring Buffer Samples"; font-size: UiTokens.font-xs; color: UiTokens.text-muted; }
+                                    Text { text: root.kpi-samples; font-size: UiTokens.font-lg; font-weight: 700; color: UiTokens.text-primary; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 68px;
+                                border-radius: UiTokens.radius-md;
+                                background: UiTokens.bg-elevated;
+                                border-width: 1px;
+                                border-color: UiTokens.border;
+                                VerticalLayout {
+                                    padding: UiTokens.space-sm;
+                                    spacing: 4px;
+                                    Text { text: "Process RSS"; font-size: UiTokens.font-xs; color: UiTokens.text-muted; }
+                                    Text { text: root.kpi-rss; font-size: UiTokens.font-lg; font-weight: 700; color: UiTokens.text-primary; }
+                                }
+                            }
+                        }
+
+                        RealtimePlotCanvas {
+                            title: @tr("Realtime Telemetry & Custom Rendering");
+                            subtitle: "2-series AA line + translucent area fill + hover crosshair";
+                            frame-image: root.plot-image;
+                            legend-items: root.plot-legend;
+                            paused: root.plot-paused;
+                            fps-text: root.plot-fps-text;
+                            hover-readout: root.plot-hover-readout;
+                            pause-label: @tr("Pause");
+                            resume-label: @tr("Resume");
+                            reset-label: @tr("Reset");
+                            toggle-pause => { root.toggle-plot-pause(); }
+                            reset-clicked => { root.reset-plot(); }
+                            hover-changed(r) => { root.plot-hover-changed(r); }
+                        }
+
+                        PanelCard {
+                            heading: @tr("WGPU 30 Custom Shader Texture");
+
+                            Text {
+                                text: root.wgpu-status-text;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+
+                            if root.wgpu-enabled: Rectangle {
+                                height: 180px;
+                                border-radius: UiTokens.radius-sm;
+                                border-width: 1px;
+                                border-color: UiTokens.accent;
+                                clip: true;
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.wgpu-texture;
+                                    image-fit: fill;
+                                }
+                            }
+                        }
+                    }
+
+                    // === Section 1: Desktop OS Integration Lab ===
+                    if root.active-section == 1: VerticalLayout {
+                        spacing: UiTokens.space-md;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: @tr("Desktop OS Integration Lab");
+                                font-size: UiTokens.font-xl;
+                                font-weight: 700;
+                                color: UiTokens.text-primary;
+                            }
+                            Text {
+                                text: @tr("Built-in SystemTrayIcon, Single-Instance IPC, Clipboard, OS Notifications + Toast Fallback, and Tokio Async Jobs");
+                                font-size: UiTokens.font-sm;
+                                color: UiTokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: UiTokens.space-md;
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("Single-Instance IPC");
+
+                                Text {
+                                    text: "Status: " + root.single-instance-status;
+                                    font-size: UiTokens.font-sm;
+                                    font-weight: 600;
+                                    color: UiTokens.accent;
+                                }
+                                Text {
+                                    text: "Endpoint: " + root.single-instance-endpoint;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.text-muted;
+                                    wrap: word-wrap;
+                                }
+                                for entry in root.activation-log: Text {
+                                    text: "• " + entry;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("System Tray Resident Mode");
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: @tr("Show Tray Icon");
+                                        font-size: UiTokens.font-sm;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Switch {
+                                        accessible-label: "Show Tray Icon";
+                                        checked: root.tray-visible;
+                                        toggled => { root.toggle-tray-visible(self.checked); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: @tr("Minimize to tray on close");
+                                        font-size: UiTokens.font-sm;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Switch {
+                                        accessible-label: "Minimize to tray on close";
+                                        checked: root.minimize-to-tray;
+                                        toggled => { root.toggle-minimize-to-tray(self.checked); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: @tr("Cycle Tray Status");
+                                        clicked => { root.cycle-tray-status(); }
+                                    }
+                                    Text {
+                                        text: "Badge: " + root.tray-status-label;
+                                        font-size: UiTokens.font-xs;
+                                        font-weight: 700;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: UiTokens.space-md;
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("Clipboard Integration");
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        text: @tr("Copy Metrics Summary");
+                                        primary: true;
+                                        clicked => { root.copy-summary-clicked(); }
+                                    }
+                                    Button {
+                                        text: @tr("Read Clipboard");
+                                        clicked => { root.read-clipboard-clicked(); }
+                                    }
+                                    Button {
+                                        text: @tr("Copy Chart Image");
+                                        clicked => { root.copy-chart-image-clicked(); }
+                                    }
+                                }
+                                if root.clipboard-status != "": Text {
+                                    text: root.clipboard-status;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.accent;
+                                }
+                                Text {
+                                    text: root.clipboard-preview == "" ? "(empty)" : root.clipboard-preview;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("OS Native Notification");
+
+                                LineEdit {
+                                    text <=> root.notify-title;
+                                    placeholder-text: "Title";
+                                }
+                                LineEdit {
+                                    text <=> root.notify-body;
+                                    placeholder-text: "Body";
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: @tr("Send OS Notification");
+                                        primary: true;
+                                        clicked => { root.send-notification-clicked(); }
+                                    }
+                                    Text {
+                                        text: root.notify-outcome-text;
+                                        font-size: UiTokens.font-xs;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        PanelCard {
+                            heading: @tr("Tokio Background Task");
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: @tr("Start Job");
+                                    primary: true;
+                                    enabled: !root.job-running;
+                                    clicked => { root.start-job-clicked(); }
+                                }
+                                Button {
+                                    text: @tr("Cancel Job");
+                                    enabled: root.job-running;
+                                    clicked => { root.cancel-job-clicked(); }
+                                }
+                                Text {
+                                    text: root.job-status-text;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ProgressIndicator {
+                                progress: root.job-progress;
+                            }
+                        }
+                    }
+
+                    // === Section 2: Settings, Diagnostics & AboutSlint ===
+                    if root.active-section == 2: VerticalLayout {
+                        spacing: UiTokens.space-md;
+
+                        Text {
+                            text: @tr("Settings, Diagnostics & License");
+                            font-size: UiTokens.font-xl;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+
+                        HorizontalLayout {
+                            spacing: UiTokens.space-md;
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("Language (Runtime Switch)");
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: "日本語 (ja)";
+                                        primary: root.current-language == "ja";
+                                        clicked => { root.switch-language("ja"); }
+                                    }
+                                    Button {
+                                        text: "English (en)";
+                                        primary: root.current-language == "en";
+                                        clicked => { root.switch-language("en"); }
+                                    }
+                                }
+                                Text {
+                                    text: "TOML: " + root.settings-path;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.text-muted;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: @tr("Save Settings Now");
+                                        primary: true;
+                                        clicked => { root.save-settings-clicked(); }
+                                    }
+                                    Button {
+                                        text: @tr("Export Diagnostic Log");
+                                        clicked => { root.export-diagnostics-clicked(); }
+                                    }
+                                }
+                                if root.diagnostics-status != "": Text {
+                                    text: root.diagnostics-status;
+                                    font-size: UiTokens.font-xs;
+                                    color: UiTokens.accent;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            PanelCard {
+                                horizontal-stretch: 1;
+                                heading: @tr("Theme");
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        text: "System";
+                                        primary: root.theme-label == "System";
+                                        clicked => { root.set-theme("system"); }
+                                    }
+                                    Button {
+                                        text: "Light";
+                                        primary: root.theme-label == "Light";
+                                        clicked => { root.set-theme("light"); }
+                                    }
+                                    Button {
+                                        text: "Dark";
+                                        primary: root.theme-label == "Dark";
+                                        clicked => { root.set-theme("dark"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        PanelCard {
+                            heading: @tr("License & Attribution");
+
+                            HorizontalLayout {
+                                spacing: UiTokens.space-lg;
+
+                                AboutSlint {
+                                    preferred-width: 120px;
+                                    preferred-height: 120px;
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "SlintRust Production App Starter (MIT License)";
+                                        font-size: UiTokens.font-md;
+                                        font-weight: 700;
+                                        color: UiTokens.text-primary;
+                                    }
+                                    Text {
+                                        text: "Built with Slint 1.19 (Royalty-Free License with AboutSlint attribution) + Rust 2024 + crates/app-core + crates/ui-kit + crates/desktop-integration.";
+                                        font-size: UiTokens.font-xs;
+                                        color: UiTokens.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Status Bar
+        StatusBar {
+            status-text: root.status-text;
+            theme-label: root.theme-label;
+            viewport-label: root.current-language == "ja" ? "JA" : "EN";
+            active-tab-label: root.active-section == 0 ? @tr("Dashboard") : (root.active-section == 1 ? @tr("OS Integration") : @tr("Settings & About"));
+            cycle-theme => {
+                if root.theme-label == "System" {
+                    root.set-theme("light");
+                } else if root.theme-label == "Light" {
+                    root.set-theme("dark");
+                } else {
+                    root.set-theme("system");
+                }
+            }
+        }
+    }
+
+    // Floating Toast Overlay (OS notification fallback & app feedback)
+    ToastOverlay {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 40px;
+        toasts: root.active-toasts;
+        dismissed(id) => { root.toast-dismissed(id); }
+        action-clicked(id, key) => { root.toast-action-clicked(id, key); }
+    }
+}

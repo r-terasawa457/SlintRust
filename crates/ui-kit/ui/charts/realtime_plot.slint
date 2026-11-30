@@ -1,0 +1,168 @@
+import { Button } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+export struct PlotLegendItem {
+    label: string,
+    value-text: string,
+    swatch: color,
+}
+
+export component RealtimePlotCanvas inherits Rectangle {
+    in property <string> title: "Realtime Telemetry";
+    in property <string> subtitle: "";
+    in property <image> frame-image;
+    in property <[PlotLegendItem]> legend-items;
+    in property <bool> paused: false;
+    in property <string> fps-text: "60.0 FPS";
+    in property <string> hover-readout: "";
+    in property <string> pause-label: "Pause";
+    in property <string> resume-label: "Resume";
+    in property <string> reset-label: "Reset";
+
+    callback toggle-pause();
+    callback reset-clicked();
+    callback hover-changed(float);
+
+    border-radius: UiTokens.radius-md;
+    background: UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+
+    VerticalLayout {
+        padding: UiTokens.space-md;
+        spacing: UiTokens.space-sm;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: UiTokens.space-sm;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    font-size: UiTokens.font-md;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    font-size: UiTokens.font-xs;
+                    color: UiTokens.text-secondary;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: UiTokens.space-xs;
+                alignment: end;
+
+                Rectangle {
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 12px;
+                    background: UiTokens.badge-info-bg;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: root.fps-text;
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.badge-info-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Button {
+                    text: root.paused ? root.resume-label : root.pause-label;
+                    clicked => { root.toggle-pause(); }
+                }
+
+                Button {
+                    text: root.reset-label;
+                    clicked => { root.reset-clicked(); }
+                }
+            }
+        }
+
+        // Series legend row
+        HorizontalLayout {
+            spacing: UiTokens.space-md;
+            alignment: start;
+
+            for item in root.legend-items: HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: item.swatch;
+                }
+                Text {
+                    text: item.label + ": " + item.value-text;
+                    font-size: UiTokens.font-xs;
+                    font-weight: 600;
+                    color: UiTokens.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Rasterized RGBA8 canvas with hover crosshair interaction
+        Rectangle {
+            height: 210px;
+            border-radius: UiTokens.radius-sm;
+            border-width: 1px;
+            border-color: UiTokens.border-subtle;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.frame-image;
+                image-fit: fill;
+            }
+
+            canvas-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: crosshair;
+                moved => {
+                    if self.width > 1px {
+                        root.hover-changed(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                    }
+                }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.cancel {
+                        root.hover-changed(-1.0);
+                    }
+                }
+                changed has-hover => {
+                    if !self.has-hover {
+                        root.hover-changed(-1.0);
+                    }
+                }
+            }
+
+            if root.hover-readout != "": Rectangle {
+                x: 10px;
+                y: 8px;
+                height: 24px;
+                border-radius: 6px;
+                background: UiTokens.scrim;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: root.hover-readout;
+                        font-size: UiTokens.font-xs;
+                        font-weight: 600;
+                        color: #ffffff;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

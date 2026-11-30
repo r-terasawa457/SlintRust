@@ -1,0 +1,28 @@
+[package]
+name = "app-starter"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Production-ready Slint 1.19 + Rust desktop app starter template (i18n, SystemTrayIcon, OS integration, realtime 2D plot, optional WGPU 30)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+wgpu-embed = ["slint/renderer-femtovg-wgpu", "slint/unstable-wgpu-30"]
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+desktop-integration = { path = "../../crates/desktop-integration" }
+slint = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
