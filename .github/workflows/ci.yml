@@ -44,10 +44,14 @@ jobs:
         run: cargo test --workspace
 
       - name: Run clippy on workspace foundation crates and apps
-        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter --all-targets -- -D warnings
+        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter -p log-workbench -p md-studio -p data-studio --all-targets -- -D warnings
 
-      - name: Run app-starter headless benchmark
-        run: cargo run -p app-starter -- --bench
+      - name: Run headless benchmarks (app-starter + Phase 7 practical apps)
+        run: |
+          cargo run -p app-starter -- --bench
+          cargo run -p log-workbench -- --bench
+          cargo run -p md-studio -- --bench
+          cargo run -p data-studio -- --bench
 
       - name: Build Linux release-thin binary & packages (tags / manual dispatch)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -85,10 +89,14 @@ jobs:
         run: cargo test --workspace
 
       - name: Run clippy on workspace foundation crates and apps
-        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter --all-targets -- -D warnings
+        run: cargo clippy -p app-core -p desktop-integration -p ui-kit -p ui-showcase -p app-starter -p log-workbench -p md-studio -p data-studio --all-targets -- -D warnings
 
-      - name: Run app-starter headless benchmark
-        run: cargo run -p app-starter -- --bench
+      - name: Run headless benchmarks (app-starter + Phase 7 practical apps)
+        run: |
+          cargo run -p app-starter -- --bench
+          cargo run -p log-workbench -- --bench
+          cargo run -p md-studio -- --bench
+          cargo run -p data-studio -- --bench
 
       - name: Build ui-showcase and verify Windows resources & CLI bench
         shell: pwsh

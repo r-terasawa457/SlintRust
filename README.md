@@ -18,7 +18,8 @@
 - **Phase 4（完了）**: 拡張 UI コンポーネントギャップ分析＆実用 UI パターンカタログ、再利用 UI ライブラリ（`crates/ui-kit`）と統合ワークスペース型ショーケース（`apps/ui-showcase`）の構築・性能／視覚／全 7 セクション UI 自動操作検証
 - **Phase 5（完了）**: 配布・パッケージング・クロス OS CI 検証（`slint::set_xdg_app_id`、`.desktop`/SVG アイコン、`dpkg-deb` / `AppDir` 実機ビルド＆サイズ計測、Windows `.ico`/VERSIONINFO & GitHub Actions クロス OS 自動配布）
 - **Phase 6（完了）**: 実用デスクトップアプリ開発レディ基盤の完成（`crates/desktop-integration` 新設・Slint 1.19 標準 `SystemTrayIcon`・二重起動防止 IPC・クリップボード・OS 通知＋Toast フォールバック・純 Rust `RealtimePlotEngine`・WGPU 30 シェーダ埋込み・`@tr` バンドル翻訳 i18n・実用スターター `apps/app-starter`）
-- **次のステップ**: `apps/app-starter` を基盤とした実用デスクトップアプリ本体の企画・実装、および Windows 11 実機検証
+- **Phase 7（完了）**: 異なる 3 カテゴリの複雑な実用デスクトップアプリ実装（`apps/log-workbench`・`apps/md-studio`・`apps/data-studio`）＋共通基盤拡張（`FileChangeDetector`・`DynamicDataGrid`）＋実戦で直面した Slint 1.19 + Rust の壁・回避パターン・Kubuntu 26.04 LTS 実測ベンチマークの体系化
+- **次のステップ**: Windows 11 実機検証（MS-IME・Win32 トレイ/通知・HiDPI・レンダラ計測・NSIS/MSI パッケージング）
 
 ## クイックスタート
 
@@ -41,6 +42,14 @@ cargo run -p ui-showcase
 cargo run -p app-starter
 cargo run -p app-starter -- --bench
 cargo run -p app-starter --features wgpu-embed
+
+# Phase 7 実用デスクトップアプリ 3 本（起動 & ヘッドレスベンチマーク）
+cargo run -p log-workbench            # リアルタイムログ＆JSONL テレメトリワークベンチ
+cargo run -p log-workbench -- --bench
+cargo run -p md-studio                # ローカルファースト Markdown ナレッジスタジオ
+cargo run -p md-studio -- --bench
+cargo run -p data-studio              # ローカル SQLite / CSV / JSON データスタジオ（動的 N 列 DataGrid）
+cargo run -p data-studio -- --bench
 
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
 SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
@@ -77,7 +86,10 @@ SlintRust/
 │   ├── ui-gallery/          # Phase 2/3-1: Slint 1.19 全標準コンポーネント網羅 UI 見本市 & 性能計測フック
 │   ├── desktop-patterns/    # Phase 3-2: Tokio / rfd / 設定永続化 / マルチウィンドウ実践リファレンスアプリ
 │   ├── ui-showcase/         # Phase 4-2: crates/ui-kit を統合した 7 セクション実用 UI ショーケース＆ベンチマーク
-│   └── app-starter/         # Phase 6: 複製してすぐ開発を始められる実用アプリスターター（i18n / Tray / OS 連携 / WGPU 30）
+│   ├── app-starter/         # Phase 6: 複製してすぐ開発を始められる実用アプリスターター（i18n / Tray / OS 連携 / WGPU 30）
+│   ├── log-workbench/       # Phase 7: リアルタイムログ＆JSONL テレメトリ監視ワークベンチ（非同期 Regex / 増分 tail / 60 FPS グラフ）
+│   ├── md-studio/           # Phase 7: ローカルファースト Markdown ナレッジスタジオ（pulldown-cmark ブロック Preview / バックリンク / IME 保護）
+│   └── data-studio/         # Phase 7: ローカル SQLite / CSV / JSON データスタジオ（動的 N 列 DynamicDataGrid / Lazy Model / SQL 中断）
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 ├── packaging/         # Phase 5: Linux .desktop / SVG アイコン / .deb・AppDir ビルドスクリプト / cargo-packager 設定

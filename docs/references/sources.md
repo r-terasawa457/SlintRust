@@ -80,3 +80,13 @@ tags: ["references", "sources"]
 | `arboard` (v3.7.0) | https://crates.io/crates/arboard | 公式クレート | 2026-11-30 | クロスプラットフォームクリップボード（Linux X11 + `wayland-data-control` / Windows Win32） |
 | `notify-rust` (v4.19.0) | https://crates.io/crates/notify-rust | 公式クレート | 2026-11-30 | デスクトップ OS 通知（Linux D-Bus `zbus` / Windows WinRT Toast） |
 | `ksni` (v0.3.8) | https://crates.io/crates/ksni | 公式クレート | 2026-11-30 | 純 Rust StatusNotifierItem (D-Bus) システムトレイ実装（Slint 1.19 Linux バックエンド） |
+
+## 実用アプリデータ処理・パーサ基盤（Phase 7）
+
+| タイトル | URL | 種別 | 最終確認日 | メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| `rusqlite` (v0.43.0) | https://crates.io/crates/rusqlite | 公式クレート | 2026-11-30 | `bundled` feature による SQLite 3 静的リンク組込み＆`InterruptHandle` クエリ中断（Linux/Windows MSVC 共通） |
+| `pulldown-cmark` (v0.13.6) | https://crates.io/crates/pulldown-cmark | 公式クレート | 2026-11-30 | CommonMark + GFM（Tables / TaskLists / Strikethrough）高速プルパーサ |
+| `csv` (v1.4.0) | https://crates.io/crates/csv | 公式クレート | 2026-11-30 | 純 Rust 高速 RFC 4180 CSV リーダー／ライター |
+| `regex` (v1.13.2) | https://crates.io/crates/regex | 公式クレート | 2026-11-30 | 線形時間保証の Rust 正規表現エンジン（200k 行ログ検索で使用） |
+| `serde_json` (v1.0.154) | https://crates.io/crates/serde_json | 公式クレート | 2026-11-30 | JSONL ログ解析・構造化インスペクタ・JSON 入出力 |
