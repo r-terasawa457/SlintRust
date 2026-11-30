@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Version=1.5
+Version=1.0
 Name=SlintRust UI Showcase
 GenericName=Desktop UI Component Showcase
 Comment=Practical Slint 1.19 + Rust desktop UI kit showcase application

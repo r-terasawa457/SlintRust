@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(not(debug_assertions), feature = "windows-gui-subsystem"),
+    windows_subsystem = "windows"
+)]
+
 mod controller;
 mod models;
 mod pro_controller;

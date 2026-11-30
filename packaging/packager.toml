@@ -13,7 +13,11 @@ authors = ["SlintRust Contributors"]
 license-file = "LICENSE"
 out-dir = "_agents/working/dist/packager"
 formats = ["deb", "appimage", "nsis", "wix"]
-icons = ["packaging/linux/dev.slintrust.ui-showcase.svg"]
+icons = [
+  "packaging/linux/dev.slintrust.ui-showcase.svg",
+  "packaging/windows/dev.slintrust.ui-showcase.ico",
+  "packaging/windows/dev.slintrust.ui-showcase.png",
+]
 
 [[binaries]]
 path = "target/release-thin/ui-showcase"

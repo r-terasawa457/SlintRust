@@ -89,7 +89,13 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
 
 ### 2.2 Windows 固有の実務注意点
 - **WebView2 / ランタイム不要**: Slint + Rust（MSVC リリースビルド）は Electron の Chromium や Tauri の WebView2 に依存せず、単一 `.exe` で起動できる（静的 CRT を選ばない場合は標準的な Visual C++ 再頒布可能ランタイムに依存）。
-- **`.exe` アイコン・バージョンリソース埋込み**: Rust 既定のビルドでは `.exe` にアイコンや製品メタデータが埋め込まれない。`build.rs` での `winresource` クレート、またはビルド後パッチ（`resedit-cli`）で `.ico` と `ProductName` / `FileVersion` を埋め込む。
+- **`.exe` アイコン・バージョンリソース埋込み（実装済み）**: Rust 既定のビルドでは `.exe` にアイコンや製品メタデータが埋め込まれない。本リポジトリの `apps/ui-showcase` では以下を実装済みである:
+  - **マルチ解像度 `.ico` 生成スクリプト**: `packaging/windows/generate-icon.py` により、`packaging/linux/dev.slintrust.ui-showcase.svg` から `ksvgtopng5`（`QT_QPA_PLATFORM=offscreen`）＋ Pillow で 7 解像度（`16 / 24 / 32 / 48 / 64 / 128 / 256px`）を格納した `packaging/windows/dev.slintrust.ui-showcase.ico`（23.5 KB）と 256px PNG（`packaging/windows/dev.slintrust.ui-showcase.png`, 11.3 KB）を再現可能に生成。
+  - **`winresource` による自動埋込み**: `apps/ui-showcase/Cargo.toml` の `[target.'cfg(windows)'.build-dependencies]` に `winresource = "0.1"` を追加し（Linux ネイティブビルド時は依存・ビルド時間に影響ゼロ）、`apps/ui-showcase/build.rs` の `#[cfg(windows)]` ブロックから `.ico` および `ProductName` / `FileDescription` / `LegalCopyright` / `OriginalFilename` / `InternalName` を埋め込む。
+  - **Slint `Window.icon` 設定**: `apps/ui-showcase/ui/main.slint` に `icon: @image-url("../../../packaging/windows/dev.slintrust.ui-showcase.png");` を設定し、開発時実行や X11 環境でもウィンドウアイコンを表示可能にした。
+- **Windows コンソールウィンドウ抑制と CLI サブコマンドの両立（実装済み）**:
+  - 純 GUI アプリとして配布する際は `#![windows_subsystem = "windows"]` で起動時の黒いコンソール窓を抑制するのが定石だが、有効化すると `--bench` 等の標準出力が親ターミナルへ出力されなくなる。
+  - そこで `apps/ui-showcase` ではオプトイン Cargo feature `windows-gui-subsystem` を用意し、`#![cfg_attr(all(not(debug_assertions), feature = "windows-gui-subsystem"), windows_subsystem = "windows")]` とした。開発・ベンチ計測時はデフォルトで stdout 出力を維持しつつ、CI の Windows リリースビルド時のみ `--features windows-gui-subsystem` を有効化する設計としている。
 - **SmartScreen 警告とコード署名**: 未署名の `.exe` / `.msi` は Windows Defender SmartScreen の警告が出るため、一般公開配布では EV / 信頼済み証明書（Trusted Signing 等）による署名を検討する。
 
 ---
@@ -98,12 +104,21 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
 
 リポジトリへ [.github/workflows/ci.yml](../../.github/workflows/ci.yml) と `cargo-packager` リファレンス設定 [packaging/packager.toml](../../packaging/packager.toml) を追加した。
 
+### 3.1 初回 CI 実行（Run `#46351234550`）の実測結果と教訓
+- **Windows (`windows-latest`, MSVC x86_64)**: **初回から全 51 テスト PASS ＋ `clippy` 通過（6m43s）**。`i-slint-backend-testing` による全 7 セクション UI 自動操作テスト（`ui_01`〜`ui_08`）も Windows CI 上で問題なく完走することを確認した。
+- **Linux (`ubuntu-22.04`) で検出した `.desktop` バージョン互換性の罠**:
+  - Kubuntu 26.04 の新しい `desktop-file-utils` では `Version=1.5` がエラーゼロで通ったが、`ubuntu-22.04` の `desktop-file-utils`（0.26）では `error: value "1.5" for key "Version" in group "Desktop Entry" is not a known version` となり CI が失敗した。
+  - 使用キーはすべて Desktop Entry Specification 1.0 準拠のため、**`Version=1.0` に統一**することで Ubuntu 22.04 / 24.04 / 26.04 全環境でエラー・警告ゼロになることを確認した。
+- **GitHub Actions Node.js 20 廃止警告への対応**:
+  - `actions/checkout@v4` / `actions/upload-artifact@v4` で Node.js 20 廃止警告が出ていたため、Node.js 24 対応の `actions/checkout@v7`・`actions/upload-artifact@v7` へ更新した。
+
+### 3.2 ワークフロー構成
 - **通常 Push / PR 時**:
   - `ubuntu-22.04`（ポータブル glibc ベースライン）: `desktop-file-validate` + `cargo test --workspace`（全 7 セクション UI 自動操作テスト含む）+ `cargo clippy`
-  - `windows-latest`: `cargo test --workspace` + `cargo clippy`
+  - `windows-latest`: `cargo test --workspace` + `cargo clippy` + `cargo build -p ui-showcase` 後の PowerShell `VersionInfo` 自動アサート（`ProductName` / `OriginalFilename` 埋込み検証）＋ `ui-showcase.exe --bench` スモーク実行
 - **`v*` タグ Push / 手動 `workflow_dispatch` 時**:
   - Linux: `release-thin` ビルド → `.deb` / `AppDir` / `.tar.gz` 生成・アーティファクト公開
-  - Windows: `release-thin` ビルド → `.zip` 生成・アーティファクト公開（必要に応じて `cargo-packager` で NSIS/MSI へ拡張可能）
+  - Windows: `release-thin` + `--features windows-gui-subsystem` ビルド → `VersionInfo` 検証 → `.zip` 生成・アーティファクト公開（必要に応じて `cargo-packager` で NSIS/MSI へ拡張可能）
 
 ---
 
@@ -119,7 +134,7 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
 
 - [ ] Kubuntu 26.04 LTS 実機での `sudo apt install ./_agents/working/dist/slintrust-ui-showcase_0.1.0_release-small_amd64.deb` インストールと、KDE アプリランチャー／Wayland タスクバーでのカスタム SVG アイコン紐付け確認
 - [ ] `appimagetool` 導入環境での `.AppImage` 生成および Ubuntu 24.04 / 22.04 での起動確認（`ubuntu-22.04` CI 生成物）
-- [ ] Windows 11 実機での `cargo packager --config packaging/packager.toml --release --formats nsis,wix` 実行、`.ico` 埋込み、およびスタートメニュー登録・アンインストール確認
+- [ ] Windows 11 実機での Explorer / タスクバー上の埋め込み `.ico` 表示目視、`cargo packager --config packaging/packager.toml --release --formats nsis,wix` 実行、およびスタートメニュー登録・アンインストール確認
 
 ---
 
@@ -128,4 +143,5 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
 - CrabNebula `cargo-packager` ドキュメント: https://docs.crabnebula.dev/packager/
 - `cargo-deb`（crates.io）: https://crates.io/crates/cargo-deb
 - `cargo-wix`（crates.io）: https://crates.io/crates/cargo-wix
+- `winresource`（crates.io）: https://crates.io/crates/winresource
 - Freedesktop Desktop Entry Specification: https://specifications.freedesktop.org/desktop-entry-spec/latest/

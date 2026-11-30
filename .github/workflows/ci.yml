@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux build & desktop validation dependencies
         run: |
@@ -56,7 +56,7 @@ jobs:
 
       - name: Upload Linux release artifacts
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-showcase-linux-x86_64
           path: |
@@ -68,7 +68,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -84,19 +84,45 @@ jobs:
       - name: Run clippy on ui-kit and ui-showcase
         run: cargo clippy -p ui-kit -p ui-showcase --all-targets -- -D warnings
 
+      - name: Build ui-showcase and verify Windows resources & CLI bench
+        shell: pwsh
+        run: |
+          cargo build -p ui-showcase
+          $exe = "target/debug/ui-showcase.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "ProductName=$($vi.ProductName)"
+          Write-Host "FileDescription=$($vi.FileDescription)"
+          Write-Host "FileVersion=$($vi.FileVersion)"
+          Write-Host "OriginalFilename=$($vi.OriginalFilename)"
+          if ($vi.ProductName -ne "SlintRust UI Showcase") {
+            throw "Expected ProductName 'SlintRust UI Showcase', got '$($vi.ProductName)'"
+          }
+          if ($vi.OriginalFilename -ne "ui-showcase.exe") {
+            throw "Expected OriginalFilename 'ui-showcase.exe', got '$($vi.OriginalFilename)'"
+          }
+          & $exe --bench
+
       - name: Build Windows release-thin archive (tags / manual dispatch)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
-          cargo build --profile release-thin -p ui-showcase
+          cargo build --profile release-thin -p ui-showcase --features windows-gui-subsystem
+          $exe = "target/release-thin/ui-showcase.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          if ($vi.ProductName -ne "SlintRust UI Showcase") {
+            throw "Release binary missing ProductName resource: '$($vi.ProductName)'"
+          }
+          if ($vi.OriginalFilename -ne "ui-showcase.exe") {
+            throw "Release binary missing OriginalFilename resource: '$($vi.OriginalFilename)'"
+          }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path target/release-thin/ui-showcase.exe, LICENSE -DestinationPath dist/ui-showcase-windows-x86_64.zip -Force
+          Compress-Archive -Path $exe, LICENSE -DestinationPath dist/ui-showcase-windows-x86_64.zip -Force
           # Optional: for NSIS / WiX MSI installers on Windows, run:
           # cargo packager --config packaging/packager.toml --release --formats nsis,wix
 
       - name: Upload Windows release artifacts
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-showcase-windows-x86_64
           path: dist/ui-showcase-windows-x86_64.zip
