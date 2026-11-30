@@ -101,10 +101,60 @@ Phase 4-1 のギャップ分析・実用 UI パターンカタログおよび [p
 
 ---
 
-## 5. 今後の実機確認項目（Kubuntu Wayland 対話操作 / Windows 11 持ち越し）
+## 5. Kubuntu 26.04 LTS（KDE Wayland）実機ランタイム・描画・AT-SPI2 検証
 
-- [ ] Kubuntu 26 LTS（KDE Wayland）実機ウィンドウでの `DragArea` / `DropArea` ドラッグ並替え・Kanban 列間移動の操作感確認
-- [ ] `Command Palette` / `AutoSuggestBox` / `TagInput` / `DataGrid` インライン編集での Fcitx5/IBus（Linux）および MS-IME（Windows 11）変換確定 `Enter` 挙動確認
-- [ ] `backdrop-blur` サーフェス（`Pro Tools` → `Blur & MD`）の Skia / FemtoVG 実機描画と FPS 確認
-- [ ] `apps/ui-showcase` の AT-SPI2（Linux）および Windows UIA / ナレーターでのアクセシビリティツリー確認
-- [ ] Windows 11 実機での `ui-showcase` ビルド・`release-thin` サイズ・4 レンダラ挙動確認
+`apps/ui-showcase` にオプショナルレンダラ feature（`skia` / `wgpu`）と実機計測フック（`--perf-probe`, `--section`, `--pro-sub-tab`, `--blur`, `--redraw-frames`, `--auto-exit-ms`）を追加し、Kubuntu 26.04 LTS（KDE Wayland / 115% HiDPI `1472×920` 物理 / `1280×800` 論理）実機で計測した。
+
+### 5.1 4 レンダラ実機比較（`release-thin` + `--features skia,wgpu`、バイナリ `42.10 MiB`）
+
+| レンダラ (`SLINT_BACKEND`) | `window_new` | `first_frame` | `first_tick` | 安定 `VmRSS` | 最大 `VmHWM` | 備考 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **`winit-femtovg`** (OpenGL) | `31.9 ms` | **`159.5 ms`** | `63.8 ms` | `144.8 MiB` | `144.8 MiB` | 最速初回フレーム・最軽量 GPU RSS |
+| **`winit-femtovg-wgpu`** (Vulkan) | `69.6 ms` | `201.1 ms` | `101.4 ms` | `145.4 MiB` | `154.6 MiB` | 純 Rust Vulkan 経路・初期化のみやや重め |
+| **`winit-skia`** (OpenGL Ganesh) | `40.0 ms` | `226.5 ms` | `71.6 ms` | `146.7 MiB` | `158.3 MiB` | 初回シェーダ/パイプライン構築分が上乗せ |
+| **`winit-software`** (CPU) | `39.6 ms` | `n/a`（Notifier 非対応） | `70.8 ms` | **`72.3 MiB`** | **`82.1 MiB`** | GPU レンダラの**約半分**の省メモリ |
+
+### 5.2 `backdrop-blur`（`14px`）の一次コード仕様と実機 60 フレーム描画比較
+
+Slint `1.19.1` のレンダラ一次コード（`i-slint-renderer-femtovg-1.19.1/itemrenderer.rs`, `wgpu.rs`, `i-slint-renderer-skia-1.19.1/itemrenderer.rs`）および実機計測（`--section pro --pro-sub-tab 3 --redraw-frames 60`）により、以下を確認した。
+
+- **一次コード対応状況**: **FemtoVG（OpenGL / WGPU）**および **Skia** の両方で `draw_backdrop_blur` が実装済み（`cache_rendering_hint` 配下での注意点もソースに明記）。**Software レンダラ**は未実装で半透明背景フォールバック。
+
+| レンダラ | `backdrop-blur` | 初回フレーム | 描画中央値 (`render_median`) | 描画 P95 | 実効 FPS（60Hz VSync） | 安定 `VmRSS` |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| **`winit-femtovg`** | **ON (14px)** | `201.7 ms` | **`2.59 ms`** | `2.95 ms` | **`60.11 FPS`** | `145.2 MiB` |
+| `winit-femtovg` | OFF | `154.4 ms` | `2.57 ms` | `3.26 ms` | `59.99 FPS` | `145.3 MiB` |
+| **`winit-femtovg-wgpu`** | **ON (14px)** | `190.7 ms` | **`3.43 ms`** | `3.73 ms` | **`59.87 FPS`** | `146.6 MiB` |
+| `winit-femtovg-wgpu` | OFF | `186.8 ms` | `3.47 ms` | `4.61 ms` | `60.18 FPS` | `145.9 MiB` |
+| **`winit-skia`** | **ON (14px)** | `211.8 ms` | **`3.63 ms`** | `4.08 ms` | **`60.04 FPS`** | `148.1 MiB` |
+| `winit-skia` | OFF | `158.3 ms` | `3.14 ms` | `3.54 ms` | `60.03 FPS` | `149.4 MiB` |
+| **`winit-software`** | ON / OFF | `n/a` | `n/a` | `n/a` | 半透明フォールバック | `72.6 MiB` / `72.8 MiB` |
+
+- **結論**: Kubuntu 26.04 Wayland（115% HiDPI `1472×920`）環境において、GPU 3 レンダラすべてで `backdrop-blur: 14px` 有効時も **フレーム描画時間 `2.59〜3.63 ms`（16.6 ms 予算の 16〜22%）** に収まり、完全な 60 FPS を維持した。
+
+### 5.3 `apps/ui-showcase` AT-SPI2 アクセシビリティツリー実機検証
+
+`org.a11y.Status.IsEnabled` を安全に復元するスクリプト（`_agents/working/run_showcase_atspi.sh`）と `gi.repository.Atspi` を用いて、主要 5 セクションを実機検査した。
+
+- **`IsEnabled=false`（通常時）**: AT-SPI2 登録ゼロ（`accesskit_unix 0.24.1` の遅延初期化によりゼロオーバーヘッドを確認）。
+- **`IsEnabled=true`（スクリーンリーダー有効相当）**:
+
+| セクション | ダンプノード数 | 主な検出 Role 分布 | 観察ポイント |
+| :--- | ---: | :--- | :--- |
+| `workspace` | `110` | `page tab`: 10, `button`: 20, `list box`: 1, `toggle button`: 2, `label`: 75 | ActivityBar の `page tab`・ナビ `button`・`actions=['click']` が正常露出 |
+| `data`（10k 表＋Tree） | `251`（上限） | `list box`: 3, `list item`: 25, `entry`: 2, `button`: 14, `page tab`: 10 | **10,000 行あっても仮想化により可視デリゲートのみ公開**されツリー爆発なし |
+| `inputs` | `110` | `entry`: 3, `image`: 2（HSV 平面/Hue バー）, `button`: 11, `page tab`: 13 | 入力欄・補完・色選択要素が正常露出 |
+| `dnd` | `110` | `button`: 13, `page tab`: 11, `label`: 84 | キーボード代替操作ボタン（`↑`/`↓`/`→`/Undo/Redo）がすべて `focusable` 露出 |
+| `pro`（100k ログ） | `177` | `list box`: 2, `entry`: 1, `toggle button`: 3, `button`: 16, `page tab`: 15 | **100,000 行ログでも AT-SPI2 ノード数は 177** に抑制 |
+
+- **実機で発見したアクセシビリティ改善ポイント**: 右 Inspector の `Switch`（`toggle button`）が横の `Text` と独立しているため `name=''` で露出している。実アプリ開発では `Switch` 自体に `accessible-label`（または `text`）を必ず付与すべきという具体的知見を得た。
+
+---
+
+## 6. 今後の実機確認項目（Kubuntu 26.04 完了 / Windows 11 持ち越し）
+
+- [x] `backdrop-blur` サーフェス（`Pro Tools` → `Blur & MD`）の Skia / FemtoVG / WGPU 実機描画と FPS 確認（上記 5.2 完了）
+- [x] `apps/ui-showcase` の AT-SPI2（Linux）でのアクセシビリティツリー確認（上記 5.3 完了）
+- [x] Kubuntu 26 LTS（KDE Wayland）実機ウィンドウでの `DragArea` / `DropArea` ドラッグ並替え・Kanban 列間移動の対話操作感確認（**動作問題なし**。UX 改善メモ: ドラッグ中のプレビュー／ゴースト表示があるとさらに操作感が向上する）
+- [x] `Command Palette` / `AutoSuggestBox` / `TagInput` / `DataGrid` インライン編集での Fcitx5（Linux Wayland `text-input-v3`）変換確定 `Enter` 対話確認（**すべて問題なし・誤送信なし**）
+- [ ] Windows 11 実機での MS-IME 変換確定 `Enter`・4 レンダラ挙動・Windows UIA / ナレーター確認（CI 上の MSVC ビルド・全 51 テスト・`release-thin` `.exe` `24.01 MiB` は確認済み）

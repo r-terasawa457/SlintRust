@@ -120,6 +120,21 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
   - Linux: `release-thin` ビルド → `.deb` / `AppDir` / `.tar.gz` 生成・アーティファクト公開
   - Windows: `release-thin` + `--features windows-gui-subsystem` ビルド → `VersionInfo` 検証 → `.zip` 生成・アーティファクト公開（必要に応じて `cargo-packager` で NSIS/MSI へ拡張可能）
 
+### 3.3 クロス OS CI グリーン化 ＆ `workflow_dispatch` リリース成果物実測
+
+- **通常 Push CI（Run `#46386280608`）**: Linux（`ubuntu-22.04`, 5m37s）・Windows（`windows-latest`, 6m8s）ともに警告 0 件で全 PASS。Windows CI 上で `winresource` による `ProductName` / `FileDescription` / `FileVersion` / `OriginalFilename` 埋込みおよび `ui-showcase.exe --bench` を自動検証済み。
+- **リリース成果物生成テスト（`workflow_dispatch`, Run `#46396596408`）**: Linux（7m27s）・Windows（9m7s）ともに全 PASS し、以下のアーティファクトを自動生成・ダウンロード実測した:
+
+| ターゲット / アーティファクト | 構成 | 生バイナリサイズ | パッケージサイズ | `GLIBC` 最大要求シンボル |
+| :--- | :--- | ---: | ---: | :--- |
+| **Linux (`ubuntu-22.04` CI)** `.deb` | `release-thin` | `30.74 MiB` (`32,237,832 B`) | **`9.55 MiB`** (`10,018,798 B`) | `libc`: **`GLIBC_2.34`** / `libm`: **`GLIBC_2.35`** |
+| **Linux (`ubuntu-22.04` CI)** `.tar.gz` | `release-thin` | `30.74 MiB` | `12.76 MiB` (`13,379,133 B`) | 同上 |
+| **Windows (`windows-latest` CI)** `.zip` | `release-thin` + `windows-gui-subsystem` + `.ico`/`VERSIONINFO` | **`24.01 MiB`** (`25,171,968 B`) | **`9.94 MiB`** (`10,420,950 B`) | —（MSVC x86_64） |
+
+- **Kubuntu 26.04 ビルドとの `GLIBC` 下限対比と前方互換実証**:
+  - Kubuntu 26.04 ローカルビルドは `GLIBC_2.39` / `GLIBC_2.43` を要求するのに対し、`ubuntu-22.04` CI 生成 `.deb` は **`GLIBC_2.34` / `GLIBC_2.35`** に収まることを `objdump -p` で一次確認した（Ubuntu 22.04 / 24.04 / 26.04 LTS および Debian 12 以降で広く動作）。
+  - さらに `ubuntu-22.04` CI 生成 `.deb` を展開した `ui-showcase` を Kubuntu 26.04 LTS 実機上で実行し、`--bench` が前方互換で正常完走（10k DataGrid ファセット+ソート `0.262 ms`、100k Log ERROR フィルタ `0.398 ms`）することを確認した。
+
 ---
 
 ## 4. 再配布時のライセンス遵守チェックリスト
@@ -132,7 +147,7 @@ KDE Plasma（Wayland）や GNOME でタスクバー・アプリランチャー�
 
 ## 5. Windows 11 / 配布実機持ち越し確認項目
 
-- [ ] Kubuntu 26.04 LTS 実機での `sudo apt install ./_agents/working/dist/slintrust-ui-showcase_0.1.0_release-small_amd64.deb` インストールと、KDE アプリランチャー／Wayland タスクバーでのカスタム SVG アイコン紐付け確認
+- [x] Kubuntu 26.04 LTS 実機での Ubuntu 22.04 CI 生成 `.deb`（`slintrust-ui-showcase_0.1.0_release-thin_amd64.deb`）の `sudo apt install` インストールと、KDE アプリケーションランチャーからの起動確認（実機確認済み）
 - [ ] `appimagetool` 導入環境での `.AppImage` 生成および Ubuntu 24.04 / 22.04 での起動確認（`ubuntu-22.04` CI 生成物）
 - [ ] Windows 11 実機での Explorer / タスクバー上の埋め込み `.ico` 表示目視、`cargo packager --config packaging/packager.toml --release --formats nsis,wix` 実行、およびスタートメニュー登録・アンインストール確認
 

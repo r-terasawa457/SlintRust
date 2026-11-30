@@ -11,6 +11,8 @@ default = []
 # Hide the console window on Windows release builds (pure GUI distribution).
 # Note: stdout from `--bench` is not attached to parent terminals when enabled.
 windows-gui-subsystem = []
+wgpu = ["slint/renderer-femtovg-wgpu"]
+skia = ["slint/renderer-skia"]
 
 [dependencies]
 png = { workspace = true }

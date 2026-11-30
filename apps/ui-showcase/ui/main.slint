@@ -233,6 +233,7 @@ export component ShowcaseWindow inherits Window {
     in-out property <int> pro-diff-mode: 1;
     in property <[BarChartItem]> pro-chart-bars;
     in property <[PropertyRowItem]> pro-property-items;
+    in-out property <bool> pro-blur-enabled: true;
 
     // Responsive viewport classification
     property <string> viewport-mode: root.width < 860px ? "Compact" : (root.width < 1180px ? "Medium" : "Wide");
@@ -589,6 +590,7 @@ export component ShowcaseWindow inherits Window {
                         prop-step-number(id, d) => { root.pro-prop-step-number(id, d); }
                         prop-cycle-enum(id) => { root.pro-prop-cycle-enum(id); }
                         prop-commit-text(id, v) => { root.pro-prop-commit-text(id, v); }
+                        blur-enabled <=> root.pro-blur-enabled;
                     }
 
                     if root.active-tab-category == "workspace" || root.active-tab-category == "about": ScrollView {
