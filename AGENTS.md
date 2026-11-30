@@ -15,7 +15,7 @@
   - `_agents/skills/`: Antigravity が自動認識するスキル（手順書）。
   - `_agents/history/`: 起点プロンプト・設計決定・引き継ぎログ（Git 管理）。**フェーズ完了や重要な設計決定（構成変更・ルール変更等）を行った際は、必ず連番ファイル（`NNN-<topic>.md`）として記録を更新すること。**
   - `_agents/knowledge/`: エージェントの作業精度を上げる運用ノウハウ・環境固有の癖（Git 管理）。
-  - `_agents/working/`: 進行中タスクの下書き・一時スクラッチ（`.gitignore` 対象）。
+  - `_agents/working/`: 進行中タスクの下書き・一時スクラッチ・マージ完了後のローカル再開メモ `handoff.md`（`.gitignore` 対象）。
 - **公開用の体系的な技術ナレッジは `docs/` 配下に置くこと。**
   - `docs/` にファイルを追加・移動・改名したら、必ず `docs/README.md`（索引）を同時更新する。
   - 最終成果物を `_agents/working/` や Antigravity の一時アーティファクト領域だけに放置しない。
@@ -68,6 +68,11 @@ Slint は進化が速く、AI の事前知識だけでは古い・誤った仕�
 - **`main` への取り込み（Squash Merge）**:
   - PR の全 CI チェックがグリーンになったことを確認後、結果と PR URL をユーザーへ報告し、**直前でユーザーの明示的な確認（承認）を受けてから** GitHub 上で **Squash Merge ＆リモートブランチ削除**（`gh pr merge --squash --delete-branch`）を実行し、ローカル `main` を同期（`git checkout main && git pull --ff-only`）してローカル作業ブランチを削除する。これにより `main` の履歴は「1テーマ／1タスク = 1コミット」を保つ。
 - **AI エージェントの制限**: トピックブランチの `git push` および PR 作成・CI 検証まではエージェントが自律実施してよいが、**`main` へのマージ（PR マージ含む）・`main` への直接 `git push`・履歴書き換え（`rebase` / `reset` / `amend` / force-push）**は、ユーザーの明示的な指示があるまでエージェントが自動で行わない。
+
+### ドキュメント・作業履歴の同期ルール（コミット前 ＆ マージ後）
+- **コミット・PR 提出前（Git 管理ファイル最新化）**: コード・設定の変更に関連する Git 管理ドキュメント（`docs/`、`docs/README.md`、`README.md`、`_agents/history/NNN-*.md`）を必ず最新状態へ更新し、**同一 PR のコミットに同梱**する。PR がマージされた時点で `main` 上の全ドキュメント・履歴が最新であることを保つ。
+- **マージ完了後（`_agents/working/` のみ更新）**: PR マージおよびローカル `main` 同期が完了した際は、Git 管理ファイルを一切変更せず、ローカル専用の再開メモ **`_agents/working/handoff.md`**（`.gitignore` 対象）のみを更新する（マージ済み PR 番号・最新 `main` コミット SHA・完了サマリー・次回再開候補・ローカル確認メモ）。※ `_agents/working/` はローカル限定のため、別環境（Windows 11 実機等）にも必要な設計決定・実測値・残課題は必ずコミット前の `_agents/history/` と `docs/` へ記録すること。
+- **セッション再開時**: ユーザーから「続きから」等の指示を受けた際は、まず `_agents/working/handoff.md`（存在する場合）と最新の `_agents/history/` を確認して現在地と次候補を把握する。
 
 ### コミット規約・Antigravity 起動
 - コミットメッセージは Conventional Commits を使用する（例: `docs(landscape): ...`, `feat(gallery): ...`, `perf(gallery): ...`, `fix: ...`, `chore: ...`）。
