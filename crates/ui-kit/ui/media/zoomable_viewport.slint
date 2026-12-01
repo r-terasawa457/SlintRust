@@ -1,0 +1,197 @@
+import { UiTokens } from "../tokens.slint";
+
+/// Reusable zoomable & pannable media/document viewport.
+/// Uses the drag-start anchor-delta pattern inside `TouchArea` to prevent layout
+/// binding loops when `pan-x` / `pan-y` mutate during pointer drag.
+export component ZoomableViewport inherits Rectangle {
+    in property <image> source-image;
+    in property <bool> has-image: true;
+    in property <string> empty-label: "No media loaded";
+    in property <string> overlay-badge: "";
+    in-out property <float> zoom: 1.0;
+    in-out property <length> pan-x: 0px;
+    in-out property <length> pan-y: 0px;
+    in property <length> base-width: 640px;
+    in property <length> base-height: 480px;
+
+    callback zoom-changed(float);
+    callback reset-view();
+
+    property <bool> dragging: false;
+    property <length> drag-start-x: 0px;
+    property <length> drag-start-y: 0px;
+    property <length> pan-start-x: 0px;
+    property <length> pan-start-y: 0px;
+
+    background: UiTokens.bg-surface-alt;
+    border-radius: UiTokens.radius-md;
+    border-width: 1px;
+    border-color: UiTokens.border-subtle;
+    clip: true;
+
+    if root.has-image: Image {
+        source: root.source-image;
+        width: root.base-width * root.zoom;
+        height: root.base-height * root.zoom;
+        x: (root.width - self.width) / 2 + root.pan-x;
+        y: (root.height - self.height) / 2 + root.pan-y;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+
+    if !root.has-image: Text {
+        text: root.empty-label;
+        color: UiTokens.text-muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: root.dragging ? grabbing : grab;
+
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.dragging = true;
+                root.drag-start-x = self.mouse-x;
+                root.drag-start-y = self.mouse-y;
+                root.pan-start-x = root.pan-x;
+                root.pan-start-y = root.pan-y;
+            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+
+        moved => {
+            if root.dragging {
+                root.pan-x = root.pan-start-x + (self.mouse-x - root.drag-start-x);
+                root.pan-y = root.pan-start-y + (self.mouse-y - root.drag-start-y);
+            }
+        }
+
+        double-clicked => {
+            root.pan-x = 0px;
+            root.pan-y = 0px;
+            root.reset-view();
+        }
+
+        scroll-event(ev) => {
+            if ev.delta-y > 0px {
+                root.zoom-changed(Math.min(4.0, root.zoom + 0.15));
+                return accept;
+            } else if ev.delta-y < 0px {
+                root.zoom-changed(Math.max(0.25, root.zoom - 0.15));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Floating zoom toolbar (bottom-right)
+    Rectangle {
+        x: root.width - self.width - 10px;
+        y: root.height - self.height - 10px;
+        width: 196px;
+        height: 30px;
+        border-radius: UiTokens.radius-md;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        opacity: 0.94;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 4px;
+            alignment: center;
+
+            Rectangle {
+                width: 24px;
+                height: 22px;
+                border-radius: 4px;
+                background: minus-ta.has-hover ? UiTokens.bg-hover : transparent;
+                Text { text: "-"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                minus-ta := TouchArea {
+                    clicked => { root.zoom-changed(Math.max(0.25, root.zoom - 0.25)); }
+                }
+            }
+
+            Rectangle {
+                width: 52px;
+                height: 22px;
+                border-radius: 4px;
+                background: pct-ta.has-hover ? UiTokens.bg-hover : transparent;
+                Text {
+                    text: Math.round(root.zoom * 100) + "%";
+                    color: UiTokens.text-primary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                pct-ta := TouchArea {
+                    clicked => {
+                        root.pan-x = 0px;
+                        root.pan-y = 0px;
+                        root.zoom-changed(1.0);
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 24px;
+                height: 22px;
+                border-radius: 4px;
+                background: plus-ta.has-hover ? UiTokens.bg-hover : transparent;
+                Text { text: "+"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                plus-ta := TouchArea {
+                    clicked => { root.zoom-changed(Math.min(4.0, root.zoom + 0.25)); }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                height: 16px;
+                background: UiTokens.border-subtle;
+            }
+
+            Rectangle {
+                width: 56px;
+                height: 22px;
+                border-radius: 4px;
+                background: reset-ta.has-hover ? UiTokens.bg-hover : transparent;
+                Text { text: "Reset"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                reset-ta := TouchArea {
+                    clicked => {
+                        root.pan-x = 0px;
+                        root.pan-y = 0px;
+                        root.reset-view();
+                    }
+                }
+            }
+        }
+    }
+
+    if root.overlay-badge != "": Rectangle {
+        x: 10px;
+        y: 10px;
+        width: badge-txt.preferred-width + 16px;
+        height: 22px;
+        border-radius: 4px;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: UiTokens.border;
+        opacity: 0.92;
+        badge-txt := Text {
+            text: root.overlay-badge;
+            color: UiTokens.text-secondary;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

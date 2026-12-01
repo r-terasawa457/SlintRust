@@ -11,6 +11,9 @@ members = [
     "apps/log-workbench",
     "apps/md-studio",
     "apps/data-studio",
+    "apps/omni-viewer",
+    "apps/office-suite",
+    "apps/video-studio",
     "experiments/size-bench",
 ]
 
@@ -34,6 +37,13 @@ serde_json = "1"
 pulldown-cmark = "0.13"
 csv = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+gif = "0.14"
+tiny-skia = "0.12"
+hayro = "0.9"
+pdf-writer = "0.15"
+calamine = "0.38"
+rust_xlsxwriter = "0.105"
 
 [profile.release-thin]
 inherits = "release"
