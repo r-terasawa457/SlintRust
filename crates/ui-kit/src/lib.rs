@@ -9,6 +9,7 @@ pub mod realtime_plot;
 pub mod shell_state;
 pub mod tab_manager;
 pub mod table_model;
+pub mod timeline_state;
 pub mod toast_manager;
 pub mod tree_model;
 pub mod undo_stack;

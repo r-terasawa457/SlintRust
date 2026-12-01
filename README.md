@@ -19,6 +19,7 @@
 - **Phase 5（完了）**: 配布・パッケージング・クロス OS CI 検証（`slint::set_xdg_app_id`、`.desktop`/SVG アイコン、`dpkg-deb` / `AppDir` 実機ビルド＆サイズ計測、Windows `.ico`/VERSIONINFO & GitHub Actions クロス OS 自動配布）
 - **Phase 6（完了）**: 実用デスクトップアプリ開発レディ基盤の完成（`crates/desktop-integration` 新設・Slint 1.19 標準 `SystemTrayIcon`・二重起動防止 IPC・クリップボード・OS 通知＋Toast フォールバック・純 Rust `RealtimePlotEngine`・WGPU 30 シェーダ埋込み・`@tr` バンドル翻訳 i18n・実用スターター `apps/app-starter`）
 - **Phase 7（完了）**: 異なる 3 カテゴリの複雑な実用デスクトップアプリ実装（`apps/log-workbench`・`apps/md-studio`・`apps/data-studio`）＋共通基盤拡張（`FileChangeDetector`・`DynamicDataGrid`）＋実戦で直面した Slint 1.19 + Rust の壁・回避パターン・Kubuntu 26.04 LTS 実測ベンチマークの体系化
+- **Phase 8（完了）**: 超高難度 3 領域デスクトップアプリ実装（`apps/omni-viewer` 総合 PDF/画像/Markdown/動画ビュアー、`apps/office-suite` 統合 Writer/Calc/Slides＋XLSX/PDF、`apps/video-studio` ノンリニア動画エディタ＋CPU RGBA8/WGPU 30/GIF・PNG・WAV 出力）＋`ByteBudgetLruCache`・`TimelineState`・メディア UI 部品追加
 - **次のステップ**: Windows 11 実機検証（MS-IME・Win32 トレイ/通知・HiDPI・レンダラ計測・NSIS/MSI パッケージング）
 
 ## クイックスタート
@@ -50,6 +51,15 @@ cargo run -p md-studio                # ローカルファースト Markdown ナ
 cargo run -p md-studio -- --bench
 cargo run -p data-studio              # ローカル SQLite / CSV / JSON データスタジオ（動的 N 列 DataGrid）
 cargo run -p data-studio -- --bench
+
+# Phase 8 超高難度実用デスクトップアプリ 3 本（起動 & ヘッドレスベンチマーク）
+cargo run -p omni-viewer              # 総合ドキュメント＆メディアビュアー（PDF / 画像 / Markdown / 動画）
+cargo run -p omni-viewer -- --bench
+cargo run -p office-suite             # 統合オフィススイート（Writer / Calc / Slides + XLSX / PDF）
+cargo run -p office-suite -- --bench
+cargo run -p video-studio             # ノンリニア動画エディタ（マルチトラック + CPU RGBA8 / WGPU 30）
+cargo run -p video-studio -- --bench
+cargo run -p video-studio --features wgpu-preview
 
 # ソフトウェアレンダラでの起動例（省メモリ比較用）
 SLINT_BACKEND=winit-software cargo run --profile release-small -p ui-gallery
@@ -89,7 +99,10 @@ SlintRust/
 │   ├── app-starter/         # Phase 6: 複製してすぐ開発を始められる実用アプリスターター（i18n / Tray / OS 連携 / WGPU 30）
 │   ├── log-workbench/       # Phase 7: リアルタイムログ＆JSONL テレメトリ監視ワークベンチ（非同期 Regex / 増分 tail / 60 FPS グラフ）
 │   ├── md-studio/           # Phase 7: ローカルファースト Markdown ナレッジスタジオ（pulldown-cmark ブロック Preview / バックリンク / IME 保護）
-│   └── data-studio/         # Phase 7: ローカル SQLite / CSV / JSON データスタジオ（動的 N 列 DynamicDataGrid / Lazy Model / SQL 中断）
+│   ├── data-studio/         # Phase 7: ローカル SQLite / CSV / JSON データスタジオ（動的 N 列 DynamicDataGrid / Lazy Model / SQL 中断）
+│   ├── omni-viewer/         # Phase 8: 総合ドキュメント＆メディアビュアー（hayro PDF / image / Markdown / 動画 / ByteBudgetLruCache）
+│   ├── office-suite/        # Phase 8: 統合オフィススイート（Writer 構造化文書 / Calc 数式グラフ＆XLSX / Slides 自由配置キャンバス＆PDF）
+│   └── video-studio/        # Phase 8: ノンリニア動画エディタ（マルチトラック・タイムライン / CPU RGBA8 ＆ WGPU 30 / GIF・PNG・WAV 出力）
 ├── experiments/
 │   └── size-bench/    # Phase 3-1: Cargo プロファイル・feature 削減による最小サイズ検証アプリ
 ├── packaging/         # Phase 5: Linux .desktop / SVG アイコン / .deb・AppDir ビルドスクリプト / cargo-packager 設定

@@ -1,0 +1,33 @@
+[package]
+name = "video-studio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Nonlinear multi-track desktop video editor (CPU RGBA8 & optional WGPU 30 compositor, color grading, transitions, GIF/PNG/WAV & optional FFmpeg export)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+wgpu-preview = ["slint/renderer-femtovg-wgpu", "slint/unstable-wgpu-30"]
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+desktop-integration = { path = "../../crates/desktop-integration" }
+gif = { workspace = true }
+image = { workspace = true }
+png = { workspace = true }
+rfd = { workspace = true }
+slint = { workspace = true }
+tiny-skia = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

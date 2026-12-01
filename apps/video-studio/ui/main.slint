@@ -1,0 +1,862 @@
+import { AboutSlint, LineEdit, ListView, Palette, ScrollView, Slider } from "std-widgets.slint";
+import {
+    UiTokens,
+    MediaTransportBar,
+    CommandPalette,
+    CommandPaletteItem,
+} from "@ui-kit";
+
+export { Palette }
+
+export struct MediaBinItem {
+    source-id: string,
+    label: string,
+    kind: string,
+    duration-text: string,
+    color-swatch: color,
+}
+
+export struct RulerTickItem {
+    x-px: length,
+    label: string,
+    is-major: bool,
+}
+
+export struct TimelineClipItem {
+    clip-id: int,
+    label: string,
+    x-px: length,
+    w-px: length,
+    clip-color: color,
+    selected: bool,
+    transition-badge: string,
+    is-audio: bool,
+    waveform-bars: [float],
+}
+
+export struct TimelineTrackItem {
+    track-id: int,
+    name: string,
+    kind: string,
+    muted: bool,
+    locked: bool,
+    clips: [TimelineClipItem],
+}
+
+export component VideoStudioWindow inherits Window {
+    title: @tr("SlintRust Video Studio");
+    preferred-width: 1400px;
+    preferred-height: 890px;
+    min-width: 1000px;
+    min-height: 660px;
+    background: UiTokens.bg-app;
+
+    in-out property <bool> dark-mode: true;
+    public function apply-color-scheme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    in-out property <string> locale-code: "ja";
+    in-out property <string> status-text: "Ready";
+    in-out property <bool> can-undo: false;
+    in-out property <bool> can-redo: false;
+
+    // Preview monitor state
+    in-out property <image> preview-image;
+    in-out property <bool> wgpu-active: false;
+    in-out property <string> preview-hud-text: "640x360 | CPU RGBA8";
+    in-out property <float> vu-left: 0.0;
+    in-out property <float> vu-right: 0.0;
+
+    // Transport & timeline state
+    in-out property <bool> playing: false;
+    in-out property <bool> looping: true;
+    in-out property <float> position-ratio: 0.0;
+    in-out property <string> current-timecode: "00:00.00";
+    in-out property <string> total-timecode: "00:13.00";
+    in-out property <string> speed-label: "1.0x";
+    in-out property <float> px-per-sec: 64.0;
+    in-out property <bool> snap-enabled: true;
+    in-out property <length> playhead-x: 102px;
+
+    // Selected clip inspector
+    in-out property <int> selected-clip-id: -1;
+    in-out property <string> sel-clip-label: "No clip selected";
+    in-out property <string> sel-clip-timing: "";
+    in-out property <string> sel-clip-overlay-text: "";
+    in-out property <int> sel-transition-idx: 0;
+    in-out property <int> sel-grade-preset-idx: 0;
+    in-out property <float> sel-brightness: 0.0;
+    in-out property <float> sel-contrast: 1.0;
+    in-out property <float> sel-saturation: 1.0;
+    in-out property <float> sel-temperature: 0.0;
+    in-out property <float> sel-vignette: 0.0;
+
+    // Background export state
+    in-out property <bool> rendering: false;
+    in-out property <float> render-progress: 0.0;
+    in-out property <string> render-status-text: "";
+    in-out property <string> ffmpeg-status-text: "";
+
+    // Models
+    in property <[MediaBinItem]> media-bin: [];
+    in property <[RulerTickItem]> ruler-ticks: [];
+    in property <[TimelineTrackItem]> tracks: [];
+
+    // Overlays
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in property <[CommandPaletteItem]> command-items: [];
+    in-out property <bool> about-open: false;
+
+    // Callbacks
+    callback toggle-theme();
+    callback toggle-locale();
+    callback undo();
+    callback redo();
+    callback import-media-file();
+    callback add-bin-clip(string, string);
+    callback toggle-play();
+    callback jump-start();
+    callback step-back();
+    callback step-forward();
+    callback jump-end();
+    callback seek-ratio(float);
+    callback seek-time-px(length);
+    callback cycle-speed();
+    callback toggle-loop();
+    callback set-zoom(float);
+    callback toggle-snap();
+    callback select-clip(int);
+    callback move-clip-px(int, length);
+    callback trim-clip-left(int, float);
+    callback trim-clip-right(int, float);
+    callback split-at-playhead();
+    callback duplicate-selected();
+    callback delete-selected();
+    callback toggle-track-mute(int);
+    callback toggle-track-lock(int);
+    callback set-transition(int);
+    callback set-grade-preset(int);
+    callback update-grade(float, float, float, float, float);
+    callback update-overlay-text(string);
+    callback export-gif();
+    callback export-png-seq();
+    callback export-wav();
+    callback cancel-render();
+    callback update-command-query(string);
+    callback execute-command-index(int);
+    callback execute-command(string);
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
+                root.command-palette-open = !root.command-palette-open;
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "z" || ev.text == "Z") {
+                root.undo();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "y" || ev.text == "Y") {
+                root.redo();
+                return accept;
+            }
+            if ev.text == Key.Escape {
+                if root.command-palette-open { root.command-palette-open = false; return accept; }
+                if root.about-open { root.about-open = false; return accept; }
+            }
+            if !root.command-palette-open && !root.about-open {
+                if ev.text == " " { root.toggle-play(); return accept; }
+                if ev.text == Key.LeftArrow { root.step-back(); return accept; }
+                if ev.text == Key.RightArrow { root.step-forward(); return accept; }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // Top NLE Toolbar
+            Rectangle {
+                height: 48px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: stretch;
+
+                    Text {
+                        text: @tr("SlintRust Video Studio");
+                        color: UiTokens.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
+
+                    Rectangle {
+                        width: 54px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        opacity: root.can-undo ? 1.0 : 0.45;
+                        Text { text: "Undo"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.undo(); } }
+                    }
+                    Rectangle {
+                        width: 54px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        opacity: root.can-redo ? 1.0 : 0.45;
+                        Text { text: "Redo"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.redo(); } }
+                    }
+
+                    Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
+
+                    // Export buttons
+                    Rectangle {
+                        width: 86px; height: 28px; y: 10px; border-radius: 6px;
+                        background: UiTokens.accent;
+                        Text { text: @tr("Export GIF"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.export-gif(); } }
+                    }
+                    Rectangle {
+                        width: 88px; height: 28px; y: 10px; border-radius: 6px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Export PNGs"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.export-png-seq(); } }
+                    }
+                    Rectangle {
+                        width: 84px; height: 28px; y: 10px; border-radius: 6px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Export WAV"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.export-wav(); } }
+                    }
+
+                    if root.rendering: HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 120px; height: 14px; y: 17px; border-radius: 7px;
+                            background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                            Rectangle {
+                                width: parent.width * Math.clamp(root.render-progress, 0.0, 1.0);
+                                height: 100%; border-radius: 7px; background: #10b981;
+                            }
+                        }
+                        Rectangle {
+                            width: 92px; height: 26px; y: 11px; border-radius: 5px;
+                            background: UiTokens.badge-error-bg; border-width: 1px; border-color: UiTokens.badge-error-fg;
+                            Text { text: @tr("Cancel Render"); color: UiTokens.badge-error-fg; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { clicked => { root.cancel-render(); } }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    Rectangle {
+                        width: 64px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.command-palette-open = true; } }
+                    }
+                    Rectangle {
+                        width: 42px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: root.locale-code == "ja" ? "JA" : "EN"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.toggle-locale(); } }
+                    }
+                    Rectangle {
+                        width: 54px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: root.dark-mode ? "Light" : "Dark"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.toggle-theme(); } }
+                    }
+                    Rectangle {
+                        width: 54px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "About"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.about-open = true; } }
+                    }
+                }
+            }
+
+            // Upper 3-Pane Workspace: Media Bin | Preview Monitor | Clip Inspector
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Left: Media Bin
+                Rectangle {
+                    width: 230px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            Text { text: @tr("Media Bin"); color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Rectangle {
+                                width: 64px; height: 22px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "+ Import"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { clicked => { root.import-media-file(); } }
+                            }
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for item in root.media-bin: Rectangle {
+                                height: 48px;
+                                border-radius: 6px;
+                                background: bin-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                    Rectangle {
+                                        width: 8px; height: 30px; y: 9px; border-radius: 3px;
+                                        background: item.color-swatch;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                        Text { text: item.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 600; overflow: elide; }
+                                        Text { text: item.kind + "  •  " + item.duration-text; color: UiTokens.text-muted; font-size: 10px; }
+                                    }
+                                    Text { text: "+"; color: UiTokens.accent; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                }
+
+                                bin-ta := TouchArea {
+                                    clicked => { root.add-bin-clip(item.source-id, item.kind); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Center: Preview Monitor + Transport Bar
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: UiTokens.bg-app;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        // Preview Frame Canvas
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: #020617;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: UiTokens.border;
+                            clip: true;
+
+                            Image {
+                                width: parent.width - 24px;
+                                height: parent.height - 24px;
+                                x: 12px;
+                                y: 12px;
+                                source: root.preview-image;
+                                image-fit: contain;
+                            }
+
+                            // Top-left HUD badge
+                            Rectangle {
+                                x: 12px; y: 10px;
+                                width: hud-txt.preferred-width + 18px;
+                                height: 22px;
+                                border-radius: 4px;
+                                background: #0f172add;
+                                border-width: 1px;
+                                border-color: root.wgpu-active ? #38bdf8 : #334155;
+                                hud-txt := Text {
+                                    text: root.preview-hud-text;
+                                    color: root.wgpu-active ? #38bdf8 : #e2e8f0;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // Right-edge Stereo VU Meter
+                            Rectangle {
+                                x: parent.width - 28px;
+                                y: 16px;
+                                width: 16px;
+                                height: parent.height - 32px;
+                                border-radius: 4px;
+                                background: #0f172acc;
+                                border-width: 1px;
+                                border-color: #334155;
+
+                                Rectangle {
+                                    x: 2px;
+                                    y: parent.height - (parent.height - 4px) * Math.clamp(root.vu-left, 0.0, 1.0) - 2px;
+                                    width: 5px;
+                                    height: (parent.height - 4px) * Math.clamp(root.vu-left, 0.0, 1.0);
+                                    border-radius: 2px;
+                                    background: root.vu-left > 0.85 ? #ef4444 : #22c55e;
+                                }
+                                Rectangle {
+                                    x: 9px;
+                                    y: parent.height - (parent.height - 4px) * Math.clamp(root.vu-right, 0.0, 1.0) - 2px;
+                                    width: 5px;
+                                    height: (parent.height - 4px) * Math.clamp(root.vu-right, 0.0, 1.0);
+                                    border-radius: 2px;
+                                    background: root.vu-right > 0.85 ? #ef4444 : #22c55e;
+                                }
+                            }
+                        }
+
+                        MediaTransportBar {
+                            playing: root.playing;
+                            looping: root.looping;
+                            position-ratio: root.position-ratio;
+                            current-timecode: root.current-timecode;
+                            total-timecode: root.total-timecode;
+                            speed-label: root.speed-label;
+                            toggle-play => { root.toggle-play(); }
+                            jump-start => { root.jump-start(); }
+                            step-back => { root.step-back(); }
+                            step-forward => { root.step-forward(); }
+                            jump-end => { root.jump-end(); }
+                            seek-ratio(r) => { root.seek-ratio(r); }
+                            cycle-speed => { root.cycle-speed(); }
+                            toggle-loop => { root.toggle-loop(); }
+                        }
+                    }
+                }
+
+                // Right: Clip Color Grading & Transition Inspector
+                Rectangle {
+                    width: 286px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text { text: @tr("Clip Inspector"); color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; }
+                            Text { text: root.sel-clip-label; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; overflow: elide; }
+                            Text { text: root.sel-clip-timing; color: UiTokens.text-muted; font-size: 10px; }
+
+                            // Transition selector
+                            Text { text: "Transition In"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                for tr_opt[idx] in ["None", "Fade", "WipeL", "WipeU", "Dip"]: Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.bg-surface-alt;
+                                    border-width: 1px; border-color: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.border-subtle;
+                                    Text {
+                                        text: tr_opt;
+                                        color: root.sel-transition-idx == idx ? UiTokens.accent-fg : UiTokens.text-secondary;
+                                        font-size: 9px; font-weight: 700;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                    TouchArea { clicked => { root.set-transition(idx); } }
+                                }
+                            }
+
+                            // Color Grade Presets
+                            Text { text: "Color Grade Preset"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                for pr_opt[idx] in ["Neutral", "Cinema", "Noir", "Warm", "Film"]: Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.bg-surface-alt;
+                                    border-width: 1px; border-color: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.border-subtle;
+                                    Text {
+                                        text: pr_opt;
+                                        color: root.sel-grade-preset-idx == idx ? #ffffff : UiTokens.text-secondary;
+                                        font-size: 9px; font-weight: 700;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                    TouchArea { clicked => { root.set-grade-preset(idx); } }
+                                }
+                            }
+
+                            // Sliders
+                            Text { text: "Brightness: " + Math.round(root.sel-brightness * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                            Slider {
+                                minimum: -0.5; maximum: 0.5; value <=> root.sel-brightness;
+                                changed(v) => { root.update-grade(v, root.sel-contrast, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                            }
+
+                            Text { text: "Contrast: " + Math.round(root.sel-contrast * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                            Slider {
+                                minimum: 0.5; maximum: 2.0; value <=> root.sel-contrast;
+                                changed(v) => { root.update-grade(root.sel-brightness, v, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                            }
+
+                            Text { text: "Saturation: " + Math.round(root.sel-saturation * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                            Slider {
+                                minimum: 0.0; maximum: 2.0; value <=> root.sel-saturation;
+                                changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, v, root.sel-temperature, root.sel-vignette); }
+                            }
+
+                            Text { text: "Vignette: " + Math.round(root.sel-vignette * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                            Slider {
+                                minimum: 0.0; maximum: 1.0; value <=> root.sel-vignette;
+                                changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, root.sel-saturation, root.sel-temperature, v); }
+                            }
+
+                            // Title text editor
+                            Text { text: "Overlay Title Text"; color: UiTokens.text-secondary; font-size: 10px; }
+                            LineEdit {
+                                text <=> root.sel-clip-overlay-text;
+                                placeholder-text: "Title lower-third text...";
+                                edited(t) => { root.update-overlay-text(t); }
+                            }
+
+                            // Fine trim controls
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                    Text { text: "Trim L +0.5s"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { clicked => { root.trim-clip-left(root.selected-clip-id, 0.5); } }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                    Text { text: "Trim R -0.5s"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { clicked => { root.trim-clip-right(root.selected-clip-id, -0.5); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // BOTTOM: MULTI-TRACK NONLINEAR TIMELINE
+            // =====================================================================
+            Rectangle {
+                height: 292px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border;
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    // Timeline Action Bar
+                    Rectangle {
+                        height: 36px;
+                        background: UiTokens.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: UiTokens.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 8px; alignment: stretch;
+
+                            Rectangle {
+                                width: 76px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.accent;
+                                Text { text: @tr("Split (S)"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { clicked => { root.split-at-playhead(); } }
+                            }
+                            Rectangle {
+                                width: 72px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: @tr("Duplicate"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { clicked => { root.duplicate-selected(); } }
+                            }
+                            Rectangle {
+                                width: 62px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.badge-error-bg; border-width: 1px; border-color: UiTokens.badge-error-fg;
+                                Text { text: @tr("Delete"); color: UiTokens.badge-error-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { clicked => { root.delete-selected(); } }
+                            }
+                            Rectangle {
+                                width: 68px; height: 24px; y: 6px; border-radius: 4px;
+                                background: root.snap-enabled ? UiTokens.bg-selected : UiTokens.bg-elevated;
+                                border-width: 1px; border-color: root.snap-enabled ? UiTokens.accent : UiTokens.border;
+                                Text { text: root.snap-enabled ? "Snap: ON" : "Snap: OFF"; color: root.snap-enabled ? UiTokens.accent : UiTokens.text-muted; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { clicked => { root.toggle-snap(); } }
+                            }
+
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                            Text { text: "Zoom (" + Math.round(root.px-per-sec) + " px/s)"; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
+                            Slider {
+                                width: 150px;
+                                minimum: 28.0;
+                                maximum: 180.0;
+                                value <=> root.px-per-sec;
+                                changed(z) => { root.set-zoom(z); }
+                            }
+                        }
+                    }
+
+                    // Ruler + Tracks Area
+                    timeline-body := Rectangle {
+                        vertical-stretch: 1;
+                        background: UiTokens.bg-app;
+                        clip: true;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            // Timecode Ruler
+                            HorizontalLayout {
+                                height: 24px;
+                                spacing: 0px;
+
+                                Rectangle {
+                                    width: 128px;
+                                    background: UiTokens.bg-surface;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
+                                    Text { text: "TRACKS"; color: UiTokens.text-muted; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+
+                                ruler-area := Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: UiTokens.bg-surface-alt;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
+                                    clip: true;
+
+                                    for tk in root.ruler-ticks: Rectangle {
+                                        x: tk.x-px;
+                                        y: 0px;
+                                        width: 1px;
+                                        height: tk.is-major ? 24px : 10px;
+                                        background: UiTokens.border;
+                                        if tk.is-major: Text {
+                                            x: 4px; y: 4px;
+                                            text: tk.label;
+                                            color: UiTokens.text-muted;
+                                            font-size: 9px;
+                                        }
+                                    }
+
+                                    TouchArea {
+                                        width: 100%; height: 100%;
+                                        mouse-cursor: pointer;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.move) && self.pressed {
+                                                root.seek-time-px(self.mouse-x);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4 Tracks (V2, V1, T1, A1)
+                            for tr in root.tracks: HorizontalLayout {
+                                height: 54px;
+                                spacing: 0px;
+
+                                // Track Header (Name + Mute + Lock)
+                                Rectangle {
+                                    width: 128px;
+                                    background: UiTokens.bg-surface;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        spacing: 4px;
+                                        Text { text: tr.name; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Rectangle {
+                                                width: 28px; height: 18px; border-radius: 3px;
+                                                background: tr.muted ? #ef4444 : UiTokens.bg-surface-alt;
+                                                border-width: 1px; border-color: UiTokens.border;
+                                                Text { text: "M"; color: tr.muted ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                TouchArea { clicked => { root.toggle-track-mute(tr.track-id); } }
+                                            }
+                                            Rectangle {
+                                                width: 28px; height: 18px; border-radius: 3px;
+                                                background: tr.locked ? #f59e0b : UiTokens.bg-surface-alt;
+                                                border-width: 1px; border-color: UiTokens.border;
+                                                Text { text: "L"; color: tr.locked ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                TouchArea { clicked => { root.toggle-track-lock(tr.track-id); } }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Track Lane with draggable clips
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: tr.muted ? UiTokens.bg-surface-alt : UiTokens.bg-app;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
+                                    clip: true;
+
+                                    for clip in tr.clips: Rectangle {
+                                        property <bool> dragging: false;
+                                        property <length> drag-start-mx: 0px;
+                                        property <length> orig-x: 0px;
+
+                                        x: clip.x-px;
+                                        y: 5px;
+                                        width: Math.max(24px, clip.w-px);
+                                        height: 44px;
+                                        border-radius: 5px;
+                                        background: clip.clip-color;
+                                        border-width: clip.selected ? 2px : 1px;
+                                        border-color: clip.selected ? #f8fafc : #00000055;
+                                        opacity: tr.muted ? 0.45 : 1.0;
+                                        clip: true;
+
+                                        // Audio waveform peaks visualization
+                                        if clip.is-audio: HorizontalLayout {
+                                            x: 4px; y: 18px;
+                                            width: parent.width - 8px;
+                                            height: 22px;
+                                            spacing: 2px;
+                                            alignment: stretch;
+                                            for pk in clip.waveform-bars: Rectangle {
+                                                horizontal-stretch: 1;
+                                                y: parent.height * (1.0 - Math.clamp(pk, 0.1, 1.0));
+                                                height: parent.height * Math.clamp(pk, 0.1, 1.0);
+                                                background: #ffffff66;
+                                                border-radius: 1px;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 6px; padding-right: 6px; padding-top: 3px;
+                                            spacing: 4px;
+                                            Text {
+                                                text: clip.label;
+                                                color: #ffffff;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if clip.transition-badge != "": Rectangle {
+                                                width: 34px; height: 14px; border-radius: 3px;
+                                                background: #00000055;
+                                                Text { text: clip.transition-badge; color: #e2e8f0; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+
+                                        // Anchor-delta clip horizontal drag
+                                        TouchArea {
+                                            width: 100%; height: 100%;
+                                            mouse-cursor: parent.dragging ? grabbing : pointer;
+                                            pointer-event(ev) => {
+                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                    root.select-clip(clip.clip-id);
+                                                    parent.dragging = true;
+                                                    parent.drag-start-mx = self.mouse-x;
+                                                    parent.orig-x = clip.x-px;
+                                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                    parent.dragging = false;
+                                                }
+                                            }
+                                            moved => {
+                                                if parent.dragging {
+                                                    root.move-clip-px(
+                                                        clip.clip-id,
+                                                        parent.orig-x + (self.mouse-x - parent.drag-start-mx),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Vertical Red Playhead Line across Ruler + All Tracks
+                        Rectangle {
+                            x: 128px + root.playhead-x;
+                            y: 0px;
+                            width: 2px;
+                            height: parent.height;
+                            background: #ef4444;
+                        }
+                    }
+                }
+            }
+
+            // Bottom Status Bar
+            Rectangle {
+                height: 24px;
+                background: UiTokens.bg-surface-alt;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 12px;
+                    Text { text: root.status-text; color: UiTokens.text-primary; font-size: 11px; vertical-alignment: center; }
+                    if root.render-status-text != "": Text { text: root.render-status-text; color: #10b981; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text { text: root.ffmpeg-status-text; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+
+    if root.command-palette-open: CommandPalette {
+        open: root.command-palette-open;
+        query <=> root.command-query;
+        items: root.command-items;
+        query-changed(q) => { root.update-command-query(q); }
+        execute-selected(idx) => {
+            root.command-palette-open = false;
+            root.execute-command-index(idx);
+        }
+        dismissed => { root.command-palette-open = false; }
+    }
+
+    if root.about-open: Rectangle {
+        width: 100%; height: 100%; background: UiTokens.scrim;
+        TouchArea { clicked => { root.about-open = false; } }
+        Rectangle {
+            width: 450px; height: 360px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: UiTokens.bg-elevated;
+            border-radius: UiTokens.radius-lg;
+            border-width: 1px; border-color: UiTokens.border;
+
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: @tr("About & License"); color: UiTokens.text-primary; font-size: 16px; font-weight: 700; }
+                Text {
+                    text: "SlintRust Video Studio (MIT License) — Multi-track nonlinear video editor with pure-Rust RGBA8 compositor, optional WGPU 30 WGSL preview, GIF/PNG/WAV exporters, and FFmpeg CLI bridge built with Slint 1.19.";
+                    color: UiTokens.text-secondary; font-size: 12px; wrap: word-wrap;
+                }
+                AboutSlint { height: 150px; }
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 84px; height: 30px; border-radius: 6px; background: UiTokens.accent;
+                        Text { text: "Close"; color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.about-open = false; } }
+                    }
+                }
+            }
+        }
+    }
+}

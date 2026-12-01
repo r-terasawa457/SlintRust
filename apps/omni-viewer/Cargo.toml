@@ -1,0 +1,35 @@
+[package]
+name = "omni-viewer"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Unified document and media viewer (PDF via hayro, images, Markdown, animated video/GIF, ByteBudgetLruCache)"
+
+[features]
+default = []
+windows-gui-subsystem = []
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+desktop-integration = { path = "../../crates/desktop-integration" }
+gif = { workspace = true }
+hayro = { workspace = true }
+image = { workspace = true }
+pdf-writer = { workspace = true }
+png = { workspace = true }
+pulldown-cmark = { workspace = true }
+rfd = { workspace = true }
+slint = { workspace = true }
+tiny-skia = { workspace = true }
+tokio = { workspace = true }
+ui-kit = { path = "../../crates/ui-kit" }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19.1"
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

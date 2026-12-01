@@ -1,0 +1,625 @@
+import { AboutSlint, ListView, Palette, ScrollView } from "std-widgets.slint";
+import {
+    UiTokens,
+    ZoomableViewport,
+    MediaTransportBar,
+    CommandPalette,
+    CommandPaletteItem,
+    MiniBarChart,
+    BarChartItem,
+} from "@ui-kit";
+
+export { Palette }
+
+export struct MediaListItem {
+    entry-index: int,
+    title: string,
+    badge: string,
+    subtitle: string,
+    selected: bool,
+}
+
+export struct ThumbnailItem {
+    item-index: int,
+    label: string,
+    selected: bool,
+}
+
+export struct MarkdownBlockItem {
+    kind: string,
+    text: string,
+    level: int,
+}
+
+export component OmniViewerWindow inherits Window {
+    title: @tr("SlintRust Omni Viewer");
+    preferred-width: 1360px;
+    preferred-height: 860px;
+    min-width: 960px;
+    min-height: 620px;
+    background: UiTokens.bg-app;
+
+    in-out property <bool> dark-mode: false;
+    public function apply-color-scheme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    in-out property <string> locale-code: "ja";
+    in-out property <string> active-filter: "ALL";
+    in-out property <string> active-mode: "pdf"; // "pdf" | "image" | "markdown" | "video"
+    in-out property <string> active-title: "";
+    in-out property <string> viewport-badge: "";
+    in-out property <image> viewport-image;
+    in-out property <bool> has-viewport-image: false;
+    in-out property <float> zoom-scale: 1.0;
+    in-out property <length> pan-x: 0px;
+    in-out property <length> pan-y: 0px;
+    in-out property <length> base-img-width: 595px;
+    in-out property <length> base-img-height: 842px;
+    in-out property <int> current-page: 0;
+    in-out property <int> total-pages: 1;
+    in-out property <int> rotation-deg: 0;
+
+    // Video transport state
+    in-out property <bool> video-playing: false;
+    in-out property <bool> video-looping: true;
+    in-out property <float> video-ratio: 0.0;
+    in-out property <string> video-current-tc: "00:00.00";
+    in-out property <string> video-total-tc: "00:02.00";
+    in-out property <string> video-speed-label: "1.0x";
+
+    // Models
+    in property <[MediaListItem]> media-items: [];
+    in property <[ThumbnailItem]> thumbnail-items: [];
+    in property <[MarkdownBlockItem]> markdown-blocks: [];
+    in property <[BarChartItem]> histogram-bars: [];
+
+    // Inspector telemetry
+    in-out property <string> meta-format: "";
+    in-out property <string> meta-dimensions: "";
+    in-out property <string> meta-filesize: "";
+    in-out property <string> meta-decode-ms: "";
+    in-out property <string> cache-usage-text: "";
+    in-out property <string> cache-ratio-text: "";
+    in-out property <string> ffmpeg-status-text: "";
+    in-out property <string> status-text: "Ready";
+
+    // Overlays
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in property <[CommandPaletteItem]> command-items: [];
+    in-out property <bool> about-open: false;
+
+    callback toggle-theme();
+    callback toggle-locale();
+    callback open-file-dialog();
+    callback select-filter(string);
+    callback select-media(int);
+    callback select-page(int);
+    callback prev-page();
+    callback next-page();
+    callback set-zoom(float);
+    callback fit-width();
+    callback rotate-cw();
+    callback clear-cache();
+    callback video-toggle-play();
+    callback video-jump-start();
+    callback video-step-back();
+    callback video-step-forward();
+    callback video-jump-end();
+    callback video-seek-ratio(float);
+    callback video-cycle-speed();
+    callback video-toggle-loop();
+    callback update-command-query(string);
+    callback execute-command-index(int);
+    callback execute-command(string);
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
+                root.command-palette-open = !root.command-palette-open;
+                return accept;
+            }
+            if ev.text == Key.Escape {
+                if root.command-palette-open {
+                    root.command-palette-open = false;
+                    return accept;
+                }
+                if root.about-open {
+                    root.about-open = false;
+                    return accept;
+                }
+            }
+            if !root.command-palette-open && !root.about-open {
+                if ev.text == Key.LeftArrow {
+                    if root.active-mode == "video" { root.video-step-back(); } else { root.prev-page(); }
+                    return accept;
+                }
+                if ev.text == Key.RightArrow {
+                    if root.active-mode == "video" { root.video-step-forward(); } else { root.next-page(); }
+                    return accept;
+                }
+                if ev.text == " " && root.active-mode == "video" {
+                    root.video-toggle-play();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // Top Toolbar
+            Rectangle {
+                height: 48px;
+                background: UiTokens.bg-surface;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: stretch;
+
+                    Text {
+                        text: @tr("SlintRust Omni Viewer");
+                        color: UiTokens.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
+
+                    Rectangle {
+                        width: 96px; height: 30px; y: 9px; border-radius: 6px;
+                        background: UiTokens.accent;
+                        Text { text: @tr("Open File"); color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.open-file-dialog(); } }
+                    }
+
+                    Rectangle {
+                        width: 78px; height: 30px; y: 9px; border-radius: 6px;
+                        background: rot-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Rotate 90°"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        rot-ta := TouchArea { clicked => { root.rotate-cw(); } }
+                    }
+
+                    Rectangle {
+                        width: 76px; height: 30px; y: 9px; border-radius: 6px;
+                        background: fit-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Fit Width"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        fit-ta := TouchArea { clicked => { root.fit-width(); } }
+                    }
+
+                    if root.active-mode == "pdf": HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        Rectangle {
+                            width: 28px; height: 28px; y: 10px; border-radius: 4px;
+                            background: pprev-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                            border-width: 1px; border-color: UiTokens.border;
+                            Text { text: "<"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            pprev-ta := TouchArea { clicked => { root.prev-page(); } }
+                        }
+                        Text {
+                            text: (root.current-page + 1) + " / " + root.total-pages;
+                            color: UiTokens.text-primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 28px; height: 28px; y: 10px; border-radius: 4px;
+                            background: pnext-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                            border-width: 1px; border-color: UiTokens.border;
+                            Text { text: ">"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            pnext-ta := TouchArea { clicked => { root.next-page(); } }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    Rectangle {
+                        width: 72px; height: 28px; y: 10px; border-radius: 6px;
+                        background: cmd-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        cmd-ta := TouchArea { clicked => { root.command-palette-open = true; } }
+                    }
+
+                    Rectangle {
+                        width: 44px; height: 28px; y: 10px; border-radius: 6px;
+                        background: loc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: root.locale-code == "ja" ? "JA" : "EN"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        loc-ta := TouchArea { clicked => { root.toggle-locale(); } }
+                    }
+
+                    Rectangle {
+                        width: 56px; height: 28px; y: 10px; border-radius: 6px;
+                        background: theme-btn-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: root.dark-mode ? "Light" : "Dark"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        theme-btn-ta := TouchArea { clicked => { root.toggle-theme(); } }
+                    }
+
+                    Rectangle {
+                        width: 56px; height: 28px; y: 10px; border-radius: 6px;
+                        background: ab-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "About"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        ab-ta := TouchArea { clicked => { root.about-open = true; } }
+                    }
+                }
+            }
+
+            // Main 3-Pane Body
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Left Sidebar: Library + Thumbnails
+                Rectangle {
+                    width: 248px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        Text {
+                            text: @tr("Documents & Media");
+                            color: UiTokens.text-secondary;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for f in ["ALL", "PDF", "IMG", "MD", "VID"]: Rectangle {
+                                height: 24px;
+                                horizontal-stretch: 1;
+                                border-radius: 4px;
+                                background: root.active-filter == f ? UiTokens.accent : UiTokens.bg-surface-alt;
+                                border-width: 1px;
+                                border-color: root.active-filter == f ? UiTokens.accent : UiTokens.border-subtle;
+                                Text {
+                                    text: f;
+                                    color: root.active-filter == f ? UiTokens.accent-fg : UiTokens.text-secondary;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea { clicked => { root.select-filter(f); } }
+                            }
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for item in root.media-items: Rectangle {
+                                height: 48px;
+                                border-radius: 6px;
+                                background: item.selected ? UiTokens.bg-selected : (item-ta.has-hover ? UiTokens.bg-hover : transparent);
+                                border-width: item.selected ? 1px : 0px;
+                                border-color: UiTokens.accent;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    alignment: stretch;
+
+                                    Rectangle {
+                                        width: 34px; height: 22px; y: 13px; border-radius: 4px;
+                                        background: item.badge == "PDF" ? #ef4444 : (item.badge == "IMG" ? #10b981 : (item.badge == "MD" ? #3b82f6 : #8b5cf6));
+                                        Text { text: item.badge; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: item.title; color: UiTokens.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Text { text: item.subtitle; color: UiTokens.text-muted; font-size: 10px; overflow: elide; }
+                                    }
+                                }
+
+                                item-ta := TouchArea {
+                                    clicked => { root.select-media(item.entry-index); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: UiTokens.border-subtle; }
+
+                        Text {
+                            text: @tr("Thumbnails");
+                            color: UiTokens.text-secondary;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+
+                        ListView {
+                            height: 210px;
+                            for th in root.thumbnail-items: Rectangle {
+                                height: 32px;
+                                border-radius: 4px;
+                                background: th.selected ? UiTokens.bg-selected : (thumb-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+                                border-width: 1px;
+                                border-color: th.selected ? UiTokens.accent : UiTokens.border-subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: th.label;
+                                        color: th.selected ? UiTokens.accent : UiTokens.text-primary;
+                                        font-size: 11px;
+                                        font-weight: th.selected ? 700 : 400;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                thumb-ta := TouchArea {
+                                    clicked => { root.select-page(th.item-index); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Center Viewport
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: UiTokens.bg-app;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 8px;
+                            Text {
+                                text: root.active-title;
+                                color: UiTokens.text-primary;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Text {
+                                text: root.meta-decode-ms;
+                                color: UiTokens.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.active-mode != "markdown": ZoomableViewport {
+                            vertical-stretch: 1;
+                            source-image: root.viewport-image;
+                            has-image: root.has-viewport-image;
+                            overlay-badge: root.viewport-badge;
+                            zoom <=> root.zoom-scale;
+                            pan-x <=> root.pan-x;
+                            pan-y <=> root.pan-y;
+                            base-width: root.base-img-width;
+                            base-height: root.base-img-height;
+                            zoom-changed(z) => { root.set-zoom(z); }
+                            reset-view => { root.fit-width(); }
+                        }
+
+                        if root.active-mode == "video": MediaTransportBar {
+                            playing: root.video-playing;
+                            looping: root.video-looping;
+                            position-ratio: root.video-ratio;
+                            current-timecode: root.video-current-tc;
+                            total-timecode: root.video-total-tc;
+                            speed-label: root.video-speed-label;
+                            toggle-play => { root.video-toggle-play(); }
+                            jump-start => { root.video-jump-start(); }
+                            step-back => { root.video-step-back(); }
+                            step-forward => { root.video-step-forward(); }
+                            jump-end => { root.video-jump-end(); }
+                            seek-ratio(r) => { root.video-seek-ratio(r); }
+                            cycle-speed => { root.video-cycle-speed(); }
+                            toggle-loop => { root.video-toggle-loop(); }
+                        }
+
+                        if root.active-mode == "markdown": Rectangle {
+                            vertical-stretch: 1;
+                            background: UiTokens.bg-surface;
+                            border-radius: UiTokens.radius-md;
+                            border-width: 1px;
+                            border-color: UiTokens.border-subtle;
+
+                            ListView {
+                                width: 100%;
+                                height: 100%;
+                                for blk in root.markdown-blocks: Rectangle {
+                                    background: blk.kind == "code" ? UiTokens.bg-surface-alt : (blk.kind == "quote" ? UiTokens.bg-selected : transparent);
+                                    border-radius: 4px;
+                                    VerticalLayout {
+                                        padding-left: 18px;
+                                        padding-right: 18px;
+                                        padding-top: blk.kind == "heading" ? 12px : 5px;
+                                        padding-bottom: 5px;
+                                        Text {
+                                            text: blk.text;
+                                            color: blk.kind == "heading" ? UiTokens.text-primary : (blk.kind == "code" ? UiTokens.accent : UiTokens.text-secondary);
+                                            font-size: blk.kind == "heading" ? (blk.level == 1 ? 20px : (blk.level == 2 ? 16px : 14px)) : (blk.kind == "code" ? 11px : 13px);
+                                            font-weight: blk.kind == "heading" ? 700 : 400;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right Inspector Panel
+                Rectangle {
+                    width: 296px;
+                    background: UiTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            Text {
+                                text: @tr("Inspector & Cache");
+                                color: UiTokens.text-secondary;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+
+                            Rectangle {
+                                background: UiTokens.bg-surface-alt;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+                                    Text { text: "Format: " + root.meta-format; color: UiTokens.text-primary; font-size: 11px; }
+                                    Text { text: "Size: " + root.meta-dimensions; color: UiTokens.text-secondary; font-size: 11px; }
+                                    Text { text: "File: " + root.meta-filesize; color: UiTokens.text-secondary; font-size: 11px; }
+                                    Text { text: "Rotation: " + root.rotation-deg + "°"; color: UiTokens.text-secondary; font-size: 11px; }
+                                    Text { text: root.meta-decode-ms; color: UiTokens.accent; font-size: 11px; font-weight: 600; }
+                                }
+                            }
+
+                            Rectangle {
+                                background: UiTokens.bg-surface-alt;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+                                    Text { text: "ByteBudgetLruCache"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; }
+                                    Text { text: root.cache-usage-text; color: UiTokens.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                    Text { text: root.cache-ratio-text; color: UiTokens.text-muted; font-size: 11px; wrap: word-wrap; }
+                                    Rectangle {
+                                        height: 26px; border-radius: 4px;
+                                        background: clr-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+                                        border-width: 1px; border-color: UiTokens.border;
+                                        Text { text: @tr("Clear Cache"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                        clr-ta := TouchArea { clicked => { root.clear-cache(); } }
+                                    }
+                                }
+                            }
+
+                            MiniBarChart {
+                                title: "Luma Histogram (8 bins)";
+                                bars: root.histogram-bars;
+                            }
+
+                            Rectangle {
+                                background: UiTokens.bg-surface-alt;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 4px;
+                                    Text { text: "FFmpeg Bridge"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; }
+                                    Text { text: root.ffmpeg-status-text; color: UiTokens.text-muted; font-size: 10px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Status Bar
+            Rectangle {
+                height: 26px;
+                background: UiTokens.bg-surface-alt;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 12px;
+                    Text { text: root.status-text; color: UiTokens.text-primary; font-size: 11px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text { text: root.cache-usage-text; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
+                    Text { text: root.ffmpeg-status-text; color: UiTokens.text-muted; font-size: 11px; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+
+    if root.command-palette-open: CommandPalette {
+        open: root.command-palette-open;
+        query <=> root.command-query;
+        items: root.command-items;
+        query-changed(q) => { root.update-command-query(q); }
+        execute-selected(idx) => {
+            root.command-palette-open = false;
+            root.execute-command-index(idx);
+        }
+        dismissed => { root.command-palette-open = false; }
+    }
+
+    if root.about-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: UiTokens.scrim;
+
+        TouchArea { clicked => { root.about-open = false; } }
+
+        Rectangle {
+            width: 440px;
+            height: 360px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: UiTokens.bg-elevated;
+            border-radius: UiTokens.radius-lg;
+            border-width: 1px;
+            border-color: UiTokens.border;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: @tr("About & License"); color: UiTokens.text-primary; font-size: 16px; font-weight: 700; }
+                Text {
+                    text: "SlintRust Omni Viewer (MIT License) — Pure-Rust PDF (hayro 0.9), Image (image 0.25), Markdown (pulldown-cmark), and Video viewer built with Slint 1.19.";
+                    color: UiTokens.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                AboutSlint { height: 150px; }
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 84px; height: 30px; border-radius: 6px;
+                        background: UiTokens.accent;
+                        Text { text: "Close"; color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.about-open = false; } }
+                    }
+                }
+            }
+        }
+    }
+}

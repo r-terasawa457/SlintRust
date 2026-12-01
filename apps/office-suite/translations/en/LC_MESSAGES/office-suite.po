@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Office Suite"
+msgstr "SlintRust Office Suite"
+
+msgid "Writer"
+msgstr "Writer"
+
+msgid "Calc"
+msgstr "Calc"
+
+msgid "Slides"
+msgstr "Slides"
+
+msgid "Export PDF"
+msgstr "Export PDF"
+
+msgid "Export XLSX"
+msgstr "Export XLSX"
+
+msgid "Import XLSX"
+msgstr "Import XLSX"
+
+msgid "Present"
+msgstr "Present"
+
+msgid "Add Block"
+msgstr "Add Block"
+
+msgid "Add Slide"
+msgstr "Add Slide"
+
+msgid "Undo"
+msgstr "Undo"
+
+msgid "Redo"
+msgstr "Redo"
+
+msgid "About & License"
+msgstr "About & License"

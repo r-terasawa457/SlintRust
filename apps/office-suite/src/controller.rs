@@ -1,0 +1,1122 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use desktop_integration::diagnostics::DiagnosticLogger;
+use slint::{
+    Color, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel,
+};
+use ui_kit::command_registry::{CommandEntry, CommandRegistry};
+use ui_kit::undo_stack::UndoStack;
+
+use crate::calc::{CalcSheet, CellCoord, CellValue, col_index_to_letters};
+use crate::pdf_export::{export_slides_pdf_bytes, export_writer_pdf_bytes};
+use crate::slides::{SlideDeck, SlideElementKind};
+use crate::writer::{BlockKind, TextAlign, WriterDocument};
+use crate::{
+    BarChartItem, CalcCellItem, CalcHeaderItem, CalcRowItem, CommandPaletteItem,
+    OfficeSuiteWindow, SlideElementItem, SlideThumbItem, WriterBlockItem,
+};
+
+pub struct OfficeSuiteServices {
+    pub settings_path: PathBuf,
+    pub logger: DiagnosticLogger,
+}
+
+#[derive(Debug, Clone)]
+enum OfficeAction {
+    Writer(WriterDocument),
+    CalcCell { coord: CellCoord, raw: String },
+    Slides(SlideDeck),
+}
+
+struct LazyCalcRowModel {
+    sheet: Rc<RefCell<CalcSheet>>,
+    selected: Rc<RefCell<CellCoord>>,
+    notify: ModelNotify,
+}
+
+impl LazyCalcRowModel {
+    fn new(sheet: Rc<RefCell<CalcSheet>>, selected: Rc<RefCell<CellCoord>>) -> Self {
+        Self {
+            sheet,
+            selected,
+            notify: ModelNotify::default(),
+        }
+    }
+
+    fn reset(&self) {
+        self.notify.reset();
+    }
+}
+
+impl Model for LazyCalcRowModel {
+    type Data = CalcRowItem;
+
+    fn row_count(&self) -> usize {
+        self.sheet.borrow().rows
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let sheet = self.sheet.borrow();
+        if row >= sheet.rows {
+            return None;
+        }
+        let sel = *self.selected.borrow();
+        let mut cells = Vec::with_capacity(sheet.cols);
+        for c in 0..sheet.cols {
+            let coord = CellCoord { row, col: c };
+            let cell_opt = sheet.get_cell(coord);
+            let text = cell_opt.map(|cell| cell.display_text()).unwrap_or_default();
+            let bold = cell_opt.map(|cell| cell.bold).unwrap_or(false);
+            let is_formula = cell_opt
+                .map(|cell| cell.raw.starts_with('='))
+                .unwrap_or(false);
+            let is_error = cell_opt
+                .map(|cell| matches!(cell.value, CellValue::Error(_)))
+                .unwrap_or(false);
+            cells.push(CalcCellItem {
+                col_idx: c as i32,
+                text: text.into(),
+                bold,
+                is_formula,
+                is_error,
+                selected: sel == coord,
+            });
+        }
+        Some(CalcRowItem {
+            row_idx: row as i32,
+            row_label: format!("{}", row + 1).into(),
+            cells: ModelRc::new(VecModel::from(cells)),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
+
+struct OfficeState {
+    settings: AppSettings,
+    settings_path: PathBuf,
+    logger: DiagnosticLogger,
+    writer: WriterDocument,
+    writer_selected: usize,
+    calc_sheet: Rc<RefCell<CalcSheet>>,
+    calc_selected: Rc<RefCell<CellCoord>>,
+    calc_model: Rc<LazyCalcRowModel>,
+    slides: SlideDeck,
+    active_slide: usize,
+    selected_elem_id: Option<u64>,
+    undo: UndoStack<OfficeAction>,
+    commands: CommandRegistry,
+    suppress_text_sync: bool,
+}
+
+pub struct OfficeSuiteController {
+    state: Rc<RefCell<OfficeState>>,
+}
+
+impl OfficeSuiteController {
+    pub fn attach(ui: &OfficeSuiteWindow, services: OfficeSuiteServices) -> Rc<Self> {
+        let (settings, _warn) = load_settings(&services.settings_path);
+        let dark = matches!(settings.theme, ThemeMode::Dark);
+        ui.set_dark_mode(dark);
+        ui.invoke_apply_color_scheme(dark);
+        let _ = slint::select_bundled_translation("ja");
+
+        let calc_sheet = Rc::new(RefCell::new(CalcSheet::sample_financial_sheet()));
+        let calc_selected = Rc::new(RefCell::new(CellCoord { row: 7, col: 5 }));
+        let calc_model = Rc::new(LazyCalcRowModel::new(
+            calc_sheet.clone(),
+            calc_selected.clone(),
+        ));
+
+        let mut commands = CommandRegistry::new();
+        for (id, title, cat, shortcut, desc) in [
+            ("mode-writer", "Switch to Writer (Document)", "Mode", "", "Rich-block A4 editor + PDF export"),
+            ("mode-calc", "Switch to Calc (Spreadsheet)", "Mode", "", "2D formula engine + XLSX + live chart"),
+            ("mode-slides", "Switch to Slides (Presentation)", "Mode", "", "16:9 free-placement canvas + F5 show"),
+            ("export-pdf", "Export Active Document to PDF", "File", "", "Pure-Rust pdf-writer export"),
+            ("export-xlsx", "Export Calc Sheet to XLSX", "File", "", "Pure-Rust rust_xlsxwriter export"),
+            ("present", "Start Slide Presentation", "Slides", "F5", "Full-window slideshow mode"),
+            ("undo", "Undo Last Action", "Edit", "Ctrl+Z", "Revert last edit"),
+            ("redo", "Redo Action", "Edit", "Ctrl+Y", "Re-apply undone edit"),
+            ("toggle-theme", "Toggle Light / Dark Theme", "View", "", "Switch color scheme"),
+            ("toggle-locale", "Switch Language (JA / EN)", "View", "", "Toggle Slint @tr locale"),
+            ("about", "About & Slint License", "Help", "", "Show attribution modal"),
+        ] {
+            commands.register(CommandEntry::new(id, title, cat, shortcut, [title, desc], desc));
+        }
+
+        let slides = SlideDeck::sample_deck();
+        let first_elem = slides.slides[0].elements.first().map(|e| e.id);
+
+        let state = Rc::new(RefCell::new(OfficeState {
+            settings,
+            settings_path: services.settings_path,
+            logger: services.logger,
+            writer: WriterDocument::sample_bilingual(),
+            writer_selected: 0,
+            calc_sheet,
+            calc_selected,
+            calc_model: calc_model.clone(),
+            slides,
+            active_slide: 0,
+            selected_elem_id: first_elem,
+            undo: UndoStack::new(128),
+            commands,
+            suppress_text_sync: false,
+        }));
+
+        ui.set_calc_rows(ModelRc::from(calc_model));
+
+        Self::wire_callbacks(ui, &state);
+        Self::refresh_commands(ui, &state, "");
+        Self::sync_writer(ui, &state);
+        Self::sync_calc(ui, &state);
+        Self::sync_slides(ui, &state);
+        Self::sync_undo_flags(ui, &state.borrow());
+
+        Rc::new(Self { state })
+    }
+
+    pub fn set_theme_direct(&self, ui: &OfficeSuiteWindow, mode: ThemeMode) {
+        let dark = matches!(mode, ThemeMode::Dark);
+        self.state.borrow_mut().settings.theme = mode;
+        ui.set_dark_mode(dark);
+        ui.invoke_apply_color_scheme(dark);
+    }
+
+    pub fn set_mode_direct(&self, ui: &OfficeSuiteWindow, mode: &str) {
+        ui.set_active_mode(mode.into());
+        match mode {
+            "writer" => Self::sync_writer(ui, &self.state),
+            "calc" => Self::sync_calc(ui, &self.state),
+            "slides" => Self::sync_slides(ui, &self.state),
+            _ => {}
+        }
+    }
+
+    pub fn step_probe_calc(&self, ui: &OfficeSuiteWindow, tick: usize) {
+        {
+            let st = self.state.borrow();
+            let mut sheet = st.calc_sheet.borrow_mut();
+            let new_val = 12500.0 + ((tick % 20) as f64) * 350.0;
+            sheet.set_cell_input(CellCoord { row: 1, col: 1 }, format!("{new_val:.0}"));
+        }
+        Self::sync_calc(ui, &self.state);
+    }
+
+    fn wire_callbacks(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>) {
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_set_mode(move |mode| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                ui.set_active_mode(mode.clone());
+                match mode.as_str() {
+                    "writer" => Self::sync_writer(&ui, &st),
+                    "calc" => Self::sync_calc(&ui, &st),
+                    "slides" => Self::sync_slides(&ui, &st),
+                    _ => {}
+                }
+            });
+        }
+
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_toggle_theme(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let dark = !ui.get_dark_mode();
+                ui.set_dark_mode(dark);
+                ui.invoke_apply_color_scheme(dark);
+                let mut s = st.borrow_mut();
+                s.settings.theme = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
+            });
+        }
+
+        {
+            let ui_w = ui.as_weak();
+            ui.on_toggle_locale(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
+                let _ = slint::select_bundled_translation(next);
+                ui.set_locale_code(next.into());
+            });
+        }
+
+        // Undo / Redo
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_undo(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let rec = st.borrow_mut().undo.undo();
+                if let Some(rec) = rec {
+                    Self::apply_office_action(&ui, &st, rec.before);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_redo(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let rec = st.borrow_mut().undo.redo();
+                if let Some(rec) = rec {
+                    Self::apply_office_action(&ui, &st, rec.after);
+                }
+            });
+        }
+
+        // --- Writer callbacks ---
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_select_block(move |idx| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if idx < 0 { return; }
+                st.borrow_mut().writer_selected = idx as usize;
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_update_text(move |txt| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    if s.suppress_text_sync {
+                        return;
+                    }
+                    let idx = s.writer_selected;
+                    if let Some(blk) = s.writer.blocks.get_mut(idx) {
+                        blk.text = txt.to_string();
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_add_block(move |kind_str| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
+                    let sel = s.writer_selected;
+                    let new_idx = s.writer.insert_after(Some(sel), BlockKind::from_str_id(kind_str.as_str()));
+                    s.writer_selected = new_idx;
+                    let after = s.writer.clone();
+                    s.undo.push("Add block", OfficeAction::Writer(before), OfficeAction::Writer(after));
+                }
+                Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_delete_block(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
+                    let sel = s.writer_selected;
+                    if s.writer.delete_block(sel) {
+                        s.writer_selected = sel.min(s.writer.blocks.len().saturating_sub(1));
+                        let after = s.writer.clone();
+                        s.undo.push("Delete block", OfficeAction::Writer(before), OfficeAction::Writer(after));
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_move_block(move |delta| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let sel = s.writer_selected;
+                    if let Some(next_idx) = s.writer.move_block(sel, delta as isize) {
+                        s.writer_selected = next_idx;
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_toggle_bold(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let sel = s.writer_selected;
+                    if let Some(blk) = s.writer.blocks.get_mut(sel) {
+                        blk.bold = !blk.bold;
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_toggle_italic(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let sel = s.writer_selected;
+                    if let Some(blk) = s.writer.blocks.get_mut(sel) {
+                        blk.italic = !blk.italic;
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_set_align(move |al| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let sel = s.writer_selected;
+                    if let Some(blk) = s.writer.blocks.get_mut(sel) {
+                        blk.align = match al.as_str() {
+                            "center" => TextAlign::Center,
+                            "right" => TextAlign::Right,
+                            _ => TextAlign::Left,
+                        };
+                    }
+                }
+                Self::sync_writer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_export_pdf(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PDF Document", &["pdf"])
+                    .set_file_name("writer-document.pdf")
+                    .save_file()
+                {
+                    let bytes = export_writer_pdf_bytes(&st.borrow().writer);
+                    match std::fs::write(&path, &bytes) {
+                        Ok(()) => {
+                            st.borrow_mut().logger.record("INFO", "export", &format!("Exported Writer PDF {}", path.display()));
+                            ui.set_status_text(
+                                format!("Exported Writer PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
+                            );
+                        }
+                        Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_writer_export_markdown(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Markdown", &["md"])
+                    .set_file_name("writer-document.md")
+                    .save_file()
+                {
+                    let md = st.borrow().writer.to_markdown();
+                    match std::fs::write(&path, md) {
+                        Ok(()) => ui.set_status_text("Exported Writer Markdown".into()),
+                        Err(e) => ui.set_status_text(format!("MD export error: {e}").into()),
+                    }
+                }
+            });
+        }
+
+        // --- Calc callbacks ---
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_calc_select_cell(move |row, col| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if row < 0 || col < 0 { return; }
+                *st.borrow().calc_selected.borrow_mut() = CellCoord {
+                    row: row as usize,
+                    col: col as usize,
+                };
+                Self::sync_calc(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_calc_commit_formula(move |input| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let coord = *s.calc_selected.borrow();
+                    let before = s.calc_sheet.borrow().raw_at(coord);
+                    let after = input.to_string();
+                    if before != after {
+                        s.calc_sheet.borrow_mut().set_cell_input(coord, after.clone());
+                        s.undo.push(
+                            format!("Edit {}", coord.to_a1()),
+                            OfficeAction::CalcCell { coord, raw: before },
+                            OfficeAction::CalcCell { coord, raw: after },
+                        );
+                    }
+                }
+                Self::sync_calc(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+                ui.set_status_text("Formula recalculated".into());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_calc_import_xlsx(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Excel Workbook", &["xlsx", "xls", "ods"])
+                    .pick_file()
+                {
+                    match CalcSheet::import_xlsx(&path) {
+                        Ok(loaded) => {
+                            *st.borrow().calc_sheet.borrow_mut() = loaded;
+                            *st.borrow().calc_selected.borrow_mut() = CellCoord { row: 0, col: 0 };
+                            Self::sync_calc(&ui, &st);
+                            ui.set_status_text("Imported XLSX workbook".into());
+                        }
+                        Err(e) => ui.set_status_text(format!("XLSX import error: {e}").into()),
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_calc_export_xlsx(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Excel Workbook", &["xlsx"])
+                    .set_file_name("calc-sheet.xlsx")
+                    .save_file()
+                {
+                    let res = st.borrow().calc_sheet.borrow().export_xlsx(&path);
+                    match res {
+                        Ok(()) => ui.set_status_text("Exported real XLSX workbook".into()),
+                        Err(e) => ui.set_status_text(format!("XLSX export error: {e}").into()),
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_calc_export_csv(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .set_file_name("calc-sheet.csv")
+                    .save_file()
+                {
+                    let res = st.borrow().calc_sheet.borrow().export_csv(&path);
+                    match res {
+                        Ok(()) => ui.set_status_text("Exported Calc CSV".into()),
+                        Err(e) => ui.set_status_text(format!("CSV export error: {e}").into()),
+                    }
+                }
+            });
+        }
+
+        // --- Slides callbacks ---
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_select(move |idx| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if idx < 0 { return; }
+                {
+                    let mut s = st.borrow_mut();
+                    let u = idx as usize;
+                    if u < s.slides.slides.len() {
+                        s.active_slide = u;
+                        s.selected_elem_id = s.slides.slides[u].elements.first().map(|e| e.id);
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_add(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let before = s.slides.clone();
+                    let n = s.slides.slides.len() + 1;
+                    let idx = s.slides.add_slide(format!("Slide {n}"), "#0f172a");
+                    let el_id = s.slides.add_element(
+                        idx,
+                        SlideElementKind::TextBox,
+                        60.0,
+                        48.0,
+                        840.0,
+                        64.0,
+                        format!("Slide {n} Title"),
+                        28.0,
+                        "#00000000",
+                        "#f8fafc",
+                        "#00000000",
+                    );
+                    s.active_slide = idx;
+                    s.selected_elem_id = el_id;
+                    let after = s.slides.clone();
+                    s.undo.push("Add slide", OfficeAction::Slides(before), OfficeAction::Slides(after));
+                }
+                Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_duplicate(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    let before = s.slides.clone();
+                    if let Some(new_idx) = s.slides.duplicate_slide(active) {
+                        s.active_slide = new_idx;
+                        s.selected_elem_id = s.slides.slides[new_idx].elements.first().map(|e| e.id);
+                        let after = s.slides.clone();
+                        s.undo.push("Duplicate slide", OfficeAction::Slides(before), OfficeAction::Slides(after));
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_delete(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    let before = s.slides.clone();
+                    if s.slides.delete_slide(active) {
+                        s.active_slide = active.min(s.slides.slides.len().saturating_sub(1));
+                        s.selected_elem_id = s.slides.slides[s.active_slide].elements.first().map(|e| e.id);
+                        let after = s.slides.clone();
+                        s.undo.push("Delete slide", OfficeAction::Slides(before), OfficeAction::Slides(after));
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_add_element(move |kind_str| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let before = s.slides.clone();
+                    let active = s.active_slide;
+                    let kind = match kind_str.as_str() {
+                        "rect" => SlideElementKind::Rect,
+                        "circle" => SlideElementKind::Circle,
+                        "card" => SlideElementKind::AccentCard,
+                        _ => SlideElementKind::TextBox,
+                    };
+                    let (w, h, fill, border, label) = match kind {
+                        SlideElementKind::Circle => (160.0, 160.0, "#4f46e5", "#818cf8", "Metric"),
+                        SlideElementKind::AccentCard => (320.0, 120.0, "#1e3a8a", "#3b82f6", "Callout Card"),
+                        SlideElementKind::Rect => (240.0, 100.0, "#1e293b", "#38bdf8", "Shape"),
+                        SlideElementKind::TextBox => (360.0, 70.0, "#00000000", "#64748b", "Editable Text"),
+                    };
+                    let offset = (s.slides.slides[active].elements.len() as f32 * 22.0) % 180.0;
+                    s.selected_elem_id = s.slides.add_element(
+                        active,
+                        kind,
+                        100.0 + offset,
+                        120.0 + offset * 0.6,
+                        w,
+                        h,
+                        label,
+                        16.0,
+                        fill,
+                        "#ffffff",
+                        border,
+                    );
+                    let after = s.slides.clone();
+                    s.undo.push("Add element", OfficeAction::Slides(before), OfficeAction::Slides(after));
+                }
+                Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_select_element(move |id| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                st.borrow_mut().selected_elem_id = if id >= 0 { Some(id as u64) } else { None };
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_move_element(move |id, nx, ny| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    s.slides.move_element(active, id as u64, nx, ny);
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_resize_element(move |id, nw, nh| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    s.slides.resize_element(active, id as u64, nw, nh);
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_update_elem_text(move |txt| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    if s.suppress_text_sync {
+                        return;
+                    }
+                    let active = s.active_slide;
+                    if let Some(eid) = s.selected_elem_id
+                        && let Some(slide) = s.slides.slides.get_mut(active)
+                        && let Some(el) = slide.elements.iter_mut().find(|e| e.id == eid)
+                    {
+                        el.text = txt.to_string();
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_bring_forward(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    if let Some(eid) = s.selected_elem_id {
+                        s.slides.bring_forward(active, eid);
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_delete_element(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let active = s.active_slide;
+                    if let Some(eid) = s.selected_elem_id {
+                        let before = s.slides.clone();
+                        if s.slides.delete_element(active, eid) {
+                            s.selected_elem_id = s.slides.slides[active].elements.first().map(|e| e.id);
+                            let after = s.slides.clone();
+                            s.undo.push("Delete element", OfficeAction::Slides(before), OfficeAction::Slides(after));
+                        }
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_export_pdf(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PDF Presentation", &["pdf"])
+                    .set_file_name("slides-deck.pdf")
+                    .save_file()
+                {
+                    let bytes = export_slides_pdf_bytes(&st.borrow().slides);
+                    match std::fs::write(&path, &bytes) {
+                        Ok(()) => ui.set_status_text(
+                            format!("Exported Slides PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
+                        ),
+                        Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_prev(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    s.active_slide = s.active_slide.saturating_sub(1);
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_next(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let max = s.slides.slides.len().saturating_sub(1);
+                    s.active_slide = (s.active_slide + 1).min(max);
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+
+        // Command palette
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_update_command_query(move |q| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                Self::refresh_commands(&ui, &st, q.as_str());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_execute_command_index(move |idx| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if idx < 0 { return; }
+                let matches = st.borrow().commands.search(ui.get_command_query().as_str());
+                if let Some(found) = matches.get(idx as usize) {
+                    ui.invoke_execute_command(found.id.clone().into());
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_execute_command(move |id| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                st.borrow_mut().commands.record_used(id.as_str());
+                match id.as_str() {
+                    "mode-writer" => ui.invoke_set_mode("writer".into()),
+                    "mode-calc" => ui.invoke_set_mode("calc".into()),
+                    "mode-slides" => ui.invoke_set_mode("slides".into()),
+                    "export-pdf" => {
+                        if ui.get_active_mode() == "slides" {
+                            ui.invoke_slide_export_pdf();
+                        } else {
+                            ui.invoke_writer_export_pdf();
+                        }
+                    }
+                    "export-xlsx" => ui.invoke_calc_export_xlsx(),
+                    "present" => {
+                        ui.invoke_set_mode("slides".into());
+                        ui.set_presenting(true);
+                    }
+                    "undo" => ui.invoke_undo(),
+                    "redo" => ui.invoke_redo(),
+                    "toggle-theme" => ui.invoke_toggle_theme(),
+                    "toggle-locale" => ui.invoke_toggle_locale(),
+                    "about" => ui.set_about_open(true),
+                    _ => {}
+                }
+            });
+        }
+    }
+
+    fn apply_office_action(
+        ui: &OfficeSuiteWindow,
+        state: &Rc<RefCell<OfficeState>>,
+        action: OfficeAction,
+    ) {
+        match action {
+            OfficeAction::Writer(doc) => {
+                {
+                    let mut s = state.borrow_mut();
+                    s.writer = doc;
+                    s.writer_selected = s.writer_selected.min(s.writer.blocks.len().saturating_sub(1));
+                }
+                Self::sync_writer(ui, state);
+            }
+            OfficeAction::CalcCell { coord, raw } => {
+                state.borrow().calc_sheet.borrow_mut().set_cell_input(coord, raw);
+                Self::sync_calc(ui, state);
+            }
+            OfficeAction::Slides(deck) => {
+                {
+                    let mut s = state.borrow_mut();
+                    s.slides = deck;
+                    s.active_slide = s.active_slide.min(s.slides.slides.len().saturating_sub(1));
+                }
+                Self::sync_slides(ui, state);
+            }
+        }
+        Self::sync_undo_flags(ui, &state.borrow());
+    }
+
+    fn sync_undo_flags(ui: &OfficeSuiteWindow, s: &OfficeState) {
+        ui.set_can_undo(s.undo.can_undo());
+        ui.set_can_redo(s.undo.can_redo());
+    }
+
+    fn refresh_commands(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>, query: &str) {
+        let items: Vec<CommandPaletteItem> = state
+            .borrow()
+            .commands
+            .search(query)
+            .into_iter()
+            .take(10)
+            .map(|c| CommandPaletteItem {
+                id: c.id.into(),
+                title: c.title.into(),
+                category: c.category.into(),
+                shortcut: c.shortcut.into(),
+                description: c.description.into(),
+            })
+            .collect();
+        ui.set_command_items(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn sync_writer(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>) {
+        let (title, stats, sel, blocks, sel_block) = {
+            let s = state.borrow();
+            let (chars, words, pages) = s.writer.stats();
+            let sel = s.writer_selected.min(s.writer.blocks.len().saturating_sub(1));
+            let items: Vec<WriterBlockItem> = s
+                .writer
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| WriterBlockItem {
+                    block_index: i as i32,
+                    kind: b.kind.as_str().into(),
+                    text: b.text.clone().into(),
+                    bold: b.bold,
+                    italic: b.italic,
+                    font_size_px: b.font_size,
+                    align_mode: b.align.as_str().into(),
+                    selected: i == sel,
+                })
+                .collect();
+            let sb = s.writer.blocks.get(sel).cloned();
+            (
+                s.writer.title.clone(),
+                format!("Blocks: {} | Chars: {chars} | Words: {words} | A4 Pages: {pages}", s.writer.blocks.len()),
+                sel,
+                items,
+                sb,
+            )
+        };
+
+        ui.set_writer_doc_title(title.into());
+        ui.set_writer_stats_text(stats.into());
+        ui.set_writer_selected_idx(sel as i32);
+        ui.set_writer_blocks(ModelRc::new(VecModel::from(blocks)));
+
+        if let Some(b) = sel_block {
+            state.borrow_mut().suppress_text_sync = true;
+            ui.set_writer_edit_text(b.text.into());
+            ui.set_writer_edit_kind(b.kind.as_str().into());
+            ui.set_writer_edit_bold(b.bold);
+            ui.set_writer_edit_italic(b.italic);
+            ui.set_writer_edit_align(b.align.as_str().into());
+            state.borrow_mut().suppress_text_sync = false;
+        }
+    }
+
+    fn sync_calc(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>) {
+        let s = state.borrow();
+        let sheet = s.calc_sheet.borrow();
+        let sel = *s.calc_selected.borrow();
+
+        let headers: Vec<CalcHeaderItem> = (0..sheet.cols)
+            .map(|c| CalcHeaderItem {
+                col_idx: c as i32,
+                label: col_index_to_letters(c).into(),
+                width_px: 108.0,
+            })
+            .collect();
+        ui.set_calc_headers(ModelRc::new(VecModel::from(headers)));
+        ui.set_calc_sheet_name(sheet.name.clone().into());
+        ui.set_calc_selected_row(sel.row as i32);
+        ui.set_calc_selected_col(sel.col as i32);
+        ui.set_calc_active_ref(sel.to_a1().into());
+        ui.set_calc_formula_input(sheet.raw_at(sel).into());
+        ui.set_calc_recalc_badge(
+            format!("{} cells ({:.2} ms)", sheet.last_eval_count, sheet.last_recalc_ms).into(),
+        );
+
+        let chart_pts = sheet.linked_chart_items();
+        let max_v = chart_pts
+            .iter()
+            .map(|(_, v)| *v)
+            .fold(1.0_f64, f64::max)
+            .max(1.0);
+        let bars: Vec<BarChartItem> = chart_pts
+            .into_iter()
+            .map(|(lbl, v)| {
+                let short: String = lbl.chars().take(8).collect();
+                BarChartItem {
+                    label: SharedString::from(short),
+                    ratio: (v / max_v) as f32,
+                    value_text: SharedString::from(format!("{:.0}k", v / 1000.0)),
+                }
+            })
+            .collect();
+        ui.set_calc_chart_bars(ModelRc::new(VecModel::from(bars)));
+
+        drop(sheet);
+        s.calc_model.reset();
+    }
+
+    fn sync_slides(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>) {
+        let (active_idx, total, slide_title, bg_col, thumbs, elems, sel_el) = {
+            let s = state.borrow();
+            let active = s.active_slide.min(s.slides.slides.len().saturating_sub(1));
+            let thumbs: Vec<SlideThumbItem> = s
+                .slides
+                .slides
+                .iter()
+                .enumerate()
+                .map(|(i, sl)| SlideThumbItem {
+                    slide_index: i as i32,
+                    title: sl.title.clone().into(),
+                    bg_color: parse_slint_color(&sl.background_hex),
+                    element_count: sl.elements.len() as i32,
+                    selected: i == active,
+                })
+                .collect();
+
+            let slide = &s.slides.slides[active];
+            let elems: Vec<SlideElementItem> = slide
+                .elements
+                .iter()
+                .map(|el| SlideElementItem {
+                    elem_id: el.id as i32,
+                    kind: el.kind.as_str().into(),
+                    x_px: el.x,
+                    y_px: el.y,
+                    w_px: el.width,
+                    h_px: el.height,
+                    text: el.text.clone().into(),
+                    font_size_px: el.font_size,
+                    fill_color: parse_slint_color(&el.fill_hex),
+                    text_color: parse_slint_color(&el.text_hex),
+                    border_color: parse_slint_color(&el.border_hex),
+                    selected: s.selected_elem_id == Some(el.id),
+                })
+                .collect();
+
+            let sel_el = s
+                .selected_elem_id
+                .and_then(|eid| slide.elements.iter().find(|e| e.id == eid).cloned());
+
+            (
+                active,
+                s.slides.slides.len(),
+                slide.title.clone(),
+                parse_slint_color(&slide.background_hex),
+                thumbs,
+                elems,
+                sel_el,
+            )
+        };
+
+        ui.set_slide_active_index(active_idx as i32);
+        ui.set_slide_total_count(total as i32);
+        ui.set_slide_title(slide_title.into());
+        ui.set_slide_bg_color(bg_col);
+        ui.set_slide_thumbs(ModelRc::new(VecModel::from(thumbs)));
+        ui.set_slide_elements(ModelRc::new(VecModel::from(elems)));
+
+        if let Some(el) = sel_el {
+            state.borrow_mut().suppress_text_sync = true;
+            ui.set_slide_selected_elem_id(el.id as i32);
+            ui.set_slide_elem_text(el.text.into());
+            ui.set_slide_elem_x(el.x.round() as i32);
+            ui.set_slide_elem_y(el.y.round() as i32);
+            ui.set_slide_elem_w(el.width.round() as i32);
+            ui.set_slide_elem_h(el.height.round() as i32);
+            ui.set_slide_elem_font(el.font_size.round() as i32);
+            state.borrow_mut().suppress_text_sync = false;
+        } else {
+            ui.set_slide_selected_elem_id(-1);
+        }
+    }
+}
+
+fn parse_slint_color(hex: &str) -> Color {
+    let h = hex.trim().strip_prefix('#').unwrap_or("1e293b");
+    if h.len() == 8 {
+        let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0);
+        let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0);
+        let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0);
+        let a = u8::from_str_radix(&h[6..8], 16).unwrap_or(255);
+        Color::from_argb_u8(a, r, g, b)
+    } else if h.len() == 6 {
+        let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(30);
+        let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(41);
+        let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(59);
+        Color::from_rgb_u8(r, g, b)
+    } else {
+        Color::from_rgb_u8(30, 41, 59)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_process_rss_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: f64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_process_rss_mib() -> Option<f64> {
+    None
+}

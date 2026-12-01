@@ -1,0 +1,34 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "SlintRust Omni Viewer"
+msgstr "SlintRust 総合ドキュメント＆メディアビュアー"
+
+msgid "Open File"
+msgstr "ファイルを開く"
+
+msgid "Open Folder"
+msgstr "フォルダを開く"
+
+msgid "Rotate 90°"
+msgstr "90° 回転"
+
+msgid "Fit Width"
+msgstr "幅に合わせる"
+
+msgid "Clear Cache"
+msgstr "キャッシュ削除"
+
+msgid "Documents & Media"
+msgstr "ドキュメント＆メディア"
+
+msgid "Thumbnails"
+msgstr "サムネイル"
+
+msgid "Inspector & Cache"
+msgstr "インスペクタ＆キャッシュ"
+
+msgid "About & License"
+msgstr "ライセンス・情報"

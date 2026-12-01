@@ -90,3 +90,15 @@ tags: ["references", "sources"]
 | `csv` (v1.4.0) | https://crates.io/crates/csv | 公式クレート | 2026-11-30 | 純 Rust 高速 RFC 4180 CSV リーダー／ライター |
 | `regex` (v1.13.2) | https://crates.io/crates/regex | 公式クレート | 2026-11-30 | 線形時間保証の Rust 正規表現エンジン（200k 行ログ検索で使用） |
 | `serde_json` (v1.0.154) | https://crates.io/crates/serde_json | 公式クレート | 2026-11-30 | JSONL ログ解析・構造化インスペクタ・JSON 入出力 |
+
+## リッチメディア・オフィス・動画編集基盤（Phase 8）
+
+| タイトル | URL | 種別 | 最終確認日 | メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| `hayro` (v0.9.0) | https://crates.io/crates/hayro | 公式クレート | 2026-12-01 | `#![forbid(unsafe_code)]` な Pure-Rust PDF ラスタライザ（`vello_cpu`・標準フォント＆CMap 内蔵、MIT/Apache-2.0） |
+| `pdf-writer` (v0.15.0) | https://crates.io/crates/pdf-writer | 公式クレート | 2026-12-01 | Pure-Rust PDF 生成クレート（Writer / Slides の PDF 出力およびサンプル PDF 生成、MIT/Apache-2.0） |
+| `calamine` (v0.38.0) | https://crates.io/crates/calamine | 公式クレート | 2026-12-01 | Pure-Rust Excel (`.xlsx`/`.xls`)・ODS リーダー（Calc インポート、MIT） |
+| `rust_xlsxwriter` (v0.105.0) | https://crates.io/crates/rust_xlsxwriter | 公式クレート | 2026-12-01 | Pure-Rust 実 `.xlsx` ライター（数式・書式対応、Calc エクスポート、MIT/Apache-2.0） |
+| `image` (v0.25.10) | https://crates.io/crates/image | 公式クレート | 2026-12-01 | Pure-Rust PNG/JPEG/WebP/GIF/BMP デコーダ（Omni Viewer / Video Studio、MIT/Apache-2.0） |
+| `gif` (v0.14.2) | https://crates.io/crates/gif | 公式クレート | 2026-12-01 | Pure-Rust アニメーション GIF デコーダ＆エンコーダ（MIT/Apache-2.0） |
+| `tiny-skia` (v0.12.0) | https://crates.io/crates/tiny-skia | 公式クレート | 2026-12-01 | Pure-Rust 2D ベクタラスタライザ（Video Studio テロップ・オーバーレイ描画、BSD-3-Clause） |

@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "SlintRust Office Suite"
+msgstr "SlintRust 統合オフィススイート"
+
+msgid "Writer"
+msgstr "文書 (Writer)"
+
+msgid "Calc"
+msgstr "表計算 (Calc)"
+
+msgid "Slides"
+msgstr "プレゼン (Slides)"
+
+msgid "Export PDF"
+msgstr "PDF 出力"
+
+msgid "Export XLSX"
+msgstr "XLSX 出力"
+
+msgid "Import XLSX"
+msgstr "XLSX 読込"
+
+msgid "Present"
+msgstr "スライドショー"
+
+msgid "Add Block"
+msgstr "ブロック追加"
+
+msgid "Add Slide"
+msgstr "スライド追加"
+
+msgid "Undo"
+msgstr "元に戻す"
+
+msgid "Redo"
+msgstr "やり直し"
+
+msgid "About & License"
+msgstr "ライセンス・情報"

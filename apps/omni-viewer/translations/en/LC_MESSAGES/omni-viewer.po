@@ -1,0 +1,34 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Omni Viewer"
+msgstr "SlintRust Omni Viewer"
+
+msgid "Open File"
+msgstr "Open File"
+
+msgid "Open Folder"
+msgstr "Open Folder"
+
+msgid "Rotate 90°"
+msgstr "Rotate 90°"
+
+msgid "Fit Width"
+msgstr "Fit Width"
+
+msgid "Clear Cache"
+msgstr "Clear Cache"
+
+msgid "Documents & Media"
+msgstr "Documents & Media"
+
+msgid "Thumbnails"
+msgstr "Thumbnails"
+
+msgid "Inspector & Cache"
+msgstr "Inspector & Cache"
+
+msgid "About & License"
+msgstr "About & License"

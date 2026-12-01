@@ -1,0 +1,37 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "SlintRust Video Studio"
+msgstr "SlintRust Video Studio"
+
+msgid "Media Bin"
+msgstr "Media Bin"
+
+msgid "Clip Inspector"
+msgstr "Clip Inspector"
+
+msgid "Export GIF"
+msgstr "Export GIF"
+
+msgid "Export WAV"
+msgstr "Export WAV"
+
+msgid "Export PNGs"
+msgstr "Export PNGs"
+
+msgid "Cancel Render"
+msgstr "Cancel Render"
+
+msgid "Split (S)"
+msgstr "Split (S)"
+
+msgid "Duplicate"
+msgstr "Duplicate"
+
+msgid "Delete"
+msgstr "Delete"
+
+msgid "About & License"
+msgstr "About & License"
