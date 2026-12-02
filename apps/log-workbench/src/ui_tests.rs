@@ -294,3 +294,80 @@ fn logwb_05_wave1_shortcut_overlay_close_guard_and_split_persistence() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn logwb_06_wave2a_level_mask_exclude_find_multiline_and_idle_plot() {
+    let (ui, ctrl, _clip, dir) = setup_workbench("logwb06_wave2a");
+
+    // 1. Idle step_live_tick must NOT synthesize fake plot frames when live tail is OFF
+    assert!(!ctrl.is_live_tail_active());
+    let rows_before = ui.get_log_rows().row_count();
+    ctrl.step_live_tick(&ui);
+    tick();
+    assert_eq!(ui.get_log_rows().row_count(), rows_before);
+
+    // 2. Multi-level toggle_level (disable INFO + DEBUG, leaving WARN + ERROR)
+    ui.invoke_toggle_level("INFO".into());
+    ui.invoke_toggle_level("DEBUG".into());
+    tick();
+    assert!(!ui.get_level_info());
+    assert!(!ui.get_level_debug());
+    assert!(ui.get_level_warn());
+    assert!(ui.get_level_error());
+    let warn_err_count = ui.get_log_rows().row_count();
+    assert!(warn_err_count > 0 && warn_err_count < rows_before);
+
+    // 3. Exclude filter narrows visible rows further
+    ui.invoke_exclude_query_changed("タイムアウト".into());
+    tick();
+    assert!(ui.get_log_rows().row_count() < warn_err_count);
+
+    // Reset filters
+    ui.invoke_level_selected("ALL".into());
+    ui.invoke_exclude_query_changed("".into());
+    tick();
+
+    // 4. Separate Find-in-View mode highlights without hiding rows
+    let all_rows = ui.get_log_rows().row_count();
+    ui.invoke_toggle_find_mode();
+    ui.invoke_find_query_changed("wayland".into());
+    tick();
+    assert_eq!(
+        ui.get_log_rows().row_count(),
+        all_rows,
+        "Find mode must not hide non-matching rows"
+    );
+    assert_ne!(ui.get_find_match_text().as_str(), "0 / 0");
+    ui.invoke_find_step(true);
+    tick();
+
+    // 5. Multiline stack trace file load + Stack tab in Inspector + Auto-Follow pause/resume
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("stack.log");
+    std::fs::write(
+        &log_path,
+        "10:00:01.000 [ERROR] worker: Boom\n    at worker::run (worker.rs:10)\nCaused by: io timeout\n10:00:02.000 [INFO] worker: Recovered\n",
+    )
+    .unwrap();
+    ctrl.open_file_path(&ui, log_path).unwrap();
+    tick();
+    assert_eq!(ui.get_log_rows().row_count(), 2);
+    assert_eq!(ui.get_log_rows().row_data(0).unwrap().extra_lines_count, 2);
+    ui.invoke_inspector_tab_selected(2); // Stack tab
+    tick();
+    assert!(ui.get_inspector_display_text().as_str().contains("Caused by: io timeout"));
+
+    // Auto-follow pauses on upward scroll during live tail and resumes cleanly
+    ui.invoke_toggle_live_tail();
+    tick();
+    ui.invoke_log_scrolled_up();
+    tick();
+    assert!(!ui.get_auto_follow());
+    assert!(ui.get_tail_follow_paused());
+    ui.invoke_resume_auto_follow();
+    tick();
+    assert!(ui.get_auto_follow());
+    assert!(!ui.get_tail_follow_paused());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

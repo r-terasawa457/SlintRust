@@ -75,6 +75,7 @@ pub enum CellValue {
     Int(i64),
     Float(f64),
     Text(String),
+    Blob(Vec<u8>),
 }
 
 impl CellValue {
@@ -90,6 +91,18 @@ impl CellValue {
                 }
             }
             Self::Text(s) => s.clone(),
+            Self::Blob(bytes) => format!("<BLOB {}B>", bytes.len()),
+        }
+    }
+
+    /// Full-precision text representation used when opening an inline editor or Cell Inspector.
+    pub fn edit_text(&self) -> String {
+        match self {
+            Self::Null => String::new(),
+            Self::Int(v) => v.to_string(),
+            Self::Float(v) => v.to_string(),
+            Self::Text(s) => s.clone(),
+            Self::Blob(bytes) => format!("<BLOB {}B>", bytes.len()),
         }
     }
 
@@ -97,12 +110,16 @@ impl CellValue {
         matches!(self, Self::Null)
     }
 
+    pub fn is_blob(&self) -> bool {
+        matches!(self, Self::Blob(_))
+    }
+
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Int(v) => Some(*v as f64),
             Self::Float(v) if v.is_finite() => Some(*v),
             Self::Text(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
-            Self::Null | Self::Float(_) => None,
+            Self::Null | Self::Float(_) | Self::Blob(_) => None,
         }
     }
 
@@ -391,6 +408,14 @@ impl DynamicTableState {
         if col_index >= row.len() {
             return None;
         }
+        // Never overwrite binary BLOB cells with text edits.
+        if row[col_index].is_blob() {
+            return None;
+        }
+        // Pressing Enter on an untouched NULL cell (which opens as "") must remain a no-op.
+        if row[col_index].is_null() && new_raw_text.is_empty() {
+            return None;
+        }
         let parsed = CellValue::parse_for_type(new_raw_text, col_tag);
         if row[col_index] == parsed {
             return None;
@@ -404,6 +429,28 @@ impl DynamicTableState {
         });
         let rowid = self.rowids.get(raw_row).copied().flatten();
         Some((raw_row, rowid, parsed))
+    }
+
+    /// Explicitly set a cell to `NULL` (refuses BLOB cells or cells that are already NULL).
+    pub fn set_cell_null(
+        &mut self,
+        visible_row: usize,
+        col_index: usize,
+    ) -> Option<(usize, Option<i64>, CellValue)> {
+        let &raw_row = self.visible_indices.get(visible_row)?;
+        let row = self.rows.get_mut(raw_row)?;
+        if col_index >= row.len() || row[col_index].is_blob() || row[col_index].is_null() {
+            return None;
+        }
+        let old_value = std::mem::replace(&mut row[col_index], CellValue::Null);
+        self.dirty_cells.insert((raw_row, col_index));
+        self.undo_history.push(CellEditUndo {
+            raw_row,
+            col_index,
+            old_value,
+        });
+        let rowid = self.rowids.get(raw_row).copied().flatten();
+        Some((raw_row, rowid, CellValue::Null))
     }
 
     pub fn undo_last_edit(&mut self) -> Option<(usize, Option<i64>, usize, CellValue)> {
@@ -656,5 +703,44 @@ mod tests {
 
         table.undo_last_edit().unwrap();
         assert!(!table.is_cell_dirty(e1.0, 1));
+    }
+
+    #[test]
+    fn blob_is_protected_float_edit_text_keeps_precision_and_null_empty_is_noop() {
+        let cols = vec![
+            DynamicColumnSpec::new("id", ColumnTypeTag::Integer, 72.0),
+            DynamicColumnSpec::new("ratio", ColumnTypeTag::Real, 96.0),
+            DynamicColumnSpec::new("payload", ColumnTypeTag::Blob, 120.0),
+            DynamicColumnSpec::new("note", ColumnTypeTag::Text, 120.0),
+        ];
+        let rows = vec![vec![
+            CellValue::Int(1),
+            CellValue::Float(std::f64::consts::PI),
+            CellValue::Blob(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+            CellValue::Null,
+        ]];
+        let mut table = DynamicTableState::from_data(cols, rows, vec![Some(1)]);
+
+        // Float edit_text preserves full f64 precision while display_text rounds to 3 decimals
+        let (_, _, cells) = table.get_visible_row(0).unwrap();
+        assert_eq!(cells[1].display_text(), "3.142");
+        assert!(cells[1].edit_text().starts_with("3.1415926535"));
+        assert!(cells[2].is_blob());
+        assert_eq!(cells[2].display_text(), "<BLOB 4B>");
+
+        // BLOB refuses edit_cell and set_cell_null
+        assert!(table.edit_cell(0, 2, "corrupt").is_none());
+        assert!(table.set_cell_null(0, 2).is_none());
+
+        // NULL + "" is a no-op
+        assert!(table.edit_cell(0, 3, "").is_none());
+        assert!(!table.can_undo());
+
+        // Setting non-null cell to NULL works and can be undone
+        let nulled = table.set_cell_null(0, 1).unwrap();
+        assert_eq!(nulled.2, CellValue::Null);
+        assert!(table.get_visible_row(0).unwrap().2[1].is_null());
+        table.undo_last_edit().unwrap();
+        assert!(!table.get_visible_row(0).unwrap().2[1].is_null());
     }
 }

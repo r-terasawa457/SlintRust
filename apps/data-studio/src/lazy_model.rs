@@ -50,15 +50,19 @@ impl Model for LazyDynamicTableModel {
 
         let mut cell_views = Vec::with_capacity(cols.len());
         for (cidx, col) in cols.iter().enumerate() {
-            let val = cells
-                .get(cidx)
+            let cell = cells.get(cidx);
+            let val = cell
                 .map(|c| c.display_text())
                 .unwrap_or_else(|| "NULL".to_string());
-            let is_null = cells.get(cidx).is_none_or(|c| c.is_null());
+            let edit_text = cell.map(|c| c.edit_text()).unwrap_or_default();
+            let is_null = cell.is_none_or(|c| c.is_null());
+            let is_blob = cell.is_some_and(|c| c.is_blob());
             cell_views.push(DynamicCellData {
                 text: val.into(),
+                edit_text: edit_text.into(),
                 type_tag: col.type_tag.as_str().into(),
                 is_null,
+                is_blob,
                 is_dirty: table.is_cell_dirty(raw_row, cidx),
                 width: col.width_px,
                 align_right: col.type_tag.is_numeric(),
@@ -92,15 +96,19 @@ pub fn materialize_eager_vec_model(table: &DynamicTableState) -> Rc<VecModel<Dyn
         if let Some((raw_row, _, cells)) = table.get_visible_row(vrow) {
             let mut cell_views = Vec::with_capacity(cols.len());
             for (cidx, col) in cols.iter().enumerate() {
-                let val = cells
-                    .get(cidx)
+                let cell = cells.get(cidx);
+                let val = cell
                     .map(|c| c.display_text())
                     .unwrap_or_else(|| "NULL".to_string());
-                let is_null = cells.get(cidx).is_none_or(|c| c.is_null());
+                let edit_text = cell.map(|c| c.edit_text()).unwrap_or_default();
+                let is_null = cell.is_none_or(|c| c.is_null());
+                let is_blob = cell.is_some_and(|c| c.is_blob());
                 cell_views.push(DynamicCellData {
                     text: val.into(),
+                    edit_text: edit_text.into(),
                     type_tag: col.type_tag.as_str().into(),
                     is_null,
+                    is_blob,
                     is_dirty: table.is_cell_dirty(raw_row, cidx),
                     width: col.width_px,
                     align_right: col.type_tag.is_numeric(),

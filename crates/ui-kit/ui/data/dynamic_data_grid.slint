@@ -12,8 +12,10 @@ export struct DynamicColumnHeader {
 
 export struct DynamicCellData {
     text: string,
+    edit-text: string,
     type-tag: string,
     is-null: bool,
+    is-blob: bool,
     is-dirty: bool,
     width: length,
     align-right: bool,
@@ -143,6 +145,7 @@ export component DynamicDataGrid inherits Rectangle {
     in property <length> total-table-width: 800px;
     in-out property <length> scroll-x: 0px;
     in-out property <int> selected-row: -1;
+    in-out property <int> selected-col: 0;
 
     in-out property <int> editing-row: -1;
     in-out property <int> editing-col: -1;
@@ -151,8 +154,15 @@ export component DynamicDataGrid inherits Rectangle {
     callback sort-column-clicked(int);
     callback column-resized(int, length);
     callback row-selected(int);
+    callback cell-selected(int, int);
     callback cell-edit-committed(int, int, string); // visible_row, col_index, new_text
     callback cell-edit-cancelled();
+    callback copy-cell-requested(int, int);
+    callback undo-requested();
+
+    public function focus-grid() {
+        grid-scope.focus();
+    }
 
     public function cancel-edit() {
         if root.editing-row >= 0 {
@@ -162,15 +172,155 @@ export component DynamicDataGrid inherits Rectangle {
         }
     }
 
+    public function start-edit-selected() {
+        if root.selected-row >= 0 && root.selected-row < root.rows.length
+            && root.selected-col >= 0 && root.selected-col < root.columns.length {
+            let cells = root.rows[root.selected-row].cells;
+            if root.selected-col < cells.length && !cells[root.selected-col].is-blob {
+                root.editing-row = root.selected-row;
+                root.editing-col = root.selected-col;
+                root.editing-text = cells[root.selected-col].edit-text;
+            }
+        }
+    }
+
     property <length> max-scroll-x: max(0px, root.total-table-width - max(1px, root.width - 20px));
+    property <bool> shift-held: false;
 
     border-radius: UiTokens.radius-md;
     background: UiTokens.bg-elevated;
     border-width: 1px;
-    border-color: UiTokens.border;
+    border-color: grid-scope.has-focus ? UiTokens.focus-ring : UiTokens.border;
     clip: true;
 
-    VerticalLayout {
+    grid-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-released(ev) => {
+            root.shift-held = ev.modifiers.shift;
+            return reject;
+        }
+
+        key-pressed(ev) => {
+            root.shift-held = ev.modifiers.shift;
+            if root.editing-row >= 0 {
+                return reject;
+            }
+            let row-cnt = root.rows.length;
+            let col-cnt = root.columns.length;
+            if row-cnt <= 0 || col-cnt <= 0 {
+                return reject;
+            }
+            if ev.modifiers.control && (ev.text == "c" || ev.text == "C") {
+                let r = root.selected-row < 0 ? 0 : min(root.selected-row, row-cnt - 1);
+                let c = clamp(root.selected-col, 0, col-cnt - 1);
+                root.copy-cell-requested(r, c);
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "z" || ev.text == "Z") {
+                root.undo-requested();
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                let nr = root.selected-row < 0 ? 0 : min(row-cnt - 1, root.selected-row + 1);
+                let nc = clamp(root.selected-col, 0, col-cnt - 1);
+                root.selected-row = nr;
+                root.selected-col = nc;
+                root.row-selected(nr);
+                root.cell-selected(nr, nc);
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                let nr = root.selected-row <= 0 ? 0 : root.selected-row - 1;
+                let nc = clamp(root.selected-col, 0, col-cnt - 1);
+                root.selected-row = nr;
+                root.selected-col = nc;
+                root.row-selected(nr);
+                root.cell-selected(nr, nc);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                let nr = root.selected-row < 0 ? 0 : min(row-cnt - 1, root.selected-row);
+                let nc = min(col-cnt - 1, max(0, root.selected-col) + 1);
+                root.selected-row = nr;
+                root.selected-col = nc;
+                root.row-selected(nr);
+                root.cell-selected(nr, nc);
+                return accept;
+            }
+            if ev.text == Key.LeftArrow {
+                let nr = root.selected-row < 0 ? 0 : min(row-cnt - 1, root.selected-row);
+                let nc = max(0, root.selected-col - 1);
+                root.selected-row = nr;
+                root.selected-col = nc;
+                root.row-selected(nr);
+                root.cell-selected(nr, nc);
+                return accept;
+            }
+            if ev.text == Key.Tab {
+                let nr = root.selected-row < 0 ? 0 : root.selected-row;
+                let nc = root.selected-col + 1;
+                if nc >= col-cnt {
+                    if nr + 1 < row-cnt {
+                        root.selected-row = nr + 1;
+                        root.selected-col = 0;
+                    }
+                } else {
+                    root.selected-row = nr;
+                    root.selected-col = nc;
+                }
+                root.row-selected(root.selected-row);
+                root.cell-selected(root.selected-row, root.selected-col);
+                return accept;
+            }
+            if ev.text == Key.Backtab {
+                let nr = root.selected-row < 0 ? 0 : root.selected-row;
+                let nc = root.selected-col - 1;
+                if nc < 0 {
+                    if nr > 0 {
+                        root.selected-row = nr - 1;
+                        root.selected-col = col-cnt - 1;
+                    }
+                } else {
+                    root.selected-row = nr;
+                    root.selected-col = nc;
+                }
+                root.row-selected(root.selected-row);
+                root.cell-selected(root.selected-row, root.selected-col);
+                return accept;
+            }
+            if ev.text == Key.Home {
+                let nr = root.selected-row < 0 ? 0 : root.selected-row;
+                root.selected-row = nr;
+                root.selected-col = 0;
+                root.scroll-x = 0px;
+                root.row-selected(nr);
+                root.cell-selected(nr, 0);
+                return accept;
+            }
+            if ev.text == Key.End {
+                let nr = root.selected-row < 0 ? 0 : root.selected-row;
+                root.selected-row = nr;
+                root.selected-col = col-cnt - 1;
+                root.scroll-x = root.max-scroll-x;
+                root.row-selected(nr);
+                root.cell-selected(nr, col-cnt - 1);
+                return accept;
+            }
+            if ev.text == Key.F2 || ev.text == Key.Return {
+                if root.selected-row < 0 {
+                    root.selected-row = 0;
+                    root.row-selected(0);
+                    root.cell-selected(0, clamp(root.selected-col, 0, col-cnt - 1));
+                }
+                root.start-edit-selected();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -292,27 +442,51 @@ export component DynamicDataGrid inherits Rectangle {
 
                         // Dynamic N cells
                         for cell[cidx] in row.cells: Rectangle {
-                            width: cell.width;
+                            property <bool> is-active-cell: vidx == root.selected-row && cidx == root.selected-col;
+                            width: cidx < root.columns.length ? root.columns[cidx].width : cell.width;
                             height: 30px;
                             background: cell.is-dirty ? UiTokens.badge-warn-bg
                                 : (cell-ta.has-hover && !(row.selected || vidx == root.selected-row) ? UiTokens.bg-hover : transparent);
+                            border-width: self.is-active-cell ? 1.5px : 0px;
+                            border-color: self.is-active-cell ? UiTokens.focus-ring : transparent;
 
                             cell-ta := TouchArea {
+                                scroll-event(ev) => {
+                                    if root.max-scroll-x > 0px {
+                                        if ev.delta-x != 0px {
+                                            root.scroll-x = clamp(root.scroll-x - ev.delta-x, 0px, root.max-scroll-x);
+                                            return accept;
+                                        }
+                                        if root.shift-held && ev.delta-y != 0px {
+                                            root.scroll-x = clamp(root.scroll-x - ev.delta-y, 0px, root.max-scroll-x);
+                                            return accept;
+                                        }
+                                    }
+                                    return reject;
+                                }
                                 clicked => {
                                     if root.editing-row >= 0 && (root.editing-row != vidx || root.editing-col != cidx) {
                                         root.editing-row = -1;
                                         root.editing-col = -1;
                                         root.cell-edit-cancelled();
                                     }
+                                    grid-scope.focus();
                                     root.selected-row = vidx;
+                                    root.selected-col = cidx;
                                     root.row-selected(vidx);
+                                    root.cell-selected(vidx, cidx);
                                 }
                                 double-clicked => {
+                                    grid-scope.focus();
                                     root.selected-row = vidx;
+                                    root.selected-col = cidx;
                                     root.row-selected(vidx);
-                                    root.editing-row = vidx;
-                                    root.editing-col = cidx;
-                                    root.editing-text = cell.is-null ? "" : cell.text;
+                                    root.cell-selected(vidx, cidx);
+                                    if !cell.is-blob {
+                                        root.editing-row = vidx;
+                                        root.editing-col = cidx;
+                                        root.editing-text = cell.edit-text;
+                                    }
                                 }
                             }
 
@@ -483,5 +657,6 @@ export component DynamicDataGrid inherits Rectangle {
                 }
             }
         }
+    }
     }
 }

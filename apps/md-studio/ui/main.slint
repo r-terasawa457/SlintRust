@@ -1,5 +1,6 @@
-import { AboutSlint, Button, LineEdit, ListView, Palette, TextEdit } from "std-widgets.slint";
+import { AboutSlint, Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import {
+    CodeTextEdit,
     CommandPalette,
     CommandPaletteItem,
     ConfirmDialog,
@@ -20,14 +21,24 @@ export struct NoteListItem {
     id: string,
     title: string,
     folder: string,
+    is-folder: bool,
+    depth: int,
+    expanded: bool,
     dirty: bool,
     selected: bool,
     meta: string,
 }
 
+export struct FrontmatterItem {
+    key: string,
+    val: string,
+}
+
 export struct PreviewBlockView {
     kind: string, // h1 | h2 | h3 | p | code | quote | list | task | thead | trow | hr
     text: string,
+    styled-text: styled-text,
+    has-styled: bool,
     meta: string,
     checked: bool,
     task-ordinal: int,
@@ -82,8 +93,11 @@ export component MdStudioWindow inherits Window {
     in property <bool> auto-save-enabled: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
+    in-out property <bool> rename-open: false;
+    in-out property <string> rename-draft: "";
     in-out property <string> editor-text: "";
     in property <string> stats-text: "0 lines";
+    in property <[FrontmatterItem]> frontmatter-items;
     in property <[PreviewBlockView]> preview-blocks;
     in property <[OutlineItemView]> outline-items;
     in property <[BacklinkItemView]> backlink-items;
@@ -101,6 +115,8 @@ export component MdStudioWindow inherits Window {
     in-out property <bool> shortcut-overlay-open: false;
     in property <[ShortcutRowItem]> shortcut-items;
     in-out property <bool> close-confirm-open: false;
+    in-out property <bool> delete-confirm-open: false;
+    in property <string> delete-confirm-message: "";
     in-out property <bool> about-open: false;
     in property <[ToastItemData]> active-toasts;
 
@@ -110,6 +126,10 @@ export component MdStudioWindow inherits Window {
     callback open-vault-clicked();
     callback new-note-clicked();
     callback delete-note-clicked();
+    callback confirm-delete-note();
+    callback cancel-delete-note();
+    callback rename-note-submitted(string);
+    callback toggle-folder(string);
     callback save-note-clicked();
     callback toggle-auto-save();
     callback undo-clicked();
@@ -117,6 +137,8 @@ export component MdStudioWindow inherits Window {
     callback vault-search-changed(string);
     callback note-selected(string);
     callback editor-text-changed(string);
+    callback format-snippet-requested(string);
+    callback preview-link-clicked(string);
     callback task-checkbox-toggled(int);
     callback outline-clicked(int);
     callback backlink-clicked(string);
@@ -157,6 +179,10 @@ export component MdStudioWindow inherits Window {
         close-confirm-dialog.focus-dialog();
     }
 
+    public function focus-delete-confirm() {
+        delete-confirm-dialog.focus-dialog();
+    }
+
     public function focus-root() {
         root-scope.focus();
     }
@@ -185,11 +211,11 @@ export component MdStudioWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open) {
+            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open) {
                 root.dismiss-overlays();
                 return accept;
             }
-            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open {
+            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open {
                 return reject;
             }
             if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
@@ -197,6 +223,14 @@ export component MdStudioWindow inherits Window {
                 return accept;
             }
             if ev.modifiers.control && (ev.text == "b" || ev.text == "B") {
+                root.format-snippet-requested("bold");
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "i" || ev.text == "I") {
+                root.format-snippet-requested("italic");
+                return accept;
+            }
+            if ev.modifiers.control && ev.text == "\\" {
                 root.sidebar-open = !root.sidebar-open;
                 return accept;
             }
@@ -216,7 +250,7 @@ export component MdStudioWindow inherits Window {
         }
 
         key-pressed(ev) => {
-            if ev.text == "?" && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            if ev.text == "?" && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.delete-confirm-open && !root.about-open {
                 root.open-shortcuts();
                 return accept;
             }
@@ -260,6 +294,11 @@ export component MdStudioWindow inherits Window {
                             text: @tr("Save");
                             primary: root.active-note-dirty;
                             clicked => { root.save-note-clicked(); }
+                        }
+                        Button {
+                            text: root.auto-save-enabled ? "Auto-Save: ON" : "Auto-Save: OFF";
+                            primary: root.auto-save-enabled;
+                            clicked => { root.toggle-auto-save(); }
                         }
                         Button {
                             text: @tr("Undo");
@@ -358,17 +397,48 @@ export component MdStudioWindow inherits Window {
 
                         HorizontalLayout {
                             alignment: space-between;
+                            spacing: 4px;
                             Text {
                                 text: root.vault-label;
                                 font-size: UiTokens.font-xs;
                                 font-weight: 700;
                                 color: UiTokens.text-muted;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
                                 overflow: elide;
+                            }
+                            Button {
+                                text: "Ren";
+                                clicked => {
+                                    root.rename-draft = root.active-note-title;
+                                    root.rename-open = !root.rename-open;
+                                }
                             }
                             Button {
                                 text: "Del";
                                 clicked => { root.delete-note-clicked(); }
+                            }
+                        }
+
+                        if root.rename-open: HorizontalLayout {
+                            spacing: 4px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                placeholder-text: "新しいノート名...";
+                                text <=> root.rename-draft;
+                                accepted(val) => {
+                                    root.rename-open = false;
+                                    root.rename-note-submitted(val);
+                                }
+                            }
+                            Button {
+                                text: "OK";
+                                primary: true;
+                                clicked => {
+                                    root.rename-open = false;
+                                    root.rename-note-submitted(root.rename-draft);
+                                }
                             }
                         }
 
@@ -382,7 +452,7 @@ export component MdStudioWindow inherits Window {
                         ListView {
                             vertical-stretch: 1;
                             for note in root.note-items: Rectangle {
-                                height: 46px;
+                                height: note.is-folder ? 28px : 44px;
                                 border-radius: UiTokens.radius-sm;
                                 background: note.selected ? UiTokens.bg-selected : (nta.has-hover ? UiTokens.bg-hover : transparent);
                                 accessible-role: AccessibleRole.list-item;
@@ -390,11 +460,38 @@ export component MdStudioWindow inherits Window {
 
                                 nta := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.note-selected(note.id); }
+                                    clicked => {
+                                        if note.is-folder {
+                                            root.toggle-folder(note.id);
+                                        } else {
+                                            root.note-selected(note.id);
+                                        }
+                                    }
                                 }
 
-                                VerticalLayout {
-                                    padding-left: 8px;
+                                if note.is-folder: HorizontalLayout {
+                                    padding-left: 6px + note.depth * 12px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: note.expanded ? "▾" : "▸";
+                                        font-size: 11px;
+                                        color: UiTokens.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: note.title;
+                                        font-size: UiTokens.font-xs;
+                                        font-weight: 700;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                if !note.is-folder: VerticalLayout {
+                                    padding-left: 8px + note.depth * 12px;
                                     padding-right: 8px;
                                     alignment: center;
                                     spacing: 2px;
@@ -476,10 +573,33 @@ export component MdStudioWindow inherits Window {
                                 }
                             }
 
-                            editor-input := TextEdit {
+                            // Markdown Formatting Toolbar
+                            Rectangle {
+                                height: 30px;
+                                background: UiTokens.bg-surface;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 4px;
+                                    alignment: start;
+                                    Button { text: "H1"; clicked => { root.format-snippet-requested("h1"); } }
+                                    Button { text: "H2"; clicked => { root.format-snippet-requested("h2"); } }
+                                    Button { text: "B"; clicked => { root.format-snippet-requested("bold"); } }
+                                    Button { text: "I"; clicked => { root.format-snippet-requested("italic"); } }
+                                    Button { text: "Code"; clicked => { root.format-snippet-requested("code"); } }
+                                    Button { text: "List"; clicked => { root.format-snippet-requested("list"); } }
+                                    Button { text: "Task"; clicked => { root.format-snippet-requested("task"); } }
+                                    Button { text: "Link"; clicked => { root.format-snippet-requested("link"); } }
+                                    Button { text: "Wiki"; clicked => { root.format-snippet-requested("wiki"); } }
+                                }
+                            }
+
+                            editor-input := CodeTextEdit {
                                 vertical-stretch: 1;
                                 text <=> root.editor-text;
-                                edited => { root.editor-text-changed(self.text); }
+                                edited(t) => { root.editor-text-changed(t); }
                             }
                         }
                     }
@@ -513,6 +633,43 @@ export component MdStudioWindow inherits Window {
                                         font-size: 10px;
                                         color: UiTokens.text-muted;
                                         vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if root.frontmatter-items.length > 0: Rectangle {
+                                background: UiTokens.bg-surface;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 3px;
+                                    Text {
+                                        text: "YAML Frontmatter";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: UiTokens.accent;
+                                    }
+                                    for fm in root.frontmatter-items: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            width: 96px;
+                                            text: fm.key;
+                                            font-family: UiTokens.font-mono;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: UiTokens.text-muted;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: fm.val;
+                                            font-family: UiTokens.font-mono;
+                                            font-size: 11px;
+                                            color: UiTokens.text-primary;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
@@ -563,7 +720,15 @@ export component MdStudioWindow inherits Window {
                                             wrap: word-wrap;
                                         }
 
-                                        if blk.kind == "p": Text {
+                                        if blk.kind == "p" && blk.has-styled: StyledText {
+                                            text: blk.styled-text;
+                                            default-color: UiTokens.text-primary;
+                                            link-color: UiTokens.accent;
+                                            default-font-size: UiTokens.font-sm;
+                                            link-clicked(url) => { root.preview-link-clicked(url); }
+                                        }
+
+                                        if blk.kind == "p" && !blk.has-styled: Text {
                                             text: blk.text;
                                             font-size: UiTokens.font-sm;
                                             color: UiTokens.text-primary;
@@ -579,7 +744,14 @@ export component MdStudioWindow inherits Window {
                                                 VerticalLayout {
                                                     padding: 6px;
                                                     horizontal-stretch: 1;
-                                                    Text {
+                                                    if blk.has-styled: StyledText {
+                                                        text: blk.styled-text;
+                                                        default-color: UiTokens.text-secondary;
+                                                        link-color: UiTokens.accent;
+                                                        default-font-size: UiTokens.font-sm;
+                                                        link-clicked(url) => { root.preview-link-clicked(url); }
+                                                    }
+                                                    if !blk.has-styled: Text {
                                                         text: blk.text;
                                                         font-size: UiTokens.font-sm;
                                                         font-italic: true;
@@ -606,6 +778,7 @@ export component MdStudioWindow inherits Window {
                                                 }
                                                 Text {
                                                     text: blk.text;
+                                                    font-family: UiTokens.font-mono;
                                                     font-size: 11px;
                                                     color: UiTokens.text-primary;
                                                     wrap: word-wrap;
@@ -621,7 +794,15 @@ export component MdStudioWindow inherits Window {
                                                 font-weight: 700;
                                                 color: UiTokens.accent;
                                             }
-                                            Text {
+                                            if blk.has-styled: StyledText {
+                                                text: blk.styled-text;
+                                                default-color: UiTokens.text-primary;
+                                                link-color: UiTokens.accent;
+                                                default-font-size: UiTokens.font-sm;
+                                                horizontal-stretch: 1;
+                                                link-clicked(url) => { root.preview-link-clicked(url); }
+                                            }
+                                            if !blk.has-styled: Text {
                                                 text: blk.text;
                                                 font-size: UiTokens.font-sm;
                                                 color: UiTokens.text-primary;
@@ -962,6 +1143,19 @@ export component MdStudioWindow inherits Window {
             cancel-label: "キャンセル";
             confirmed => { root.close-confirm-discard(); }
             cancelled => { root.close-confirm-cancel(); }
+        }
+
+        // Disk File Delete Confirmation Dialog
+        delete-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.delete-confirm-open;
+            title: "ノートを削除しますか？";
+            message: root.delete-confirm-message;
+            confirm-label: "削除する";
+            cancel-label: "キャンセル";
+            confirmed => { root.confirm-delete-note(); }
+            cancelled => { root.cancel-delete-note(); }
         }
 
         ToastOverlay {

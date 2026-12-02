@@ -1,5 +1,6 @@
-import { AboutSlint, Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { AboutSlint, Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import {
+    CodeTextEdit,
     CommandPalette,
     CommandPaletteItem,
     ConfirmDialog,
@@ -25,6 +26,8 @@ export struct LogRowView {
     level: string,
     module: string,
     message: string,
+    extra-lines-count: int,
+    find-matched: bool,
     bookmarked: bool,
     selected: bool,
 }
@@ -83,11 +86,22 @@ export component LogWorkbenchWindow inherits Window {
 
     // Filter & search state
     in property <string> active-level: "ALL";
+    in property <bool> level-debug: true;
+    in property <bool> level-info: true;
+    in property <bool> level-warn: true;
+    in property <bool> level-error: true;
     in-out property <string> search-query: "";
+    in-out property <string> exclude-query: "";
     in property <bool> regex-enabled: true;
+    in property <bool> case-sensitive: false;
+    in property <string> active-module-filter: "";
+    in property <bool> find-mode: false;
+    in-out property <string> find-query: "";
+    in property <string> find-match-text: "0 / 0";
     in property <bool> bookmarks-only: false;
     in property <bool> live-tail-active: false;
     in property <bool> auto-follow: true;
+    in property <bool> tail-follow-paused: false;
     in property <bool> search-in-progress: false;
     in property <string> regex-error: "";
     in property <string> summary-text: "0 / 0";
@@ -105,6 +119,9 @@ export component LogWorkbenchWindow inherits Window {
     in property <bool> show-inspector: true;
     in property <string> inspector-header: "No line selected";
     in property <string> inspector-raw: "";
+    in property <string> inspector-display-text: "";
+    in-out property <int> inspector-tab: 0; // 0=Raw, 1=Pretty JSON, 2=Stack
+    in property <int> inspector-extra-count: 0;
     in property <[InspectorFieldItem]> inspector-fields;
     in property <bool> inspector-bookmarked: false;
 
@@ -140,8 +157,19 @@ export component LogWorkbenchWindow inherits Window {
     callback export-filtered-clicked();
 
     callback level-selected(string);
+    callback toggle-level(string);
     callback search-query-changed(string);
+    callback exclude-query-changed(string);
     callback toggle-regex();
+    callback toggle-case-sensitive();
+    callback clear-module-filter();
+    callback toggle-find-mode();
+    callback find-query-changed(string);
+    callback find-step(bool);
+    callback filter-by-field(string, string, bool);
+    callback inspector-tab-selected(int);
+    callback log-scrolled-up();
+    callback resume-auto-follow();
     callback toggle-bookmarks-only();
     callback toggle-live-tail();
     callback toggle-auto-follow();
@@ -365,24 +393,74 @@ export component LogWorkbenchWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
 
-                        FilterPill { label: "ALL"; active: root.active-level == "ALL"; clicked => { root.level-selected("ALL"); } }
-                        FilterPill { label: "DEBUG"; active: root.active-level == "DEBUG"; clicked => { root.level-selected("DEBUG"); } }
-                        FilterPill { label: "INFO"; active: root.active-level == "INFO"; clicked => { root.level-selected("INFO"); } }
-                        FilterPill { label: "WARN"; active: root.active-level == "WARN"; clicked => { root.level-selected("WARN"); } }
-                        FilterPill { label: "ERROR"; active: root.active-level == "ERROR"; clicked => { root.level-selected("ERROR"); } }
+                        FilterPill { label: "ALL"; active: root.level-debug && root.level-info && root.level-warn && root.level-error; clicked => { root.level-selected("ALL"); } }
+                        FilterPill { label: "DEBUG"; active: root.level-debug; clicked => { root.toggle-level("DEBUG"); } }
+                        FilterPill { label: "INFO"; active: root.level-info; clicked => { root.toggle-level("INFO"); } }
+                        FilterPill { label: "WARN"; active: root.level-warn; clicked => { root.toggle-level("WARN"); } }
+                        FilterPill { label: "ERROR"; active: root.level-error; clicked => { root.toggle-level("ERROR"); } }
+
+                        FilterPill {
+                            label: root.find-mode ? "Find" : "Filter";
+                            active: root.find-mode;
+                            clicked => { root.toggle-find-mode(); }
+                        }
 
                         search-input := LineEdit {
                             horizontal-stretch: 1;
                             height: 28px;
-                            placeholder-text: @tr("Search regex or keyword...");
-                            text <=> root.search-query;
-                            edited(q) => { root.search-query-changed(q); }
+                            placeholder-text: root.find-mode ? "Find in view (Enter: next)..." : @tr("Search regex or keyword...");
+                            text: root.find-mode ? root.find-query : root.search-query;
+                            edited(q) => {
+                                if root.find-mode {
+                                    root.find-query = q;
+                                    root.find-query-changed(q);
+                                } else {
+                                    root.search-query = q;
+                                    root.search-query-changed(q);
+                                }
+                            }
+                            accepted => {
+                                if root.find-mode {
+                                    root.find-step(true);
+                                }
+                            }
+                        }
+
+                        if root.find-mode: Button {
+                            text: "◀";
+                            clicked => { root.find-step(false); }
+                        }
+
+                        if root.find-mode: Text {
+                            text: root.find-match-text;
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.accent;
+                            vertical-alignment: center;
+                        }
+
+                        if root.find-mode: Button {
+                            text: "▶";
+                            clicked => { root.find-step(true); }
+                        }
+
+                        LineEdit {
+                            width: 140px;
+                            height: 28px;
+                            placeholder-text: "Exclude...";
+                            text <=> root.exclude-query;
+                            edited(q) => { root.exclude-query-changed(q); }
                         }
 
                         FilterPill {
                             label: @tr("Regex");
                             active: root.regex-enabled;
                             clicked => { root.toggle-regex(); }
+                        }
+                        FilterPill {
+                            label: "Aa";
+                            active: root.case-sensitive;
+                            clicked => { root.toggle-case-sensitive(); }
                         }
                         FilterPill {
                             label: "★ " + @tr("Bookmarks Only");
@@ -441,6 +519,11 @@ export component LogWorkbenchWindow inherits Window {
                             font-size: UiTokens.font-xs;
                             color: UiTokens.text-secondary;
                             vertical-alignment: center;
+                        }
+                        if root.active-module-filter != "": FilterPill {
+                            label: "module: " + root.active-module-filter + " ×";
+                            active: true;
+                            clicked => { root.clear-module-filter(); }
                         }
                         Text {
                             text: root.search-in-progress ? "Searching..." : ("Query: " + root.kpi-search-ms);
@@ -501,14 +584,21 @@ export component LogWorkbenchWindow inherits Window {
                         for item[idx] in root.log-rows: Rectangle {
                             height: 24px;
                             background: item.selected ? UiTokens.bg-selected
+                                : (item.find-matched ? UiTokens.badge-warn-bg
                                 : (item.level == "ERROR" ? UiTokens.diff-del-bg
                                 : (row-ta.has-hover ? UiTokens.bg-hover
-                                : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent)));
+                                : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent))));
                             accessible-role: AccessibleRole.list-item;
                             accessible-label: item.level + " " + item.module + " " + item.message;
 
                             row-ta := TouchArea {
                                 clicked => { root.row-selected(idx); }
+                                scroll-event(ev) => {
+                                    if ev.delta-y > 0px && root.live-tail-active && root.auto-follow {
+                                        root.log-scrolled-up();
+                                    }
+                                    return reject;
+                                }
                             }
 
                             HorizontalLayout {
@@ -541,6 +631,7 @@ export component LogWorkbenchWindow inherits Window {
                                 Text {
                                     width: 58px;
                                     text: "#" + item.seq;
+                                    font-family: UiTokens.font-mono;
                                     font-size: 10px;
                                     color: UiTokens.text-muted;
                                     vertical-alignment: center;
@@ -549,6 +640,7 @@ export component LogWorkbenchWindow inherits Window {
                                 Text {
                                     width: 82px;
                                     text: item.timestamp;
+                                    font-family: UiTokens.font-mono;
                                     font-size: 11px;
                                     color: UiTokens.text-muted;
                                     vertical-alignment: center;
@@ -577,6 +669,7 @@ export component LogWorkbenchWindow inherits Window {
                                 Text {
                                     width: 78px;
                                     text: item.module;
+                                    font-family: UiTokens.font-mono;
                                     font-size: 11px;
                                     font-weight: 600;
                                     color: UiTokens.text-secondary;
@@ -586,13 +679,55 @@ export component LogWorkbenchWindow inherits Window {
 
                                 Text {
                                     text: item.message;
+                                    font-family: UiTokens.font-mono;
                                     font-size: 11px;
                                     color: UiTokens.text-primary;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
+
+                                if item.extra-lines-count > 0: Rectangle {
+                                    width: 62px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: UiTokens.badge-info-bg;
+                                    Text {
+                                        text: "+" + item.extra-lines-count + " lines";
+                                        font-size: 9px;
+                                        font-weight: 700;
+                                        color: UiTokens.badge-info-fg;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
+                        }
+                    }
+
+                    if root.tail-follow-paused: Rectangle {
+                        x: parent.width - self.width - 24px;
+                        y: parent.height - self.height - 14px;
+                        width: 132px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: UiTokens.accent;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-color: #00000040;
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.resume-auto-follow(); }
+                        }
+
+                        Text {
+                            text: "↓ 最新へ戻る";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.accent-fg;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
                     }
                 }
@@ -645,29 +780,31 @@ export component LogWorkbenchWindow inherits Window {
                             }
                         }
 
-                        // Full unwrapped raw line box
-                        Rectangle {
-                            height: 110px;
-                            border-radius: UiTokens.radius-sm;
-                            background: UiTokens.bg-elevated;
-                            border-width: 1px;
-                            border-color: UiTokens.border-subtle;
-                            clip: true;
-
-                            ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                VerticalLayout {
-                                    width: parent.visible-width;
-                                    padding: 6px;
-                                    Text {
-                                        text: root.inspector-raw == "" ? "(Select a log row to inspect full payload)" : root.inspector-raw;
-                                        font-size: 11px;
-                                        color: UiTokens.text-primary;
-                                        wrap: word-wrap;
-                                    }
-                                }
+                        // Inspector view mode tabs (Raw / Pretty JSON / Stack)
+                        HorizontalLayout {
+                            spacing: 4px;
+                            FilterPill {
+                                label: "Raw";
+                                active: root.inspector-tab == 0;
+                                clicked => { root.inspector-tab-selected(0); }
                             }
+                            FilterPill {
+                                label: "Pretty JSON";
+                                active: root.inspector-tab == 1;
+                                clicked => { root.inspector-tab-selected(1); }
+                            }
+                            FilterPill {
+                                label: root.inspector-extra-count > 0 ? ("Stack (+" + root.inspector-extra-count + ")") : "Stack";
+                                active: root.inspector-tab == 2;
+                                clicked => { root.inspector-tab-selected(2); }
+                            }
+                        }
+
+                        // Selectable read-only monospace payload view
+                        CodeTextEdit {
+                            height: 126px;
+                            read-only: true;
+                            text: root.inspector-display-text == "" ? "(Select a log row to inspect full payload)" : root.inspector-display-text;
                         }
 
                         Text {
@@ -680,15 +817,16 @@ export component LogWorkbenchWindow inherits Window {
                         ListView {
                             vertical-stretch: 1;
                             for field[fidx] in root.inspector-fields: Rectangle {
-                                height: 26px;
+                                height: 28px;
                                 background: mod(fidx, 2) == 1 ? UiTokens.bg-surface-alt : UiTokens.bg-elevated;
                                 HorizontalLayout {
                                     padding-left: 6px;
-                                    padding-right: 6px;
-                                    spacing: 8px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
                                     Text {
-                                        width: 96px;
+                                        width: 84px;
                                         text: field.key;
+                                        font-family: UiTokens.font-mono;
                                         font-size: 11px;
                                         font-weight: 700;
                                         color: UiTokens.accent;
@@ -697,11 +835,50 @@ export component LogWorkbenchWindow inherits Window {
                                     }
                                     Text {
                                         text: field.val;
+                                        font-family: UiTokens.font-mono;
                                         font-size: 11px;
                                         color: UiTokens.text-primary;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
                                         overflow: elide;
+                                    }
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: inc-ta.has-hover ? UiTokens.accent : UiTokens.bg-surface-alt;
+                                        inc-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.filter-by-field(field.key, field.val, true); }
+                                        }
+                                        Text {
+                                            text: "+";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: inc-ta.has-hover ? UiTokens.accent-fg : UiTokens.text-primary;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: exc-ta.has-hover ? UiTokens.badge-error-fg : UiTokens.bg-surface-alt;
+                                        exc-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.filter-by-field(field.key, field.val, false); }
+                                        }
+                                        Text {
+                                            text: "-";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: exc-ta.has-hover ? UiTokens.accent-fg : UiTokens.text-primary;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

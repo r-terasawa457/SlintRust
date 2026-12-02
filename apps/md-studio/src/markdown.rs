@@ -45,6 +45,8 @@ impl PreviewBlockKind {
 pub struct PreviewBlock {
     pub kind: PreviewBlockKind,
     pub text: String,
+    pub inline_markdown: String,
+    pub wikilink_targets: Vec<String>,
     pub meta: String, // language badge for code blocks, bullet/index, etc.
     pub checked: bool,
     pub task_ordinal: i32, // >= 0 for interactive task checkboxes
@@ -69,6 +71,7 @@ pub struct DocumentStats {
 
 #[derive(Debug, Clone)]
 pub struct ParsedMarkdown {
+    pub frontmatter: Vec<(String, String)>,
     pub blocks: Vec<PreviewBlock>,
     pub outline: Vec<OutlineHeading>,
     pub wikilinks: Vec<String>,
@@ -76,14 +79,85 @@ pub struct ParsedMarkdown {
     pub stats: DocumentStats,
 }
 
-/// Parse Markdown into flat virtualized preview blocks + outline + wikilinks + tags + stats.
+/// Extract optional YAML frontmatter (`---\n...\n---`) from the top of a Markdown document.
+pub fn extract_frontmatter(src: &str) -> (Vec<(String, String)>, &str) {
+    let rest = if let Some(r) = src.strip_prefix("---\r\n") {
+        r
+    } else if let Some(r) = src.strip_prefix("---\n") {
+        r
+    } else {
+        return (Vec::new(), src);
+    };
+
+    let mut offset = 0usize;
+    let mut pairs = Vec::new();
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim();
+        offset += line.len();
+        if trimmed == "---" || trimmed == "..." {
+            return (pairs, &rest[offset..]);
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            if !key.is_empty() {
+                pairs.push((key.to_string(), val.to_string()));
+            }
+        }
+    }
+    // Unclosed frontmatter fence: treat as normal markdown
+    (Vec::new(), src)
+}
+
+/// Convert `[[Target|Alias]]` and `[[Target]]` syntax into Markdown links `[Alias](wikilink://Target)`
+/// so `slint::StyledText::from_markdown` can render clickable wikilinks alongside inline styles.
+pub fn convert_wikilinks_to_md_links(text: &str) -> String {
+    if !text.contains("[[") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("]]") {
+            let inner = &after[..end];
+            let (target, label) = match inner.split_once('|') {
+                Some((t, a)) => (t.trim(), a.trim()),
+                None => (inner.trim(), inner.trim()),
+            };
+            if !target.is_empty() {
+                let encoded = target.replace(' ', "%20");
+                let shown = if label.is_empty() { target } else { label };
+                out.push('[');
+                out.push_str(shown);
+                out.push_str("](wikilink://");
+                out.push_str(&encoded);
+                out.push(')');
+            } else {
+                out.push_str("[[");
+                out.push_str(inner);
+                out.push_str("]]");
+            }
+            rest = &after[end + 2..];
+        } else {
+            out.push_str("[[");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parse Markdown into flat virtualized preview blocks + frontmatter + outline + wikilinks + tags + stats.
 pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
+    let (frontmatter, body) = extract_frontmatter(src);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
 
-    let parser = Parser::new_ext(src, opts);
+    let parser = Parser::new_ext(body, opts);
 
     let mut blocks: Vec<PreviewBlock> = Vec::new();
     let mut outline: Vec<OutlineHeading> = Vec::new();
@@ -101,18 +175,29 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
     let mut current_cell = String::new();
     let mut in_cell = false;
     let mut buf = String::new();
+    let mut md_buf = String::new();
+    let mut link_stack: Vec<String> = Vec::new();
     let mut task_counter: i32 = 0;
 
     let push_block = |blocks: &mut Vec<PreviewBlock>,
                       kind: PreviewBlockKind,
                       text: String,
+                      inline_markdown: String,
                       meta: String,
                       checked: bool,
                       task_ordinal: i32| {
         let block_index = blocks.len();
+        let wikilink_targets = extract_wikilinks(&text);
+        let inline_markdown = if matches!(kind, PreviewBlockKind::CodeBlock) {
+            inline_markdown
+        } else {
+            convert_wikilinks_to_md_links(&inline_markdown)
+        };
         blocks.push(PreviewBlock {
             kind,
             text,
+            inline_markdown,
+            wikilink_targets,
             meta,
             checked,
             task_ordinal,
@@ -129,10 +214,12 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                     _ => 3,
                 });
                 buf.clear();
+                md_buf.clear();
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(lvl) = heading_level.take() {
                     let text = buf.trim().to_string();
+                    let inline_md = md_buf.trim().to_string();
                     if !text.is_empty() {
                         let target_block_index = blocks.len();
                         let kind = match lvl {
@@ -145,9 +232,10 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                             text: text.clone(),
                             target_block_index,
                         });
-                        push_block(&mut blocks, kind, text, format!("H{lvl}"), false, -1);
+                        push_block(&mut blocks, kind, text, inline_md, format!("H{lvl}"), false, -1);
                     }
                     buf.clear();
+                    md_buf.clear();
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -157,6 +245,7 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                     CodeBlockKind::Indented => "text".to_string(),
                 };
                 buf.clear();
+                md_buf.clear();
             }
             Event::End(TagEnd::CodeBlock) => {
                 in_code_block = false;
@@ -166,26 +255,47 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                 } else {
                     code_lang.clone()
                 };
-                push_block(&mut blocks, PreviewBlockKind::CodeBlock, code, lang, false, -1);
+                push_block(
+                    &mut blocks,
+                    PreviewBlockKind::CodeBlock,
+                    code.clone(),
+                    code,
+                    lang,
+                    false,
+                    -1,
+                );
                 buf.clear();
+                md_buf.clear();
                 code_lang.clear();
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 in_blockquote = true;
                 buf.clear();
+                md_buf.clear();
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 in_blockquote = false;
                 let text = buf.trim().to_string();
+                let inline_md = md_buf.trim().to_string();
                 if !text.is_empty() {
-                    push_block(&mut blocks, PreviewBlockKind::Blockquote, text, "QUOTE".into(), false, -1);
+                    push_block(
+                        &mut blocks,
+                        PreviewBlockKind::Blockquote,
+                        text,
+                        inline_md,
+                        "QUOTE".into(),
+                        false,
+                        -1,
+                    );
                 }
                 buf.clear();
+                md_buf.clear();
             }
             Event::Start(Tag::Item) => {
                 in_item = true;
                 item_task_checked = None;
                 buf.clear();
+                md_buf.clear();
             }
             Event::TaskListMarker(checked) => {
                 item_task_checked = Some(checked);
@@ -193,16 +303,34 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
             Event::End(TagEnd::Item) => {
                 in_item = false;
                 let text = buf.trim().to_string();
+                let inline_md = md_buf.trim().to_string();
                 if !text.is_empty() {
                     if let Some(checked) = item_task_checked.take() {
                         let ord = task_counter;
                         task_counter += 1;
-                        push_block(&mut blocks, PreviewBlockKind::TaskItem, text, "".into(), checked, ord);
+                        push_block(
+                            &mut blocks,
+                            PreviewBlockKind::TaskItem,
+                            text,
+                            inline_md,
+                            "".into(),
+                            checked,
+                            ord,
+                        );
                     } else {
-                        push_block(&mut blocks, PreviewBlockKind::ListItem, text, "•".into(), false, -1);
+                        push_block(
+                            &mut blocks,
+                            PreviewBlockKind::ListItem,
+                            text,
+                            inline_md,
+                            "•".into(),
+                            false,
+                            -1,
+                        );
                     }
                 }
                 buf.clear();
+                md_buf.clear();
             }
             Event::Start(Tag::TableHead) => {
                 in_table_head = true;
@@ -212,7 +340,15 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                 in_table_head = false;
                 if !current_row_cells.is_empty() {
                     let line = current_row_cells.join("  |  ");
-                    push_block(&mut blocks, PreviewBlockKind::TableHeader, line, "TABLE".into(), false, -1);
+                    push_block(
+                        &mut blocks,
+                        PreviewBlockKind::TableHeader,
+                        line.clone(),
+                        line,
+                        "TABLE".into(),
+                        false,
+                        -1,
+                    );
                     current_row_cells.clear();
                 }
             }
@@ -224,7 +360,15 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                 in_table_row = false;
                 if !current_row_cells.is_empty() {
                     let line = current_row_cells.join("  |  ");
-                    push_block(&mut blocks, PreviewBlockKind::TableRow, line, "".into(), false, -1);
+                    push_block(
+                        &mut blocks,
+                        PreviewBlockKind::TableRow,
+                        line.clone(),
+                        line,
+                        "".into(),
+                        false,
+                        -1,
+                    );
                     current_row_cells.clear();
                 }
             }
@@ -241,28 +385,94 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                 if !in_blockquote && !in_item {
                     in_paragraph = true;
                     buf.clear();
+                    md_buf.clear();
                 }
             }
             Event::End(TagEnd::Paragraph) => {
                 if in_paragraph {
                     in_paragraph = false;
                     let text = buf.trim().to_string();
+                    let inline_md = md_buf.trim().to_string();
                     if !text.is_empty() {
-                        push_block(&mut blocks, PreviewBlockKind::Paragraph, text, "".into(), false, -1);
+                        push_block(
+                            &mut blocks,
+                            PreviewBlockKind::Paragraph,
+                            text,
+                            inline_md,
+                            "".into(),
+                            false,
+                            -1,
+                        );
                     }
                     buf.clear();
+                    md_buf.clear();
                 } else if in_blockquote && !buf.is_empty() {
                     buf.push('\n');
+                    md_buf.push('\n');
+                }
+            }
+            Event::Start(Tag::Strong) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push_str("**");
+                }
+            }
+            Event::End(TagEnd::Strong) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push_str("**");
+                }
+            }
+            Event::Start(Tag::Emphasis) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push('*');
+                }
+            }
+            Event::End(TagEnd::Emphasis) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push('*');
+                }
+            }
+            Event::Start(Tag::Strikethrough) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push_str("~~");
+                }
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push_str("~~");
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if !in_cell && !in_code_block {
+                    md_buf.push('[');
+                    link_stack.push(dest_url.to_string());
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if !in_cell && !in_code_block
+                    && let Some(url) = link_stack.pop()
+                {
+                    md_buf.push_str("](");
+                    md_buf.push_str(&url);
+                    md_buf.push(')');
                 }
             }
             Event::Rule => {
-                push_block(&mut blocks, PreviewBlockKind::ThematicBreak, "".into(), "---".into(), false, -1);
+                push_block(
+                    &mut blocks,
+                    PreviewBlockKind::ThematicBreak,
+                    "".into(),
+                    "".into(),
+                    "---".into(),
+                    false,
+                    -1,
+                );
             }
             Event::Text(t) => {
                 if in_cell && (in_table_head || in_table_row) {
                     current_cell.push_str(&t);
                 } else {
                     buf.push_str(&t);
+                    md_buf.push_str(&t);
                 }
             }
             Event::Code(c) => {
@@ -274,6 +484,9 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                     buf.push('`');
                     buf.push_str(&c);
                     buf.push('`');
+                    md_buf.push('`');
+                    md_buf.push_str(&c);
+                    md_buf.push('`');
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
@@ -281,19 +494,22 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
                     current_cell.push(' ');
                 } else if in_code_block {
                     buf.push('\n');
+                    md_buf.push('\n');
                 } else {
                     buf.push(' ');
+                    md_buf.push(' ');
                 }
             }
             _ => {}
         }
     }
 
-    let wikilinks = extract_wikilinks(src);
-    let tags = extract_tags(src);
+    let wikilinks = extract_wikilinks(body);
+    let tags = extract_tags(body);
     let stats = compute_stats(src);
 
     ParsedMarkdown {
+        frontmatter,
         blocks,
         outline,
         wikilinks,
@@ -519,5 +735,33 @@ fn main() {}
 
         let after1 = toggle_task_checkbox_in_source(&after0, 1).unwrap();
         assert!(after1.contains("+ [x] Real plus task"));
+    }
+
+    #[test]
+    fn extracts_yaml_frontmatter_and_preserves_inline_markdown_with_wikilinks() {
+        let src = "\
+---
+title: テストノート
+status: verified
+tags: slint, rust
+---
+
+# 見出し
+
+これは **太字** と *斜体* と ~~取消~~ と [[対象ノート|別名]] のテストです。
+";
+        let parsed = parse_markdown_document(src);
+        assert_eq!(parsed.frontmatter.len(), 3);
+        assert_eq!(parsed.frontmatter[0], ("title".into(), "テストノート".into()));
+        assert_eq!(parsed.frontmatter[1], ("status".into(), "verified".into()));
+        // Frontmatter should not leak into preview blocks
+        assert_eq!(parsed.blocks[0].kind, PreviewBlockKind::Heading1);
+        let para = &parsed.blocks[1];
+        assert_eq!(para.kind, PreviewBlockKind::Paragraph);
+        assert!(para.inline_markdown.contains("**太字**"));
+        assert!(para.inline_markdown.contains("*斜体*"));
+        assert!(para.inline_markdown.contains("~~取消~~"));
+        assert!(para.inline_markdown.contains("[別名](wikilink://対象ノート)"));
+        assert_eq!(para.wikilink_targets, vec!["対象ノート"]);
     }
 }

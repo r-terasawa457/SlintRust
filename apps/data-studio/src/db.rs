@@ -267,13 +267,30 @@ pub fn introspect_schema(conn: &Connection) -> Result<Vec<TableSchemaInfo>, Stri
 }
 
 /// Query a full table while also fetching hidden `rowid` so inline cell edits can `UPDATE`.
+#[cfg(test)]
 pub fn query_table_with_rowid(
     conn: &Connection,
     table_name: &str,
     limit: usize,
 ) -> Result<QueryExecutionResult, String> {
+    query_table_with_rowid_page(conn, table_name, limit, 0).map(|(res, _)| res)
+}
+
+/// Query a paginated slice of a table while also returning total row count and hidden `rowid`.
+pub fn query_table_with_rowid_page(
+    conn: &Connection,
+    table_name: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<(QueryExecutionResult, usize), String> {
     let t0 = Instant::now();
     let safe = quote_ident(table_name);
+    let total_rows: usize = conn
+        .query_row(&format!("SELECT COUNT(*) FROM {safe}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize;
 
     // Get declared column types via PRAGMA table_info
     let mut col_types = Vec::new();
@@ -289,11 +306,11 @@ pub fn query_table_with_rowid(
         }
     }
 
-    let sql_with_rowid = format!("SELECT rowid, * FROM {safe} LIMIT {limit}");
+    let sql_with_rowid = format!("SELECT rowid, * FROM {safe} LIMIT {limit} OFFSET {offset}");
     let (mut stmt, has_rowid) = match conn.prepare(&sql_with_rowid) {
         Ok(s) => (s, true),
         Err(_) => {
-            let fallback_sql = format!("SELECT * FROM {safe} LIMIT {limit}");
+            let fallback_sql = format!("SELECT * FROM {safe} LIMIT {limit} OFFSET {offset}");
             (conn.prepare(&fallback_sql).map_err(|e| e.to_string())?, false)
         }
     };
@@ -324,13 +341,16 @@ pub fn query_table_with_rowid(
         rows.push(cells);
     }
 
-    Ok(QueryExecutionResult {
-        columns,
-        rows,
-        rowids,
-        elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        source_table: Some(table_name.to_string()),
-    })
+    Ok((
+        QueryExecutionResult {
+            columns,
+            rows,
+            rowids,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            source_table: Some(table_name.to_string()),
+        },
+        total_rows,
+    ))
 }
 
 /// Execute arbitrary SQL (`SELECT` / `PRAGMA` / DML) and return dynamic columns & rows.
@@ -371,6 +391,7 @@ pub fn execute_sql_query(conn: &Connection, sql: &str) -> Result<QueryExecutionR
                     CellValue::Int(_) => ColumnTypeTag::Integer,
                     CellValue::Float(_) => ColumnTypeTag::Real,
                     CellValue::Text(_) => ColumnTypeTag::Text,
+                    CellValue::Blob(_) => ColumnTypeTag::Blob,
                     CellValue::Null => ColumnTypeTag::Any,
                 };
             }
@@ -416,6 +437,9 @@ pub fn update_cell_in_sqlite(
         CellValue::Int(v) => conn.execute(&sql, rusqlite::params![v, rowid]),
         CellValue::Float(v) => conn.execute(&sql, rusqlite::params![v, rowid]),
         CellValue::Text(s) => conn.execute(&sql, rusqlite::params![s, rowid]),
+        CellValue::Blob(_) => {
+            return Err("BLOB セルはテキスト編集で上書きできません".into());
+        }
     }
     .map_err(|e| format!("セル更新に失敗しました: {e}"))?;
     Ok(())
@@ -595,6 +619,7 @@ pub fn export_table_to_json(table: &DynamicTableState, out_path: &Path) -> Resul
                     CellValue::Int(i) => serde_json::json!(i),
                     CellValue::Float(f) => serde_json::json!(f),
                     CellValue::Text(s) => serde_json::Value::String(s.clone()),
+                    CellValue::Blob(b) => serde_json::Value::String(format!("<BLOB {}B>", b.len())),
                 };
                 obj.insert(c.name.clone(), jv);
             }
@@ -618,7 +643,7 @@ fn value_ref_to_cell(v: ValueRef<'_>) -> CellValue {
         ValueRef::Integer(i) => CellValue::Int(i),
         ValueRef::Real(f) => CellValue::Float(f),
         ValueRef::Text(bytes) => CellValue::Text(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => CellValue::Text(format!("<BLOB {}B>", bytes.len())),
+        ValueRef::Blob(bytes) => CellValue::Blob(bytes.to_vec()),
     }
 }
 

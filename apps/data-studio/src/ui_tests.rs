@@ -432,3 +432,87 @@ fn ds_05_wave1_shortcut_overlay_close_guard_and_split_persistence() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ds_06_wave2a_grid_keyboard_nav_cell_inspector_sql_tabs_and_paging() {
+    let (ui, _ctrl, clip, dir) = setup_data_studio("ds06_wave2a");
+
+    // 1. Grid keyboard navigation (Arrows / Tab / End / Home / Ctrl+C)
+    ui.invoke_cell_selected(0, 1);
+    ui.invoke_focus_grid();
+    tick();
+    assert_eq!((ui.get_selected_row(), ui.get_selected_col()), (0, 1));
+    send_key(&ui, Key::RightArrow);
+    assert_eq!((ui.get_selected_row(), ui.get_selected_col()), (0, 2));
+    send_key(&ui, Key::DownArrow);
+    assert_eq!((ui.get_selected_row(), ui.get_selected_col()), (1, 2));
+    send_key(&ui, Key::End);
+    assert_eq!(
+        ui.get_selected_col(),
+        ui.get_grid_columns().row_count() as i32 - 1
+    );
+    send_key(&ui, Key::Home);
+    assert_eq!(ui.get_selected_col(), 0);
+    send_chord(&ui, Key::Control, "c");
+    assert!(
+        clip.get_text().map(|t| !t.is_empty()).unwrap_or(false),
+        "Ctrl+C in grid must copy active cell value"
+    );
+
+    // 2. Cell Inspector Apply & Set NULL
+    ui.invoke_cell_selected(0, 1);
+    tick();
+    assert!(ui.get_inspector_can_edit());
+    ui.set_inspector_text("Wave2a顧客".into());
+    ui.invoke_inspector_apply_clicked();
+    tick();
+    let updated_cell = ui
+        .get_grid_rows()
+        .row_data(0)
+        .unwrap()
+        .cells
+        .row_data(1)
+        .unwrap();
+    assert_eq!(updated_cell.text.as_str(), "Wave2a顧客");
+
+    // Set NULL on nullable column in telemetry_metrics (frame_ms)
+    ui.invoke_schema_table_selected("telemetry_metrics".into());
+    tick();
+    assert!(ui.get_paging_enabled());
+    assert_eq!(ui.get_page_index(), 0);
+    assert_eq!(ui.get_page_count(), 2, "telemetry_metrics has 1,000 rows -> 2 pages of 500");
+    ui.invoke_next_page_clicked();
+    tick();
+    assert_eq!(ui.get_page_index(), 1);
+    ui.invoke_prev_page_clicked();
+    tick();
+    assert_eq!(ui.get_page_index(), 0);
+
+    ui.invoke_cell_selected(0, 4); // frame_ms (nullable)
+    tick();
+    ui.invoke_inspector_set_null_clicked();
+    tick();
+    assert!(ui.get_inspector_is_null());
+
+    // 3. Multi-SQL tabs & dirty SQL tab protection when clicking schema tables
+    assert_eq!(ui.get_sql_tabs().row_count(), 1);
+    ui.invoke_new_sql_tab_clicked();
+    tick();
+    assert_eq!(ui.get_sql_tabs().row_count(), 2);
+    let custom_sql = "SELECT COUNT(*) AS total FROM orders;";
+    ui.set_sql_text(custom_sql.into());
+    ui.invoke_sql_text_edited(custom_sql.into());
+    tick();
+    ui.invoke_schema_table_selected("customers".into());
+    tick();
+    assert_eq!(
+        ui.get_sql_text().as_str(),
+        custom_sql,
+        "Clicking a table in Schema Explorer must NOT overwrite a user-edited SQL tab"
+    );
+    ui.invoke_sql_tab_closed(1);
+    tick();
+    assert_eq!(ui.get_sql_tabs().row_count(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

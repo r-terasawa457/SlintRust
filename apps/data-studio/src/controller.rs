@@ -26,13 +26,22 @@ use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 use crate::db::{
     QueryExecutionResult, QueryHistoryEntry, execute_sql_query, export_table_to_csv,
     export_table_to_json, get_interrupt_handle, import_csv_into_sqlite, import_json_into_sqlite,
-    introspect_schema, open_sample_database, query_table_with_rowid, update_cell_in_sqlite,
+    introspect_schema, open_sample_database, query_table_with_rowid_page, update_cell_in_sqlite,
 };
 use crate::lazy_model::LazyDynamicTableModel;
 use crate::{
     BarChartItem, CommandPaletteItem, DataStudioWindow, DynamicColumnHeader, QueryHistoryItem,
-    SchemaTableItem, ShortcutRowItem, ToastItemData, UiTokens,
+    SchemaTableItem, ShortcutRowItem, TabBarItem, ToastItemData, UiTokens,
 };
+
+const DEFAULT_PAGE_SIZE: usize = 500;
+
+struct SqlTab {
+    id: u64,
+    title: String,
+    sql: String,
+    user_edited: bool,
+}
 
 pub struct DataStudioServices {
     pub settings_path: PathBuf,
@@ -47,6 +56,14 @@ struct ControllerState {
     conn: Arc<Mutex<Connection>>,
     interrupt_handle: Option<InterruptHandle>,
     active_table_name: Option<String>,
+    page_size: usize,
+    page_index: usize,
+    table_total_rows: usize,
+    selected_col: usize,
+    sql_tabs: Vec<SqlTab>,
+    active_sql_tab: usize,
+    next_sql_tab_id: u64,
+    sql_tab_model: Rc<VecModel<TabBarItem>>,
     table: Rc<RefCell<DynamicTableState>>,
     lazy_model: Rc<LazyDynamicTableModel>,
     schema_model: Rc<VecModel<SchemaTableItem>>,
@@ -87,6 +104,7 @@ impl DataStudioController {
         let filter_col_model = Rc::new(VecModel::default());
         let histogram_model = Rc::new(VecModel::default());
         let history_model = Rc::new(VecModel::default());
+        let sql_tab_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
         let shortcut_model = Rc::new(VecModel::default());
         let toast_model = Rc::new(VecModel::default());
@@ -94,7 +112,7 @@ impl DataStudioController {
         UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
         ui.set_left_pane_width(settings.pane_width_or("left", 236.0, 160.0, 460.0));
         ui.set_right_pane_width(settings.pane_width_or("right", 272.0, 200.0, 480.0));
-        ui.set_sql_pane_height(settings.pane_width_or("sql", 118.0, 80.0, 360.0));
+        ui.set_sql_pane_height(settings.pane_width_or("sql", 148.0, 110.0, 360.0));
 
         ui.set_grid_rows(ModelRc::from(lazy_model.clone()));
         ui.set_schema_tables(ModelRc::from(schema_model.clone()));
@@ -102,6 +120,7 @@ impl DataStudioController {
         ui.set_filter_column_names(ModelRc::from(filter_col_model.clone()));
         ui.set_histogram_bars(ModelRc::from(histogram_model.clone()));
         ui.set_query_history(ModelRc::from(history_model.clone()));
+        ui.set_sql_tabs(ModelRc::from(sql_tab_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
         ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
@@ -114,12 +133,27 @@ impl DataStudioController {
         let commands = build_command_registry();
         sync_shortcut_items(&commands, &shortcut_model);
 
+        let initial_tabs = vec![SqlTab {
+            id: 1,
+            title: "Query 1".into(),
+            sql: "SELECT * FROM \"orders\" LIMIT 500 OFFSET 0;".into(),
+            user_edited: false,
+        }];
+
         let state = Rc::new(RefCell::new(ControllerState {
             settings,
             settings_path: services.settings_path,
             conn: conn_arc,
             interrupt_handle,
             active_table_name: None,
+            page_size: DEFAULT_PAGE_SIZE,
+            page_index: 0,
+            table_total_rows: 0,
+            selected_col: 0,
+            sql_tabs: initial_tabs,
+            active_sql_tab: 0,
+            next_sql_tab_id: 2,
+            sql_tab_model,
             table,
             lazy_model,
             schema_model,
@@ -148,6 +182,7 @@ impl DataStudioController {
 
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
+        sync_sql_tabs(ui, &state);
         sync_schema(ui, &state);
         load_table_by_name(ui, &state, "orders");
         refresh_command_results(&state, "");
@@ -434,6 +469,96 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        ui.on_sql_tab_selected(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target = idx.max(0) as usize;
+            let next_sql = {
+                let mut st = state.borrow_mut();
+                let active_idx = st.active_sql_tab;
+                if let Some(cur) = st.sql_tabs.get_mut(active_idx) {
+                    cur.sql = ui.get_sql_text().to_string();
+                }
+                if target < st.sql_tabs.len() {
+                    st.active_sql_tab = target;
+                    Some(st.sql_tabs[target].sql.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(sql) = next_sql {
+                ui.set_sql_text(sql.into());
+                sync_sql_tabs(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_new_sql_tab_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let active_idx = st.active_sql_tab;
+                if let Some(cur) = st.sql_tabs.get_mut(active_idx) {
+                    cur.sql = ui.get_sql_text().to_string();
+                }
+                let id = st.next_sql_tab_id;
+                st.next_sql_tab_id += 1;
+                st.sql_tabs.push(SqlTab {
+                    id,
+                    title: format!("Query {id}"),
+                    sql: String::new(),
+                    user_edited: false,
+                });
+                st.active_sql_tab = st.sql_tabs.len() - 1;
+            }
+            ui.set_sql_text("".into());
+            sync_sql_tabs(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sql_tab_closed(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next_sql = {
+                let mut st = state.borrow_mut();
+                let target = idx.max(0) as usize;
+                if st.sql_tabs.len() <= 1 || target >= st.sql_tabs.len() {
+                    None
+                } else {
+                    st.sql_tabs.remove(target);
+                    if st.active_sql_tab >= st.sql_tabs.len() {
+                        st.active_sql_tab = st.sql_tabs.len() - 1;
+                    }
+                    Some(st.sql_tabs[st.active_sql_tab].sql.clone())
+                }
+            };
+            if let Some(sql) = next_sql {
+                ui.set_sql_text(sql.into());
+                sync_sql_tabs(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sql_text_edited(move |text| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let active_idx = st.active_sql_tab;
+                if let Some(tab) = st.sql_tabs.get_mut(active_idx) {
+                    tab.sql = text.to_string();
+                    tab.user_edited = true;
+                }
+            }
+            sync_sql_tabs(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
         ui.on_run_sql_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             run_sql_from_editor(&ui, &state);
@@ -502,11 +627,11 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     let total_w = tbl.total_width_px();
                     drop(tbl);
                     // Update ONLY the resized header row in-place so the drag TouchArea is never torn down!
+                    // Visible cells bind directly to `columns[cidx].width`, so no lazy_model reset is needed.
                     if let Some(mut hdr) = st.header_model.row_data(col_idx) {
                         hdr.width = width;
                         st.header_model.set_row_data(col_idx, hdr);
                     }
-                    st.lazy_model.notify_reset();
                     Some(total_w)
                 } else {
                     None
@@ -522,11 +647,160 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_row_selected(move |vrow| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let st = state.borrow();
-            st.table.borrow_mut().select_visible_row(Some(vrow.max(0) as usize));
+            let col = {
+                let st = state.borrow();
+                st.table.borrow_mut().select_visible_row(Some(vrow.max(0) as usize));
+                st.selected_col
+            };
             // Update DynamicDataGrid's selected-row property directly WITHOUT rebuilding row.cells
             // so mouse double-click TouchArea click_count is never reset on Click #1!
             ui.set_selected_row(vrow);
+            sync_cell_inspector(&ui, &state, vrow.max(0) as usize, col);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_cell_selected(move |vrow, col| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let r = vrow.max(0) as usize;
+            let c = col.max(0) as usize;
+            {
+                let mut st = state.borrow_mut();
+                st.selected_col = c;
+                st.table.borrow_mut().select_visible_row(Some(r));
+            }
+            ui.set_selected_row(vrow);
+            ui.set_selected_col(col);
+            sync_cell_inspector(&ui, &state, r, c);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_cell_requested(move |vrow, col| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let payload = {
+                let tbl = st.table.borrow();
+                tbl.get_visible_row(vrow.max(0) as usize)
+                    .and_then(|(_, _, cells)| cells.get(col.max(0) as usize))
+                    .map(|cell| {
+                        if cell.is_null() {
+                            "NULL".to_string()
+                        } else {
+                            cell.edit_text()
+                        }
+                    })
+            };
+            if let Some(text) = payload {
+                match st.clipboard.set_text(&text) {
+                    Ok(()) => {
+                        push_toast(&mut st, ToastSeverity::Success, "Copied Cell", "Cell value copied to clipboard");
+                        ui.set_status_text("Copied cell value to clipboard".into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_inspector_apply_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let vrow = ui.get_selected_row();
+            let col = ui.get_selected_col();
+            if vrow < 0 || col < 0 {
+                return;
+            }
+            let new_val = ui.get_inspector_text().to_string();
+            commit_cell_edit(&ui, &state, vrow as usize, col as usize, &new_val);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_inspector_set_null_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if guard_query_running(&ui, &state) {
+                return;
+            }
+            let vrow = ui.get_selected_row();
+            let col = ui.get_selected_col();
+            if vrow < 0 || col < 0 {
+                return;
+            }
+            let vrow_u = vrow as usize;
+            let col_u = col as usize;
+            let mut st = state.borrow_mut();
+            let edited = st.table.borrow_mut().set_cell_null(vrow_u, col_u);
+            if let Some((_raw, rowid_opt, parsed_val)) = edited {
+                let col_name_opt = st
+                    .table
+                    .borrow()
+                    .columns()
+                    .get(col_u)
+                    .map(|c| c.name.clone());
+                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
+                {
+                    let update_res = {
+                        let guard = st.conn.lock().unwrap();
+                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
+                    };
+                    if let Err(err) = update_res {
+                        let _ = st.table.borrow_mut().undo_last_edit();
+                        push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
+                    } else {
+                        ui.set_status_text(
+                            format!("Set {tbl_name}.{col_name} = NULL (rowid={rowid})").into(),
+                        );
+                    }
+                } else {
+                    ui.set_status_text("Set cell to NULL in memory".into());
+                }
+                st.lazy_model.notify_row_changed(vrow_u);
+                ui.set_can_undo_edit(st.table.borrow().can_undo());
+                drop(st);
+                sync_cell_inspector(&ui, &state, vrow_u, col_u);
+                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_prev_page_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target = {
+                let st = state.borrow();
+                st.active_table_name
+                    .clone()
+                    .filter(|_| st.page_index > 0)
+                    .map(|name| (name, st.page_index - 1))
+            };
+            if let Some((name, page)) = target {
+                load_table_page(&ui, &state, &name, page);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_next_page_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target = {
+                let st = state.borrow();
+                let page_count = st.table_total_rows.div_ceil(st.page_size.max(1)).max(1);
+                st.active_table_name
+                    .clone()
+                    .filter(|_| st.page_index + 1 < page_count)
+                    .map(|name| (name, st.page_index + 1))
+            };
+            if let Some((name, page)) = target {
+                load_table_page(&ui, &state, &name, page);
+            }
         });
     }
     {
@@ -542,50 +816,13 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_cell_edit_committed(move |vrow, col_idx, new_val| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if guard_query_running(&ui, &state) {
-                return;
-            }
-            let mut st = state.borrow_mut();
-            let edited = st
-                .table
-                .borrow_mut()
-                .edit_cell(vrow.max(0) as usize, col_idx.max(0) as usize, new_val.as_str());
-            if let Some((_raw_row, rowid_opt, parsed_val)) = edited {
-                let col_name_opt = st
-                    .table
-                    .borrow()
-                    .columns()
-                    .get(col_idx.max(0) as usize)
-                    .map(|c| c.name.clone());
-                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
-                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
-                {
-                    let update_res = {
-                        let guard = st.conn.lock().unwrap();
-                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
-                    };
-                    if let Err(err) = update_res {
-                        // Roll back in-memory edit so UI grid never diverges from SQLite
-                        let _ = st.table.borrow_mut().undo_last_edit();
-                        push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
-                    } else {
-                        st.logger.record(
-                            "INFO",
-                            "edit",
-                            &format!("Updated {tbl_name}.{col_name} rowid={rowid}"),
-                        );
-                        ui.set_status_text(
-                            format!("Updated {tbl_name}.{col_name} (rowid={rowid})").into(),
-                        );
-                    }
-                } else {
-                    ui.set_status_text("Updated cell in memory (read-only SQL/view result)".into());
-                }
-                st.lazy_model.notify_row_changed(vrow.max(0) as usize);
-                ui.set_can_undo_edit(st.table.borrow().can_undo());
-                drop(st);
-                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
-            }
+            commit_cell_edit(
+                &ui,
+                &state,
+                vrow.max(0) as usize,
+                col_idx.max(0) as usize,
+                new_val.as_str(),
+            );
         });
     }
     {
@@ -645,6 +882,9 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                                 .map(serde_json::Value::Number)
                                 .unwrap_or(serde_json::Value::Null),
                             CellValue::Text(s) => serde_json::Value::String(s.clone()),
+                            CellValue::Blob(b) => {
+                                serde_json::Value::String(format!("<BLOB {}B>", b.len()))
+                            }
                         };
                         obj.insert(col.name.clone(), jv);
                     }
@@ -857,7 +1097,41 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
 }
 
 fn open_sqlite_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
-    match Connection::open(path) {
+    let tokio_opt = state.borrow().tokio_handle.clone();
+    if let Some(handle) = tokio_opt {
+        let path_owned = path.to_path_buf();
+        let ui_weak = ui.as_weak();
+        ui.set_status_text(format!("Opening {}...", path_owned.display()).into());
+        handle.spawn(async move {
+            let p2 = path_owned.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                Connection::open(&p2).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Some(st_rc) =
+                    ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                finish_open_sqlite(&ui, &st_rc, &path_owned, res);
+            });
+        });
+    } else {
+        let res = Connection::open(path).map_err(|e| e.to_string());
+        finish_open_sqlite(ui, state, path, res);
+    }
+}
+
+fn finish_open_sqlite(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    path: &Path,
+    res: Result<Connection, String>,
+) {
+    match res {
         Ok(conn) => {
             let ih = get_interrupt_handle(&conn);
             {
@@ -891,7 +1165,7 @@ fn open_sqlite_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>,
         }
         Err(e) => {
             let mut st = state.borrow_mut();
-            push_toast(&mut st, ToastSeverity::Error, "Open SQLite Error", e.to_string());
+            push_toast(&mut st, ToastSeverity::Error, "Open SQLite Error", e);
         }
     }
 }
@@ -907,15 +1181,58 @@ fn import_data_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>,
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let res = {
+    let (tokio_opt, conn_arc) = {
         let st = state.borrow();
-        let guard = st.conn.lock().unwrap();
-        if ext == "json" {
-            import_json_into_sqlite(&guard, path, &table_name)
-        } else {
-            import_csv_into_sqlite(&guard, path, &table_name)
-        }
+        (st.tokio_handle.clone(), st.conn.clone())
     };
+    if let Some(handle) = tokio_opt {
+        let path_owned = path.to_path_buf();
+        let tbl_owned = table_name.clone();
+        let ui_weak = ui.as_weak();
+        ui.set_status_text(format!("Importing {}...", path_owned.display()).into());
+        handle.spawn(async move {
+            let p2 = path_owned.clone();
+            let t2 = tbl_owned.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let guard = conn_arc.lock().unwrap();
+                if ext == "json" {
+                    import_json_into_sqlite(&guard, &p2, &t2)
+                } else {
+                    import_csv_into_sqlite(&guard, &p2, &t2)
+                }
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Some(st_rc) =
+                    ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                finish_import_data(&ui, &st_rc, &path_owned, &tbl_owned, res);
+            });
+        });
+    } else {
+        let res = {
+            let guard = conn_arc.lock().unwrap();
+            if ext == "json" {
+                import_json_into_sqlite(&guard, path, &table_name)
+            } else {
+                import_csv_into_sqlite(&guard, path, &table_name)
+            }
+        };
+        finish_import_data(ui, state, path, &table_name, res);
+    }
+}
+
+fn finish_import_data(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    path: &Path,
+    table_name: &str,
+    res: Result<usize, String>,
+) {
     match res {
         Ok(n) => {
             {
@@ -930,7 +1247,7 @@ fn import_data_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>,
                 );
             }
             sync_schema(ui, state);
-            load_table_by_name(ui, state, &table_name);
+            load_table_by_name(ui, state, table_name);
         }
         Err(err) => {
             let mut st = state.borrow_mut();
@@ -940,28 +1257,89 @@ fn import_data_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>,
 }
 
 fn export_csv_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
-    let mut st = state.borrow_mut();
-    let res = export_table_to_csv(&st.table.borrow(), path);
-    match res {
-        Ok(n) => {
-            let msg = format!("Exported {n} rows -> {}", path.display());
-            push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
-            ui.set_status_text(msg.into());
+    let tokio_opt = state.borrow().tokio_handle.clone();
+    if let Some(handle) = tokio_opt {
+        let table_snapshot = state.borrow().table.borrow().clone();
+        let path_owned = path.to_path_buf();
+        let ui_weak = ui.as_weak();
+        handle.spawn(async move {
+            let p2 = path_owned.clone();
+            let res = tokio::task::spawn_blocking(move || export_table_to_csv(&table_snapshot, &p2))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Some(st_rc) =
+                    ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                let mut st = st_rc.borrow_mut();
+                match res {
+                    Ok(n) => {
+                        let msg = format!("Exported {n} rows -> {}", path_owned.display());
+                        push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
+                        ui.set_status_text(msg.into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
+                }
+            });
+        });
+    } else {
+        let mut st = state.borrow_mut();
+        let res = export_table_to_csv(&st.table.borrow(), path);
+        match res {
+            Ok(n) => {
+                let msg = format!("Exported {n} rows -> {}", path.display());
+                push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
+                ui.set_status_text(msg.into());
+            }
+            Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
         }
-        Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
     }
 }
 
 fn export_json_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
-    let mut st = state.borrow_mut();
-    let res = export_table_to_json(&st.table.borrow(), path);
-    match res {
-        Ok(n) => {
-            let msg = format!("Exported {n} rows -> {}", path.display());
-            push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
-            ui.set_status_text(msg.into());
+    let tokio_opt = state.borrow().tokio_handle.clone();
+    if let Some(handle) = tokio_opt {
+        let table_snapshot = state.borrow().table.borrow().clone();
+        let path_owned = path.to_path_buf();
+        let ui_weak = ui.as_weak();
+        handle.spawn(async move {
+            let p2 = path_owned.clone();
+            let res =
+                tokio::task::spawn_blocking(move || export_table_to_json(&table_snapshot, &p2))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Some(st_rc) =
+                    ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                let mut st = st_rc.borrow_mut();
+                match res {
+                    Ok(n) => {
+                        let msg = format!("Exported {n} rows -> {}", path_owned.display());
+                        push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
+                        ui.set_status_text(msg.into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
+                }
+            });
+        });
+    } else {
+        let mut st = state.borrow_mut();
+        let res = export_table_to_json(&st.table.borrow(), path);
+        match res {
+            Ok(n) => {
+                let msg = format!("Exported {n} rows -> {}", path.display());
+                push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
+                ui.set_status_text(msg.into());
+            }
+            Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
         }
-        Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
     }
 }
 
@@ -1006,18 +1384,185 @@ fn load_table_by_name(
     state: &Rc<RefCell<ControllerState>>,
     table_name: &str,
 ) {
+    load_table_page(ui, state, table_name, 0);
+}
+
+fn load_table_page(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    table_name: &str,
+    page_idx: usize,
+) {
     if guard_query_running(ui, state) {
         return;
     }
+    let page_size = state.borrow().page_size;
+    let offset = page_idx * page_size;
     let res = {
         let st = state.borrow();
         let guard = st.conn.lock().unwrap();
-        query_table_with_rowid(&guard, table_name, 5_000)
+        query_table_with_rowid_page(&guard, table_name, page_size, offset)
     };
-    let sql_preview = format!("SELECT * FROM \"{table_name}\" LIMIT 5000;");
-    ui.set_sql_text(sql_preview.clone().into());
-    apply_query_result(ui, state, sql_preview, res);
+    let sql_preview = format!("SELECT * FROM \"{table_name}\" LIMIT {page_size} OFFSET {offset};");
+
+    // Protect user-edited SQL tabs from being overwritten when clicking Schema Explorer tables
+    let preserve_sql = {
+        let mut st = state.borrow_mut();
+        let active_idx = st.active_sql_tab;
+        if let Some(tab) = st.sql_tabs.get_mut(active_idx) {
+            if tab.user_edited {
+                true
+            } else {
+                tab.sql = sql_preview.clone();
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if !preserve_sql {
+        ui.set_sql_text(sql_preview.clone().into());
+    }
+
+    match res {
+        Ok((query_res, total_rows)) => {
+            {
+                let mut st = state.borrow_mut();
+                st.page_index = page_idx;
+                st.table_total_rows = total_rows;
+            }
+            let page_count = total_rows.div_ceil(page_size.max(1)).max(1);
+            ui.set_paging_enabled(true);
+            ui.set_page_index(page_idx as i32);
+            ui.set_page_count(page_count as i32);
+            ui.set_table_total_rows(total_rows as i32);
+            apply_query_result(ui, state, sql_preview, Ok(query_res));
+            if preserve_sql {
+                ui.set_status_text(
+                    format!("Loaded table '{table_name}' (SQL tab preserved)").into(),
+                );
+            }
+        }
+        Err(err) => {
+            ui.set_paging_enabled(false);
+            apply_query_result(ui, state, sql_preview, Err(err));
+        }
+    }
     sync_schema(ui, state);
+}
+
+fn commit_cell_edit(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    vrow: usize,
+    col_idx: usize,
+    new_val: &str,
+) {
+    if guard_query_running(ui, state) {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    let edited = st.table.borrow_mut().edit_cell(vrow, col_idx, new_val);
+    if let Some((_raw_row, rowid_opt, parsed_val)) = edited {
+        let col_name_opt = st
+            .table
+            .borrow()
+            .columns()
+            .get(col_idx)
+            .map(|c| c.name.clone());
+        if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+            (st.active_table_name.clone(), rowid_opt, col_name_opt)
+        {
+            let update_res = {
+                let guard = st.conn.lock().unwrap();
+                update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
+            };
+            if let Err(err) = update_res {
+                let _ = st.table.borrow_mut().undo_last_edit();
+                push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
+            } else {
+                st.logger.record(
+                    "INFO",
+                    "edit",
+                    &format!("Updated {tbl_name}.{col_name} rowid={rowid}"),
+                );
+                ui.set_status_text(
+                    format!("Updated {tbl_name}.{col_name} (rowid={rowid})").into(),
+                );
+            }
+        } else {
+            ui.set_status_text("Updated cell in memory (read-only SQL/view result)".into());
+        }
+        st.lazy_model.notify_row_changed(vrow);
+        ui.set_can_undo_edit(st.table.borrow().can_undo());
+        drop(st);
+        sync_cell_inspector(ui, state, vrow, col_idx);
+        sync_histogram(ui, state, ui.get_filter_column_index().max(0) as usize);
+    }
+}
+
+fn sync_sql_tabs(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let items: Vec<TabBarItem> = st
+        .sql_tabs
+        .iter()
+        .map(|t| TabBarItem {
+            id: t.id.to_string().into(),
+            title: t.title.clone().into(),
+            dirty: t.user_edited,
+            closable: st.sql_tabs.len() > 1,
+            pinned: false,
+        })
+        .collect();
+    let active = st.active_sql_tab as i32;
+    st.sql_tab_model.set_vec(items);
+    ui.set_active_sql_tab(active);
+}
+
+fn sync_cell_inspector(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    vrow: usize,
+    col_idx: usize,
+) {
+    let st = state.borrow();
+    let tbl = st.table.borrow();
+    let Some(col) = tbl.columns().get(col_idx) else {
+        ui.set_inspector_header("No cell selected".into());
+        ui.set_inspector_text("".into());
+        ui.set_inspector_is_null(false);
+        ui.set_inspector_is_blob(false);
+        ui.set_inspector_can_edit(false);
+        return;
+    };
+    let Some((_, _, cells)) = tbl.get_visible_row(vrow) else {
+        ui.set_inspector_header("No cell selected".into());
+        ui.set_inspector_text("".into());
+        ui.set_inspector_is_null(false);
+        ui.set_inspector_is_blob(false);
+        ui.set_inspector_can_edit(false);
+        return;
+    };
+    let cell = cells.get(col_idx).unwrap_or(&CellValue::Null);
+    ui.set_inspector_header(
+        format!("Row {} · {} ({})", vrow + 1, col.name, col.type_tag.as_str()).into(),
+    );
+    ui.set_inspector_is_null(cell.is_null());
+    ui.set_inspector_is_blob(cell.is_blob());
+    ui.set_inspector_can_edit(!cell.is_blob());
+
+    let raw = cell.edit_text();
+    let formatted = if matches!(cell, CellValue::Text(_))
+        && (raw.trim_start().starts_with('{') || raw.trim_start().starts_with('['))
+    {
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+            .unwrap_or(raw)
+    } else {
+        raw
+    };
+    ui.set_inspector_text(formatted.into());
 }
 
 fn run_sql_from_editor(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
@@ -1115,7 +1660,16 @@ fn apply_query_result(
             ui.set_query_error("".into());
             ui.set_grid_scroll_x(0.0);
             ui.set_selected_row(-1);
+            ui.set_selected_col(0);
             ui.set_can_undo_edit(false);
+            if state.borrow().active_table_name.is_none() {
+                ui.set_paging_enabled(false);
+            }
+            ui.set_inspector_header("No cell selected".into());
+            ui.set_inspector_text("".into());
+            ui.set_inspector_is_null(false);
+            ui.set_inspector_is_blob(false);
+            ui.set_inspector_can_edit(false);
             ui.set_active_table_name(
                 state
                     .borrow()
