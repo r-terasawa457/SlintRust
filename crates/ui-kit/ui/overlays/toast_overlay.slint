@@ -33,6 +33,9 @@ export component ToastOverlay inherits Rectangle {
             drop-shadow-offset-y: 4px;
             drop-shadow-color: #00000033;
 
+            // Absorb clicks on toast body so they do not pass through to controls behind
+            TouchArea { }
+
             HorizontalLayout {
                 padding: UiTokens.space-sm;
                 spacing: UiTokens.space-xs;
@@ -92,7 +95,6 @@ export component ToastOverlay inherits Rectangle {
                 Rectangle {
                     width: 20px;
                     height: 20px;
-                    y: 0px;
                     border-radius: 4px;
                     background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
 

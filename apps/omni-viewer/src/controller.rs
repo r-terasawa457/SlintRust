@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -8,8 +8,8 @@ use std::time::Duration;
 use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
-    VecModel,
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
+    TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::timeline_state::format_timecode;
@@ -29,6 +29,10 @@ pub struct OmniViewerServices {
     pub tokio_handle: Option<tokio::runtime::Handle>,
 }
 
+thread_local! {
+    static ACTIVE_VIEWER_STATE: RefCell<Option<Weak<RefCell<ViewerState>>>> = const { RefCell::new(None) };
+}
+
 struct ViewerState {
     engine: MediaEngine,
     settings: AppSettings,
@@ -46,6 +50,10 @@ struct ViewerState {
     decode_gen: Arc<AtomicU64>,
     commands: CommandRegistry,
     playback_timer: Timer,
+    thumbs_model: Rc<VecModel<ThumbnailItem>>,
+    thumbs_entry_id: String,
+    thumbs_selected: usize,
+    md_entry_id: String,
 }
 
 pub struct OmniViewerController {
@@ -80,11 +88,27 @@ impl OmniViewerController {
             ));
         }
 
-        let dark = matches!(settings.theme, ThemeMode::Dark);
-        ui.set_dark_mode(dark);
-        ui.invoke_apply_color_scheme(dark);
+        match settings.theme {
+            ThemeMode::Dark => {
+                ui.set_dark_mode(true);
+                ui.invoke_apply_color_scheme(true);
+            }
+            ThemeMode::Light => {
+                ui.set_dark_mode(false);
+                ui.invoke_apply_color_scheme(false);
+            }
+            ThemeMode::System => {
+                ui.set_dark_mode(false);
+                ui.invoke_apply_system_color_scheme();
+            }
+        }
         ui.set_ffmpeg_status_text(engine.ffmpeg.summary.clone().into());
-        let _ = slint::select_bundled_translation("ja");
+        let lang = if settings.language == "en" { "en" } else { "ja" };
+        let _ = slint::select_bundled_translation(lang);
+        ui.set_locale_code(lang.into());
+
+        let thumbs_model = Rc::new(VecModel::default());
+        ui.set_thumbnail_items(ModelRc::from(thumbs_model.clone()));
 
         let state = Rc::new(RefCell::new(ViewerState {
             engine,
@@ -103,7 +127,14 @@ impl OmniViewerController {
             decode_gen: Arc::new(AtomicU64::new(0)),
             commands,
             playback_timer: Timer::default(),
+            thumbs_model,
+            thumbs_entry_id: String::new(),
+            thumbs_selected: 0,
+            md_entry_id: String::new(),
         }));
+        ACTIVE_VIEWER_STATE.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::downgrade(&state));
+        });
 
         let controller = Rc::new(Self {
             state: state.clone(),
@@ -127,33 +158,47 @@ impl OmniViewerController {
         ui.invoke_apply_color_scheme(dark);
     }
 
-    pub fn select_entry_direct(&self, ui: &OmniViewerWindow, entry_idx: usize) {
+    fn reset_viewport_for_switch(ui: &OmniViewerWindow, state: &Rc<RefCell<ViewerState>>) {
         {
+            let mut st = state.borrow_mut();
+            st.current_page = 0;
+            st.rotation_deg = 0;
+            st.zoom_scale = 1.0;
+            st.video_playing = false;
+            st.playback_timer.stop();
+            st.decode_gen.fetch_add(1, Ordering::SeqCst);
+        }
+        ui.set_video_playing(false);
+        ui.set_zoom_scale(1.0);
+        ui.set_pan_x(0.0);
+        ui.set_pan_y(0.0);
+        ui.set_md_scroll_y(0.0);
+    }
+
+    pub fn select_entry_direct(&self, ui: &OmniViewerWindow, entry_idx: usize) {
+        let valid = {
             let mut st = self.state.borrow_mut();
             if entry_idx < st.engine.entries.len() {
                 st.active_entry = entry_idx;
-                st.current_page = 0;
-                st.rotation_deg = 0;
-                st.zoom_scale = 1.0;
-                st.video_playing = false;
-                st.playback_timer.stop();
+                true
+            } else {
+                false
             }
+        };
+        if valid {
+            Self::reset_viewport_for_switch(ui, &self.state);
         }
         Self::refresh_media_list(ui, &self.state);
         Self::render_current(ui, &self.state, false);
     }
 
     pub fn open_path_direct(&self, ui: &OmniViewerWindow, path: &std::path::Path) -> Result<(), String> {
-        let idx = {
+        {
             let mut st = self.state.borrow_mut();
             let idx = st.engine.open_local_file(path)?;
             st.active_entry = idx;
-            st.current_page = 0;
-            st.rotation_deg = 0;
-            st.zoom_scale = 1.0;
-            idx
-        };
-        let _ = idx;
+        }
+        Self::reset_viewport_for_switch(ui, &self.state);
         Self::refresh_media_list(ui, &self.state);
         Self::render_current(ui, &self.state, false);
         Ok(())
@@ -190,12 +235,16 @@ impl OmniViewerController {
         }
 
         {
+            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_toggle_locale(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
                 let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
                 let _ = slint::select_bundled_translation(next);
                 ui.set_locale_code(next.into());
+                let mut s = st.borrow_mut();
+                s.settings.language = next.to_string();
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
             });
         }
 
@@ -217,11 +266,9 @@ impl OmniViewerController {
                             {
                                 let mut s = st.borrow_mut();
                                 s.active_entry = idx;
-                                s.current_page = 0;
-                                s.rotation_deg = 0;
-                                s.zoom_scale = 1.0;
                                 s.logger.record("INFO", "open", &format!("Opened {}", path.display()));
                             }
+                            Self::reset_viewport_for_switch(&ui, &st);
                             Self::refresh_media_list(&ui, &st);
                             Self::render_current(&ui, &st, true);
                         }
@@ -252,17 +299,18 @@ impl OmniViewerController {
                 if idx < 0 {
                     return;
                 }
-                {
+                let valid = {
                     let mut s = st.borrow_mut();
                     let u = idx as usize;
                     if u < s.engine.entries.len() {
                         s.active_entry = u;
-                        s.current_page = 0;
-                        s.rotation_deg = 0;
-                        s.zoom_scale = 1.0;
-                        s.video_playing = false;
-                        s.playback_timer.stop();
+                        true
+                    } else {
+                        false
                     }
+                };
+                if valid {
+                    Self::reset_viewport_for_switch(&ui, &st);
                 }
                 Self::refresh_media_list(&ui, &st);
                 Self::render_current(&ui, &st, true);
@@ -277,7 +325,16 @@ impl OmniViewerController {
                 if idx < 0 {
                     return;
                 }
-                st.borrow_mut().current_page = idx as usize;
+                {
+                    let mut s = st.borrow_mut();
+                    let max_idx = s
+                        .engine
+                        .entries
+                        .get(s.active_entry)
+                        .map(|e| e.item_count().saturating_sub(1))
+                        .unwrap_or(0);
+                    s.current_page = (idx as usize).min(max_idx);
+                }
                 Self::render_current(&ui, &st, true);
             });
         }
@@ -358,6 +415,16 @@ impl OmniViewerController {
             let ui_w = ui.as_weak();
             ui.on_rotate_cw(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
+                let is_md = {
+                    let s = st.borrow();
+                    s.engine
+                        .entries
+                        .get(s.active_entry)
+                        .is_some_and(|e| e.kind == MediaKind::Markdown)
+                };
+                if is_md {
+                    return;
+                }
                 {
                     let mut s = st.borrow_mut();
                     s.rotation_deg = (s.rotation_deg + 90) % 360;
@@ -383,12 +450,29 @@ impl OmniViewerController {
             let ui_w = ui.as_weak();
             ui.on_video_toggle_play(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let now_playing = {
+                let (now_playing, rewound) = {
                     let mut s = st.borrow_mut();
                     s.video_playing = !s.video_playing;
-                    s.video_playing
+                    let mut rewound = false;
+                    if s.video_playing {
+                        let count = s
+                            .engine
+                            .entries
+                            .get(s.active_entry)
+                            .map(|e| e.item_count())
+                            .unwrap_or(1)
+                            .max(1);
+                        if s.current_page + 1 >= count {
+                            s.current_page = 0;
+                            rewound = true;
+                        }
+                    }
+                    (s.video_playing, rewound)
                 };
                 ui.set_video_playing(now_playing);
+                if rewound {
+                    Self::render_current(&ui, &st, false);
+                }
                 if now_playing {
                     Self::start_video_timer(&ui, &st);
                 } else {
@@ -525,16 +609,15 @@ impl OmniViewerController {
         }
 
         {
-            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_execute_command_index(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if idx < 0 {
                     return;
                 }
-                let matches = st.borrow().commands.search(ui.get_command_query().as_str());
-                if let Some(found) = matches.get(idx as usize) {
-                    ui.invoke_execute_command(found.id.clone().into());
+                let items = ui.get_command_items();
+                if let Some(found) = items.row_data(idx as usize) {
+                    ui.invoke_execute_command(found.id);
                 }
             });
         }
@@ -545,6 +628,7 @@ impl OmniViewerController {
             ui.on_execute_command(move |id| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 st.borrow_mut().commands.record_used(id.as_str());
+                Self::refresh_command_list(&ui, &st, ui.get_command_query().as_str());
                 match id.as_str() {
                     "open-file" => ui.invoke_open_file_dialog(),
                     "mode-pdf" => ui.invoke_select_media(0),
@@ -617,7 +701,7 @@ impl OmniViewerController {
             .commands
             .search(query)
             .into_iter()
-            .take(10)
+            .take(20)
             .map(|c| CommandPaletteItem {
                 id: c.id.into(),
                 title: c.title.into(),
@@ -671,6 +755,9 @@ impl OmniViewerController {
             )
         };
 
+        // Invalidate any in-flight async PDF render immediately on every view update
+        let current_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+
         let Some(entry) = entry_opt else { return };
         ui.set_active_title(entry.title.clone().into());
         ui.set_rotation_deg(rot as i32);
@@ -678,24 +765,42 @@ impl OmniViewerController {
         ui.set_total_pages(entry.item_count().max(1) as i32);
         ui.set_meta_filesize(format!("{:.1} KiB", entry.file_size_bytes as f64 / 1024.0).into());
 
-        // Refresh thumbnail strip
-        let thumb_count = entry.item_count().min(60);
-        let thumbs: Vec<ThumbnailItem> = (0..thumb_count)
-            .map(|i| {
-                let label = match entry.kind {
-                    MediaKind::Pdf => format!("Page {}", i + 1),
-                    MediaKind::Image => "Original Frame".to_string(),
-                    MediaKind::Markdown => format!("Block #{}", i + 1),
-                    MediaKind::Video => format!("Frame {:03}", i + 1),
-                };
-                ThumbnailItem {
-                    item_index: i as i32,
-                    label: label.into(),
-                    selected: i == page_idx,
+        // Refresh thumbnail strip in-place (preserves ListView scroll during clicks & 30 FPS playback)
+        {
+            let mut s = state.borrow_mut();
+            let thumb_count = entry.item_count().min(60);
+            if s.thumbs_entry_id != entry.id || s.thumbs_model.row_count() != thumb_count {
+                let thumbs: Vec<ThumbnailItem> = (0..thumb_count)
+                    .map(|i| {
+                        let label = match entry.kind {
+                            MediaKind::Pdf => format!("Page {}", i + 1),
+                            MediaKind::Image => "Original Frame".to_string(),
+                            MediaKind::Markdown => format!("Block #{}", i + 1),
+                            MediaKind::Video => format!("Frame {:03}", i + 1),
+                        };
+                        ThumbnailItem {
+                            item_index: i as i32,
+                            label: label.into(),
+                            selected: i == page_idx,
+                        }
+                    })
+                    .collect();
+                s.thumbs_model.set_vec(thumbs);
+                s.thumbs_entry_id = entry.id.clone();
+                s.thumbs_selected = page_idx;
+            } else if s.thumbs_selected != page_idx {
+                let prev = s.thumbs_selected;
+                if let Some(mut item) = s.thumbs_model.row_data(prev) {
+                    item.selected = false;
+                    s.thumbs_model.set_row_data(prev, item);
                 }
-            })
-            .collect();
-        ui.set_thumbnail_items(ModelRc::new(VecModel::from(thumbs)));
+                if let Some(mut item) = s.thumbs_model.row_data(page_idx) {
+                    item.selected = true;
+                    s.thumbs_model.set_row_data(page_idx, item);
+                }
+                s.thumbs_selected = page_idx;
+            }
+        }
 
         match &entry.payload {
             MediaPayload::Markdown { blocks, .. } => {
@@ -703,15 +808,27 @@ impl OmniViewerController {
                 ui.set_meta_format("Markdown (pulldown-cmark 0.13)".into());
                 ui.set_meta_dimensions(format!("{} structured blocks", blocks.len()).into());
                 ui.set_meta_decode_ms("Instant virtualized ListView".into());
-                let md_items: Vec<MarkdownBlockItem> = blocks
-                    .iter()
-                    .map(|b| MarkdownBlockItem {
-                        kind: b.kind.clone().into(),
-                        text: b.text.clone().into(),
-                        level: b.level,
-                    })
-                    .collect();
-                ui.set_markdown_blocks(ModelRc::new(VecModel::from(md_items)));
+                ui.set_histogram_bars(ModelRc::new(VecModel::default()));
+                let need_rebuild = state.borrow().md_entry_id != entry.id;
+                if need_rebuild {
+                    let md_items: Vec<MarkdownBlockItem> = blocks
+                        .iter()
+                        .map(|b| MarkdownBlockItem {
+                            kind: b.kind.clone().into(),
+                            text: b.text.clone().into(),
+                            level: b.level,
+                        })
+                        .collect();
+                    ui.set_markdown_blocks(ModelRc::new(VecModel::from(md_items)));
+                    state.borrow_mut().md_entry_id = entry.id.clone();
+                    ui.set_md_scroll_y(0.0);
+                } else {
+                    ui.set_md_scroll_y(-(page_idx as f32 * 44.0));
+                }
+                ui.set_status_text(
+                    format!("Markdown: {} (block {} / {})", entry.title, page_idx + 1, blocks.len().max(1))
+                        .into(),
+                );
                 Self::sync_cache_stats(ui, &state.borrow());
                 return;
             }
@@ -767,7 +884,7 @@ impl OmniViewerController {
         };
         let cached_hit = state.borrow_mut().engine.cache.get(&cache_key).cloned();
         if let Some(hit) = cached_hit {
-            Self::apply_frame_to_ui(ui, &hit, true, entry.kind == MediaKind::Pdf, zoom);
+            Self::apply_frame_to_ui(ui, &hit, true, entry.kind == MediaKind::Pdf, zoom, raster_scale);
             Self::sync_cache_stats(ui, &state.borrow());
             return;
         }
@@ -776,20 +893,31 @@ impl OmniViewerController {
         if allow_async && entry.kind == MediaKind::Pdf
             && let Some(handle) = tokio_handle
         {
-            let generation = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+            let generation = current_gen;
             let gen_check = gen_arc.clone();
             let ui_w = ui.as_weak();
             ui.set_status_text(format!("Rasterizing PDF page {}...", page_idx + 1).into());
             handle.spawn_blocking(move || {
                 let res = render_entry_uncached(&entry, page_idx, raster_scale, rot);
                 if gen_check.load(Ordering::SeqCst) != generation {
-                    return; // Stale request cancelled by newer page/zoom change
+                    return; // Stale request cancelled by newer page/zoom/media change
                 }
                 let _ = slint::invoke_from_event_loop(move || {
+                    if gen_check.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
                     if let Some(ui) = ui_w.upgrade() {
                         match res {
                             Ok(frame) => {
-                                Self::apply_frame_to_ui(&ui, &frame, false, true, zoom);
+                                ACTIVE_VIEWER_STATE.with(|slot| {
+                                    if let Some(st_rc) = slot.borrow().as_ref().and_then(Weak::upgrade) {
+                                        let bytes = frame.pixels.len();
+                                        let mut s = st_rc.borrow_mut();
+                                        s.engine.cache.insert(cache_key, frame.clone(), bytes);
+                                        Self::sync_cache_stats(&ui, &s);
+                                    }
+                                });
+                                Self::apply_frame_to_ui(&ui, &frame, false, true, zoom, raster_scale);
                                 ui.set_status_text(
                                     format!(
                                         "Rendered page {} asynchronously ({:.1} ms)",
@@ -817,7 +945,14 @@ impl OmniViewerController {
             .render_or_cached(active_entry, page_idx, raster_scale, rot);
         match res {
             Ok((frame, from_cache)) => {
-                Self::apply_frame_to_ui(ui, &frame, from_cache, entry.kind == MediaKind::Pdf, zoom);
+                Self::apply_frame_to_ui(
+                    ui,
+                    &frame,
+                    from_cache,
+                    entry.kind == MediaKind::Pdf,
+                    zoom,
+                    raster_scale,
+                );
                 Self::sync_cache_stats(ui, &state.borrow());
             }
             Err(err) => {
@@ -832,17 +967,20 @@ impl OmniViewerController {
         from_cache: bool,
         is_pdf: bool,
         zoom: f32,
+        raster_scale: f32,
     ) {
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width, frame.height);
         buf.make_mut_bytes().copy_from_slice(&frame.pixels);
         ui.set_viewport_image(Image::from_rgba8(buf));
         ui.set_has_viewport_image(true);
 
-        // Fit display base dimensions neatly inside center viewport
+        // Fit display base dimensions neatly inside center viewport (normalize PDFs by raster_scale
+        // so zooming below 0.75x never double-scales or jumps)
         let max_w = 720.0_f32;
         let max_h = 620.0_f32;
-        let fw = frame.width.max(1) as f32;
-        let fh = frame.height.max(1) as f32;
+        let scale_div = if is_pdf { raster_scale.max(0.25) } else { 1.0 };
+        let fw = (frame.width.max(1) as f32) / scale_div;
+        let fh = (frame.height.max(1) as f32) / scale_div;
         let fit = (max_w / fw).min(max_h / fh).min(1.0);
         ui.set_base_img_width(fw * fit);
         ui.set_base_img_height(fh * fit);

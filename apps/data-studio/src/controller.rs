@@ -5,15 +5,16 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
 use desktop_integration::clipboard::ClipboardBackend;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use rusqlite::{Connection, InterruptHandle};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
-use ui_kit::dynamic_table::{ColumnFilter, DynamicTableState, FilterOperator};
+use ui_kit::dynamic_table::{CellValue, ColumnFilter, DynamicTableState, FilterOperator};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
 use crate::db::{
@@ -56,6 +57,7 @@ struct ControllerState {
     clipboard: Arc<dyn ClipboardBackend>,
     logger: DiagnosticLogger,
     tokio_handle: Option<tokio::runtime::Handle>,
+    query_gen: Arc<AtomicU64>,
 }
 
 pub struct DataStudioController {
@@ -117,6 +119,7 @@ impl DataStudioController {
             clipboard: services.clipboard,
             logger,
             tokio_handle: services.tokio_handle,
+            query_gen: Arc::new(AtomicU64::new(0)),
         }));
 
         ACTIVE_DS_STATE.with(|c| {
@@ -142,8 +145,10 @@ impl DataStudioController {
     }
 }
 
+type PendingSqlResult = (u64, String, Result<QueryExecutionResult, String>);
+
 thread_local! {
-    static PENDING_SQL_RESULT: RefCell<Option<(String, Result<QueryExecutionResult, String>)>> = const { RefCell::new(None) };
+    static PENDING_SQL_RESULT: RefCell<Option<PendingSqlResult>> = const { RefCell::new(None) };
     static ACTIVE_DS_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
 }
 
@@ -248,10 +253,12 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                         let ih = get_interrupt_handle(&conn);
                         {
                             let mut st = state.borrow_mut();
+                            st.query_gen.fetch_add(1, Ordering::SeqCst);
                             st.conn = Arc::new(Mutex::new(conn));
                             st.interrupt_handle = Some(ih);
                             st.active_table_name = None;
                         }
+                        ui.set_query_running(false);
                         let label = path
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -267,6 +274,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                         };
                         if let Some(name) = first_name {
                             load_table_by_name(&ui, &state, &name);
+                        } else {
+                            clear_grid_state(&ui, &state);
                         }
                     }
                     Err(e) => {
@@ -282,6 +291,9 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_import_file_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if guard_query_running(&ui, &state) {
+                return;
+            }
             let picked = rfd::FileDialog::new()
                 .add_filter("CSV / JSON", &["csv", "json"])
                 .pick_file();
@@ -428,12 +440,14 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_sort_column_clicked(move |col| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_grid_editing_row(-1);
+            ui.set_grid_editing_col(-1);
             {
                 let st = state.borrow();
                 st.table.borrow_mut().toggle_sort(col.max(0) as usize);
                 st.lazy_model.notify_reset();
             }
-            sync_grid_headers_and_width(&ui, &state);
+            sync_grid_headers_and_width(&ui, &state, false);
         });
     }
     {
@@ -441,29 +455,48 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_column_resized(move |col, delta| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let changed = {
+            let col_idx = col.max(0) as usize;
+            let update_info = {
                 let st = state.borrow();
-                let ok = st.table.borrow_mut().resize_column(col.max(0) as usize, delta);
-                if ok {
+                let mut tbl = st.table.borrow_mut();
+                if tbl.resize_column(col_idx, delta) {
+                    let width = tbl.columns().get(col_idx).map(|c| c.width_px).unwrap_or(120.0);
+                    let total_w = tbl.total_width_px();
+                    drop(tbl);
+                    // Update ONLY the resized header row in-place so the drag TouchArea is never torn down!
+                    if let Some(mut hdr) = st.header_model.row_data(col_idx) {
+                        hdr.width = width;
+                        st.header_model.set_row_data(col_idx, hdr);
+                    }
                     st.lazy_model.notify_reset();
+                    Some(total_w)
+                } else {
+                    None
                 }
-                ok
             };
-            if changed {
-                sync_grid_headers_and_width(&ui, &state);
+            if let Some(total_w) = update_info {
+                ui.set_total_table_width(total_w);
             }
         });
     }
     {
+        let ui_weak = ui.as_weak();
         let state = state.clone();
         ui.on_row_selected(move |vrow| {
+            let Some(ui) = ui_weak.upgrade() else { return };
             let st = state.borrow();
-            let prev = st.table.borrow().selected_visible_row();
             st.table.borrow_mut().select_visible_row(Some(vrow.max(0) as usize));
-            if let Some(p) = prev {
-                st.lazy_model.notify_row_changed(p);
+            // Update DynamicDataGrid's selected-row property directly WITHOUT rebuilding row.cells
+            // so mouse double-click TouchArea click_count is never reset on Click #1!
+            ui.set_selected_row(vrow);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_cell_edit_cancelled(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_status_text("Cell edit cancelled".into());
             }
-            st.lazy_model.notify_row_changed(vrow.max(0) as usize);
         });
     }
     {
@@ -471,6 +504,9 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_cell_edit_committed(move |vrow, col_idx, new_val| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if guard_query_running(&ui, &state) {
+                return;
+            }
             let mut st = state.borrow_mut();
             let edited = st
                 .table
@@ -491,6 +527,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                         update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
                     };
                     if let Err(err) = update_res {
+                        // Roll back in-memory edit so UI grid never diverges from SQLite
+                        let _ = st.table.borrow_mut().undo_last_edit();
                         push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
                     } else {
                         st.logger.record(
@@ -502,6 +540,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                             format!("Updated {tbl_name}.{col_name} (rowid={rowid})").into(),
                         );
                     }
+                } else {
+                    ui.set_status_text("Updated cell in memory (read-only SQL/view result)".into());
                 }
                 st.lazy_model.notify_row_changed(vrow.max(0) as usize);
                 ui.set_can_undo_edit(st.table.borrow().can_undo());
@@ -515,7 +555,12 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_undo_edit_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let st = state.borrow();
+            if guard_query_running(&ui, &state) {
+                return;
+            }
+            ui.set_grid_editing_row(-1);
+            ui.set_grid_editing_col(-1);
+            let mut st = state.borrow_mut();
             let undone = st.table.borrow_mut().undo_last_edit();
             if let Some((_raw, rowid_opt, col_idx, old_val)) = undone {
                 let col_name_opt = st
@@ -527,12 +572,19 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 if let (Some(tbl_name), Some(rowid), Some(col_name)) =
                     (st.active_table_name.clone(), rowid_opt, col_name_opt)
                 {
-                    let guard = st.conn.lock().unwrap();
-                    let _ = update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &old_val);
+                    let res = {
+                        let guard = st.conn.lock().unwrap();
+                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &old_val)
+                    };
+                    if let Err(err) = res {
+                        push_toast(&mut st, ToastSeverity::Error, "SQLite Undo Error", err);
+                    }
                 }
                 st.lazy_model.notify_reset();
                 ui.set_can_undo_edit(st.table.borrow().can_undo());
                 ui.set_status_text("Undid last cell edit".into());
+                drop(st);
+                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
             }
         });
     }
@@ -548,7 +600,15 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 tbl.get_visible_row(vrow).map(|(_, _, cells)| {
                     let mut obj = serde_json::Map::new();
                     for (col, val) in tbl.columns().iter().zip(cells.iter()) {
-                        obj.insert(col.name.clone(), serde_json::Value::String(val.display_text()));
+                        let jv = match val {
+                            CellValue::Null => serde_json::Value::Null,
+                            CellValue::Int(i) => serde_json::Value::from(*i),
+                            CellValue::Float(f) => serde_json::Number::from_f64(*f)
+                                .map(serde_json::Value::Number)
+                                .unwrap_or(serde_json::Value::Null),
+                            CellValue::Text(s) => serde_json::Value::String(s.clone()),
+                        };
+                        obj.insert(col.name.clone(), jv);
                     }
                     serde_json::to_string_pretty(&obj).unwrap_or_default()
                 })
@@ -561,6 +621,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     }
                     Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
                 }
+            } else {
+                push_toast(&mut st, ToastSeverity::Warning, "Copy Row", "No rows available to copy");
             }
         });
     }
@@ -569,6 +631,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_apply_filter_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_grid_editing_row(-1);
+            ui.set_grid_editing_col(-1);
             let col_idx = ui.get_filter_column_index().max(0) as usize;
             let op = FilterOperator::from_index(ui.get_filter_op_index());
             let val = ui.get_filter_value().to_string();
@@ -592,6 +656,8 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_clear_filter_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_grid_editing_row(-1);
+            ui.set_grid_editing_col(-1);
             ui.set_filter_value("".into());
             {
                 let st = state.borrow();
@@ -667,6 +733,7 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
                 ui.set_about_open(false);
+                ui.invoke_focus_root();
             }
         });
     }
@@ -688,11 +755,50 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     }
 }
 
+fn guard_query_running(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) -> bool {
+    if ui.get_query_running() {
+        let mut st = state.borrow_mut();
+        push_toast(
+            &mut st,
+            ToastSeverity::Warning,
+            "Query Running",
+            "Cancel the running SQL query before modifying data or switching tables",
+        );
+        true
+    } else {
+        false
+    }
+}
+
+fn clear_grid_state(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    {
+        let mut st = state.borrow_mut();
+        st.active_table_name = None;
+        *st.table.borrow_mut() = DynamicTableState::empty();
+        st.lazy_model.notify_reset();
+        st.header_model.set_vec(Vec::new());
+        st.filter_col_model.set_vec(Vec::new());
+        st.histogram_model.set_vec(Vec::new());
+    }
+    ui.set_active_table_name("".into());
+    ui.set_selected_row(-1);
+    ui.set_grid_editing_row(-1);
+    ui.set_grid_editing_col(-1);
+    ui.set_grid_scroll_x(0.0);
+    ui.set_total_table_width(800.0);
+    ui.set_query_meta_text("0 rows · 0 cols".into());
+    ui.set_stats_title("Column Stats".into());
+    ui.set_stats_summary("No tables in database".into());
+}
+
 fn load_table_by_name(
     ui: &DataStudioWindow,
     state: &Rc<RefCell<ControllerState>>,
     table_name: &str,
 ) {
+    if guard_query_running(ui, state) {
+        return;
+    }
     let res = {
         let st = state.borrow();
         let guard = st.conn.lock().unwrap();
@@ -705,11 +811,15 @@ fn load_table_by_name(
 }
 
 fn run_sql_from_editor(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    if guard_query_running(ui, state) {
+        return;
+    }
     let sql = ui.get_sql_text().to_string();
-    let (tokio_opt, conn_arc) = {
+    let (tokio_opt, conn_arc, qgen_arc) = {
         let st = state.borrow();
-        (st.tokio_handle.clone(), st.conn.clone())
+        (st.tokio_handle.clone(), st.conn.clone(), st.query_gen.clone())
     };
+    let my_gen = qgen_arc.fetch_add(1, Ordering::SeqCst) + 1;
 
     if let Some(handle) = tokio_opt {
         ui.set_query_running(true);
@@ -724,14 +834,19 @@ fn run_sql_from_editor(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState
             .unwrap_or_else(|e| Err(e.to_string()));
 
             let _ = slint::invoke_from_event_loop(move || {
+                if qgen_arc.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
                 PENDING_SQL_RESULT.with(|c| {
-                    *c.borrow_mut() = Some((sql, res));
+                    *c.borrow_mut() = Some((my_gen, sql, res));
                 });
                 if let Some(ui) = ui_weak.upgrade() {
                     let pending = PENDING_SQL_RESULT.with(|c| c.borrow_mut().take());
                     let state_opt = ACTIVE_DS_STATE
                         .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()));
-                    if let (Some((s, r)), Some(st)) = (pending, state_opt) {
+                    if let (Some((gen_id, s, r)), Some(st)) = (pending, state_opt)
+                        && st.borrow().query_gen.load(Ordering::SeqCst) == gen_id
+                    {
                         apply_query_result(&ui, &st, s, r);
                         sync_schema(&ui, &st);
                     }
@@ -755,6 +870,8 @@ fn apply_query_result(
     res: Result<QueryExecutionResult, String>,
 ) {
     ui.set_query_running(false);
+    ui.set_grid_editing_row(-1);
+    ui.set_grid_editing_col(-1);
     match res {
         Ok(q) => {
             let row_count = q.rows.len();
@@ -787,6 +904,7 @@ fn apply_query_result(
 
             ui.set_query_error("".into());
             ui.set_grid_scroll_x(0.0);
+            ui.set_selected_row(-1);
             ui.set_can_undo_edit(false);
             ui.set_active_table_name(
                 state
@@ -799,10 +917,11 @@ fn apply_query_result(
             ui.set_query_meta_text(
                 format!("{row_count} rows · {col_count} cols · {elapsed_ms:.2} ms").into(),
             );
-            ui.set_filter_column_index(best_numeric_col as i32);
             ui.set_filter_value("".into());
 
-            sync_grid_headers_and_width(ui, state);
+            // Populate filter_col_model BEFORE setting filter_column_index so ComboBox stays in sync!
+            sync_grid_headers_and_width(ui, state, true);
+            ui.set_filter_column_index(best_numeric_col as i32);
             sync_histogram(ui, state, best_numeric_col);
         }
         Err(err) => {
@@ -858,7 +977,11 @@ fn sync_schema(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     let _ = ui;
 }
 
-fn sync_grid_headers_and_width(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+fn sync_grid_headers_and_width(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    rebuild_filter_cols: bool,
+) {
     let st = state.borrow();
     let tbl = st.table.borrow();
     let sort_col = tbl.sort_column();
@@ -877,16 +1000,29 @@ fn sync_grid_headers_and_width(ui: &DataStudioWindow, state: &Rc<RefCell<Control
             align_right: c.type_tag.is_numeric(),
         })
         .collect();
-    let col_names: Vec<SharedString> = tbl
-        .columns()
-        .iter()
-        .map(|c| SharedString::from(&c.name))
-        .collect();
+    let col_names: Option<Vec<SharedString>> = if rebuild_filter_cols {
+        Some(
+            tbl.columns()
+                .iter()
+                .map(|c| SharedString::from(&c.name))
+                .collect(),
+        )
+    } else {
+        None
+    };
     let total_w = tbl.total_width_px();
     drop(tbl);
 
-    st.header_model.set_vec(headers);
-    st.filter_col_model.set_vec(col_names);
+    if st.header_model.row_count() == headers.len() {
+        for (i, h) in headers.into_iter().enumerate() {
+            st.header_model.set_row_data(i, h);
+        }
+    } else {
+        st.header_model.set_vec(headers);
+    }
+    if let Some(names) = col_names {
+        st.filter_col_model.set_vec(names);
+    }
     ui.set_total_table_width(total_w);
 }
 

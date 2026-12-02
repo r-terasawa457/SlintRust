@@ -245,12 +245,16 @@ impl WorkbenchController {
                 let mut tabs = st.tabs.borrow_mut();
                 if let Some(tab) = tabs.get_mut(idx) {
                     if tab.file_path.is_some() {
-                        if let Ok((old_vis, added, rotated)) = tab.poll_file_tail() {
+                        if let Ok((old_vis, added, rotated, raw_total, raw_warn, raw_err)) =
+                            tab.poll_file_tail()
+                        {
+                            added_total = raw_total;
+                            added_warn = raw_warn;
+                            added_err = raw_err;
                             if rotated {
                                 st.log_model.notify_reset();
                             } else if added > 0 {
                                 st.log_model.notify_rows_added(old_vis, added);
-                                added_total = added;
                                 auto_scroll = st.auto_follow;
                             }
                         }
@@ -423,10 +427,12 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
                 let st = state.borrow();
                 let len = st.tabs.borrow().len();
                 if (idx as usize) < len {
+                    st.search_gen.fetch_add(1, Ordering::SeqCst);
                     *st.active_tab.borrow_mut() = idx as usize;
                     st.log_model.notify_reset();
                 }
             }
+            ui.set_search_in_progress(false);
             sync_tabs_ui(&ui, &state);
             sync_filter_controls_from_tab(&ui, &state);
             sync_active_tab_metrics(&ui, &state);
@@ -442,15 +448,20 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
                 let st = state.borrow();
                 let mut tabs = st.tabs.borrow_mut();
                 if tabs.len() > 1 && (idx as usize) < tabs.len() {
-                    tabs.remove(idx as usize);
+                    st.search_gen.fetch_add(1, Ordering::SeqCst);
+                    let closed = idx as usize;
+                    tabs.remove(closed);
                     let mut active = st.active_tab.borrow_mut();
-                    if *active >= tabs.len() {
+                    if closed < *active {
+                        *active -= 1;
+                    } else if *active >= tabs.len() {
                         *active = tabs.len() - 1;
                     }
                     drop(tabs);
                     st.log_model.notify_reset();
                 }
             }
+            ui.set_search_in_progress(false);
             sync_tabs_ui(&ui, &state);
             sync_filter_controls_from_tab(&ui, &state);
             sync_active_tab_metrics(&ui, &state);
@@ -691,8 +702,11 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
                 }
             };
             if let Some(r) = jumped {
+                ui.invoke_scroll_to_row(r as i32);
                 sync_inspector(&ui, &state);
                 ui.set_status_text(format!("Jumped to bookmark row #{r}").into());
+            } else {
+                ui.set_status_text("No bookmarks in current filter".into());
             }
         });
     }
@@ -822,6 +836,7 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             let mut st = state.borrow_mut();
             st.plot_paused = !st.plot_paused;
             ui.set_plot_paused(st.plot_paused);
+            ui.set_plot_fps_text(if st.plot_paused { "Paused" } else { "Live" }.into());
         });
     }
     {
@@ -916,6 +931,7 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
                 ui.set_about_open(false);
+                ui.invoke_focus_root();
             }
         });
     }
@@ -973,7 +989,7 @@ fn trigger_search(
     state: &Rc<RefCell<ControllerState>>,
     debounce: bool,
 ) {
-    let (tokio_opt, gen_arc, generation, tab_idx, entries, filter, bookmarks) = {
+    let (tokio_opt, gen_arc, generation, tab_id, entries, filter, bookmarks) = {
         let st = state.borrow();
         let generation = st.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let tab_idx = *st.active_tab.borrow();
@@ -985,7 +1001,7 @@ fn trigger_search(
             st.tokio_handle.clone(),
             st.search_gen.clone(),
             generation,
-            tab_idx,
+            tab.id.clone(),
             tab.entries.clone(),
             tab.filter.clone(),
             tab.bookmarks.clone(),
@@ -995,12 +1011,6 @@ fn trigger_search(
     if let Some(handle) = tokio_opt {
         ui.set_search_in_progress(true);
         let ui_weak = ui.as_weak();
-        let state_weak = Rc::downgrade(state);
-        // Note: Rc is not Send, so we pass result back onto the UI thread via invoke_from_event_loop
-        // and apply via a raw callback — wait: Rc cannot cross threads!
-        // Instead, we use `ui_weak` + `invoke_from_event_loop`, or store a channel!
-        // Let's keep `state_weak` unused across threads; apply via an mpsc channel or window-side apply.
-        let _ = state_weak;
         handle.spawn(async move {
             if debounce {
                 tokio::time::sleep(Duration::from_millis(90)).await;
@@ -1019,13 +1029,10 @@ fn trigger_search(
                     return;
                 }
                 let _ = slint::invoke_from_event_loop(move || {
-                    // Deliver outcome to thread-local pending queue and invoke a UI-thread apply?
-                    // Even simpler: store in a global/thread-local PendingSearch slot and trigger callback!
                     PENDING_SEARCH.with(|cell| {
-                        *cell.borrow_mut() = Some((tab_idx, outcome));
+                        *cell.borrow_mut() = Some((tab_id, outcome));
                     });
                     if let Some(ui) = ui_weak.upgrade() {
-                        // Re-trigger synchronous drain via existing state hook
                         apply_pending_search(&ui);
                     }
                 });
@@ -1033,37 +1040,45 @@ fn trigger_search(
         });
     } else {
         let outcome = execute_search(&entries, &filter, &bookmarks, generation, &gen_arc);
-        apply_search_outcome(ui, state, tab_idx, outcome);
+        apply_search_outcome(ui, state, &tab_id, outcome);
     }
 }
 
 thread_local! {
-    static PENDING_SEARCH: RefCell<Option<(usize, crate::engine::SearchOutcome)>> = const { RefCell::new(None) };
+    static PENDING_SEARCH: RefCell<Option<(String, crate::engine::SearchOutcome)>> = const { RefCell::new(None) };
     static ACTIVE_CONTROLLER_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
 }
 
 fn apply_pending_search(ui: &LogWorkbenchWindow) {
     let pending = PENDING_SEARCH.with(|c| c.borrow_mut().take());
-    let Some((tab_idx, outcome)) = pending else {
+    let Some((tab_id, outcome)) = pending else {
         return;
     };
     let state_opt = ACTIVE_CONTROLLER_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()));
     if let Some(state) = state_opt {
-        apply_search_outcome(ui, &state, tab_idx, outcome);
+        apply_search_outcome(ui, &state, &tab_id, outcome);
     }
 }
 
 fn apply_search_outcome(
     ui: &LogWorkbenchWindow,
     state: &Rc<RefCell<ControllerState>>,
-    tab_idx: usize,
+    tab_id: &str,
     outcome: crate::engine::SearchOutcome,
 ) {
     ui.set_search_in_progress(false);
     {
         let mut st = state.borrow_mut();
+        if st.search_gen.load(Ordering::SeqCst) != outcome.generation {
+            return;
+        }
         let current_tab = *st.active_tab.borrow();
-        if current_tab != tab_idx {
+        let active_matches = st
+            .tabs
+            .borrow()
+            .get(current_tab)
+            .is_some_and(|t| t.id == tab_id);
+        if !active_matches {
             return;
         }
         st.logger.record(
@@ -1077,7 +1092,7 @@ fn apply_search_outcome(
             ),
         );
         let mut tabs = st.tabs.borrow_mut();
-        if let Some(tab) = tabs.get_mut(tab_idx) {
+        if let Some(tab) = tabs.get_mut(current_tab) {
             tab.last_search_ms = outcome.elapsed_ms;
             tab.regex_error = outcome.regex_error.clone();
             // Keep last valid visible rows when regex syntax is temporarily invalid while typing!
@@ -1188,7 +1203,7 @@ fn sync_inspector(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
 }
 
 fn render_plot(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
-    let dark_mode = ui.get_theme_label().as_str() == "Dark";
+    let dark_mode = ui.get_effective_dark_mode();
     let (rgba, legend_rows, hover_text) = {
         let st = state.borrow();
         let rgba = st

@@ -207,7 +207,10 @@ export component TreeView inherits Rectangle {
                             chevron-ta := TouchArea {
                                 enabled: item.has-children;
                                 mouse-cursor: item.has-children ? pointer : default;
-                                clicked => { root.toggle-expand(item.id); }
+                                clicked => {
+                                    tree-scope.focus();
+                                    root.toggle-expand(item.id);
+                                }
                             }
 
                             Text {

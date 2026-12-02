@@ -10,7 +10,7 @@ use slint::{
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::undo_stack::UndoStack;
 
-use crate::calc::{CalcSheet, CellCoord, CellValue, col_index_to_letters};
+use crate::calc::{CalcSheet, CellCoord, CellValue, SheetCell, col_index_to_letters};
 use crate::pdf_export::{export_slides_pdf_bytes, export_writer_pdf_bytes};
 use crate::slides::{SlideDeck, SlideElementKind};
 use crate::writer::{BlockKind, TextAlign, WriterDocument};
@@ -27,8 +27,27 @@ pub struct OfficeSuiteServices {
 #[derive(Debug, Clone)]
 enum OfficeAction {
     Writer(WriterDocument),
-    CalcCell { coord: CellCoord, raw: String },
+    CalcCell {
+        coord: CellCoord,
+        cell: Option<SheetCell>,
+    },
     Slides(SlideDeck),
+}
+
+#[derive(Debug, Clone)]
+enum SlideDragKind {
+    Move { orig_x: f32, orig_y: f32 },
+    Resize { orig_w: f32, orig_h: f32 },
+}
+
+#[derive(Debug, Clone)]
+struct SlideDragSession {
+    elem_id: u64,
+    start_sx: f32,
+    start_sy: f32,
+    kind: SlideDragKind,
+    before_deck: SlideDeck,
+    changed: bool,
 }
 
 struct LazyCalcRowModel {
@@ -48,6 +67,10 @@ impl LazyCalcRowModel {
 
     fn reset(&self) {
         self.notify.reset();
+    }
+
+    fn row_changed(&self, row: usize) {
+        self.notify.row_changed(row);
     }
 }
 
@@ -71,7 +94,7 @@ impl Model for LazyCalcRowModel {
             let text = cell_opt.map(|cell| cell.display_text()).unwrap_or_default();
             let bold = cell_opt.map(|cell| cell.bold).unwrap_or(false);
             let is_formula = cell_opt
-                .map(|cell| cell.raw.starts_with('='))
+                .map(|cell| cell.raw.trim_start().starts_with('='))
                 .unwrap_or(false);
             let is_error = cell_opt
                 .map(|cell| matches!(cell.value, CellValue::Error(_)))
@@ -103,12 +126,15 @@ struct OfficeState {
     logger: DiagnosticLogger,
     writer: WriterDocument,
     writer_selected: usize,
+    writer_blocks_model: Rc<VecModel<WriterBlockItem>>,
     calc_sheet: Rc<RefCell<CalcSheet>>,
     calc_selected: Rc<RefCell<CellCoord>>,
     calc_model: Rc<LazyCalcRowModel>,
     slides: SlideDeck,
     active_slide: usize,
     selected_elem_id: Option<u64>,
+    slide_elements_model: Rc<VecModel<SlideElementItem>>,
+    slide_drag: Option<SlideDragSession>,
     undo: UndoStack<OfficeAction>,
     commands: CommandRegistry,
     suppress_text_sync: bool,
@@ -152,6 +178,8 @@ impl OfficeSuiteController {
 
         let slides = SlideDeck::sample_deck();
         let first_elem = slides.slides[0].elements.first().map(|e| e.id);
+        let writer_blocks_model = Rc::new(VecModel::default());
+        let slide_elements_model = Rc::new(VecModel::default());
 
         let state = Rc::new(RefCell::new(OfficeState {
             settings,
@@ -159,18 +187,23 @@ impl OfficeSuiteController {
             logger: services.logger,
             writer: WriterDocument::sample_bilingual(),
             writer_selected: 0,
+            writer_blocks_model: writer_blocks_model.clone(),
             calc_sheet,
             calc_selected,
             calc_model: calc_model.clone(),
             slides,
             active_slide: 0,
             selected_elem_id: first_elem,
+            slide_elements_model: slide_elements_model.clone(),
+            slide_drag: None,
             undo: UndoStack::new(128),
             commands,
             suppress_text_sync: false,
         }));
 
+        ui.set_writer_blocks(ModelRc::from(writer_blocks_model));
         ui.set_calc_rows(ModelRc::from(calc_model));
+        ui.set_slide_elements(ModelRc::from(slide_elements_model));
 
         Self::wire_callbacks(ui, &state);
         Self::refresh_commands(ui, &state, "");
@@ -215,6 +248,9 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_set_mode(move |mode| {
                 let Some(ui) = ui_w.upgrade() else { return };
+                if ui.get_presenting() {
+                    ui.set_presenting(false);
+                }
                 ui.set_active_mode(mode.clone());
                 match mode.as_str() {
                     "writer" => Self::sync_writer(&ui, &st),
@@ -222,6 +258,7 @@ impl OfficeSuiteController {
                     "slides" => Self::sync_slides(&ui, &st),
                     _ => {}
                 }
+                ui.invoke_focus_root();
             });
         }
 
@@ -346,12 +383,16 @@ impl OfficeSuiteController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
                     let sel = s.writer_selected;
                     if let Some(next_idx) = s.writer.move_block(sel, delta as isize) {
                         s.writer_selected = next_idx;
+                        let after = s.writer.clone();
+                        s.undo.push("Move block", OfficeAction::Writer(before), OfficeAction::Writer(after));
                     }
                 }
                 Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
             });
         }
         {
@@ -361,12 +402,16 @@ impl OfficeSuiteController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
                     let sel = s.writer_selected;
                     if let Some(blk) = s.writer.blocks.get_mut(sel) {
                         blk.bold = !blk.bold;
+                        let after = s.writer.clone();
+                        s.undo.push("Toggle bold", OfficeAction::Writer(before), OfficeAction::Writer(after));
                     }
                 }
                 Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
             });
         }
         {
@@ -376,12 +421,16 @@ impl OfficeSuiteController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
                     let sel = s.writer_selected;
                     if let Some(blk) = s.writer.blocks.get_mut(sel) {
                         blk.italic = !blk.italic;
+                        let after = s.writer.clone();
+                        s.undo.push("Toggle italic", OfficeAction::Writer(before), OfficeAction::Writer(after));
                     }
                 }
                 Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
             });
         }
         {
@@ -391,16 +440,23 @@ impl OfficeSuiteController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
+                    let before = s.writer.clone();
                     let sel = s.writer_selected;
                     if let Some(blk) = s.writer.blocks.get_mut(sel) {
-                        blk.align = match al.as_str() {
+                        let next_align = match al.as_str() {
                             "center" => TextAlign::Center,
                             "right" => TextAlign::Right,
                             _ => TextAlign::Left,
                         };
+                        if blk.align != next_align {
+                            blk.align = next_align;
+                            let after = s.writer.clone();
+                            s.undo.push("Set alignment", OfficeAction::Writer(before), OfficeAction::Writer(after));
+                        }
                     }
                 }
                 Self::sync_writer(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
             });
         }
         {
@@ -452,11 +508,25 @@ impl OfficeSuiteController {
             ui.on_calc_select_cell(move |row, col| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if row < 0 || col < 0 { return; }
-                *st.borrow().calc_selected.borrow_mut() = CellCoord {
+                let new_coord = CellCoord {
                     row: row as usize,
                     col: col as usize,
                 };
-                Self::sync_calc(&ui, &st);
+                let (prev, raw, model) = {
+                    let s = st.borrow();
+                    let prev = *s.calc_selected.borrow();
+                    *s.calc_selected.borrow_mut() = new_coord;
+                    let raw = s.calc_sheet.borrow().raw_at(new_coord);
+                    (prev, raw, s.calc_model.clone())
+                };
+                ui.set_calc_selected_row(row);
+                ui.set_calc_selected_col(col);
+                ui.set_calc_active_ref(new_coord.to_a1().into());
+                ui.set_calc_formula_input(raw.into());
+                if prev.row != new_coord.row {
+                    model.row_changed(prev.row);
+                }
+                model.row_changed(new_coord.row);
             });
         }
         {
@@ -467,14 +537,25 @@ impl OfficeSuiteController {
                 {
                     let mut s = st.borrow_mut();
                     let coord = *s.calc_selected.borrow();
-                    let before = s.calc_sheet.borrow().raw_at(coord);
-                    let after = input.to_string();
-                    if before != after {
-                        s.calc_sheet.borrow_mut().set_cell_input(coord, after.clone());
+                    let before_cell = s.calc_sheet.borrow().get_cell(coord).cloned();
+                    let before_raw = before_cell
+                        .as_ref()
+                        .map(|c| c.raw.clone())
+                        .unwrap_or_default();
+                    let after_raw = input.to_string();
+                    if before_raw != after_raw {
+                        s.calc_sheet.borrow_mut().set_cell_input(coord, after_raw);
+                        let after_cell = s.calc_sheet.borrow().get_cell(coord).cloned();
                         s.undo.push(
                             format!("Edit {}", coord.to_a1()),
-                            OfficeAction::CalcCell { coord, raw: before },
-                            OfficeAction::CalcCell { coord, raw: after },
+                            OfficeAction::CalcCell {
+                                coord,
+                                cell: before_cell,
+                            },
+                            OfficeAction::CalcCell {
+                                coord,
+                                cell: after_cell,
+                            },
                         );
                     }
                 }
@@ -494,9 +575,15 @@ impl OfficeSuiteController {
                 {
                     match CalcSheet::import_xlsx(&path) {
                         Ok(loaded) => {
-                            *st.borrow().calc_sheet.borrow_mut() = loaded;
-                            *st.borrow().calc_selected.borrow_mut() = CellCoord { row: 0, col: 0 };
+                            {
+                                let mut s = st.borrow_mut();
+                                *s.calc_sheet.borrow_mut() = loaded;
+                                *s.calc_selected.borrow_mut() = CellCoord { row: 0, col: 0 };
+                                s.undo = UndoStack::new(128);
+                            }
+                            ui.set_calc_scroll_x(0.0);
                             Self::sync_calc(&ui, &st);
+                            Self::sync_undo_flags(&ui, &st.borrow());
                             ui.set_status_text("Imported XLSX workbook".into());
                         }
                         Err(e) => ui.set_status_text(format!("XLSX import error: {e}").into()),
@@ -732,16 +819,161 @@ impl OfficeSuiteController {
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
+            ui.on_slide_stage_pointer_down(move |sx, sy| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    s.slide_drag = None;
+                    let active = s.active_slide.min(s.slides.slides.len().saturating_sub(1));
+                    let sel_id = s.selected_elem_id;
+
+                    // 1. Check bottom-right resize handle of currently selected element (16px radius)
+                    let resize_hit = sel_id.and_then(|eid| {
+                        s.slides.slides.get(active).and_then(|sl| {
+                            sl.elements.iter().find(|e| e.id == eid).and_then(|e| {
+                                let hx = e.x + e.width;
+                                let hy = e.y + e.height;
+                                if (sx - hx).abs() <= 16.0 && (sy - hy).abs() <= 16.0 {
+                                    Some((e.id, e.width, e.height))
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                    });
+
+                    if let Some((eid, orig_w, orig_h)) = resize_hit {
+                        let before_deck = s.slides.clone();
+                        s.slide_drag = Some(SlideDragSession {
+                            elem_id: eid,
+                            start_sx: sx,
+                            start_sy: sy,
+                            kind: SlideDragKind::Resize { orig_w, orig_h },
+                            before_deck,
+                            changed: false,
+                        });
+                    } else {
+                        // 2. Hit-test elements top-to-bottom Z-order
+                        let elem_hit = s.slides.slides.get(active).and_then(|sl| {
+                            sl.elements.iter().rev().find_map(|e| {
+                                if sx >= e.x
+                                    && sx <= e.x + e.width
+                                    && sy >= e.y
+                                    && sy <= e.y + e.height
+                                {
+                                    Some((e.id, e.x, e.y))
+                                } else {
+                                    None
+                                }
+                            })
+                        });
+                        if let Some((eid, orig_x, orig_y)) = elem_hit {
+                            s.selected_elem_id = Some(eid);
+                            let before_deck = s.slides.clone();
+                            s.slide_drag = Some(SlideDragSession {
+                                elem_id: eid,
+                                start_sx: sx,
+                                start_sy: sy,
+                                kind: SlideDragKind::Move { orig_x, orig_y },
+                                before_deck,
+                                changed: false,
+                            });
+                        } else {
+                            // 3. Clicked empty stage background -> deselect
+                            s.selected_elem_id = None;
+                        }
+                    }
+                }
+                Self::sync_slides(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_stage_pointer_move(move |sx, sy| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let updated = {
+                    let mut s = st.borrow_mut();
+                    let Some(drag) = s.slide_drag.clone() else {
+                        return;
+                    };
+                    let dx = sx - drag.start_sx;
+                    let dy = sy - drag.start_sy;
+                    let active = s.active_slide;
+                    let ok = match drag.kind {
+                        SlideDragKind::Move { orig_x, orig_y } => {
+                            s.slides.move_element(active, drag.elem_id, orig_x + dx, orig_y + dy)
+                        }
+                        SlideDragKind::Resize { orig_w, orig_h } => {
+                            s.slides.resize_element(active, drag.elem_id, orig_w + dx, orig_h + dy)
+                        }
+                    };
+                    if ok && (dx.abs() > 0.5 || dy.abs() > 0.5) {
+                        if let Some(d) = s.slide_drag.as_mut() {
+                            d.changed = true;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    Self::sync_slides(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_slide_stage_pointer_up(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let pushed = {
+                    let mut s = st.borrow_mut();
+                    if let Some(drag) = s.slide_drag.take()
+                        && drag.changed
+                    {
+                        let label = match drag.kind {
+                            SlideDragKind::Move { .. } => "Move slide element",
+                            SlideDragKind::Resize { .. } => "Resize slide element",
+                        };
+                        let after = s.slides.clone();
+                        s.undo.push(
+                            label,
+                            OfficeAction::Slides(drag.before_deck),
+                            OfficeAction::Slides(after),
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if pushed {
+                    Self::sync_undo_flags(&ui, &st.borrow());
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
             ui.on_slide_bring_forward(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
                     let active = s.active_slide;
                     if let Some(eid) = s.selected_elem_id {
-                        s.slides.bring_forward(active, eid);
+                        let before = s.slides.clone();
+                        if s.slides.bring_forward(active, eid) {
+                            let after = s.slides.clone();
+                            s.undo.push(
+                                "Bring element forward",
+                                OfficeAction::Slides(before),
+                                OfficeAction::Slides(after),
+                            );
+                        }
                     }
                 }
                 Self::sync_slides(&ui, &st);
+                Self::sync_undo_flags(&ui, &st.borrow());
             });
         }
         {
@@ -793,6 +1025,12 @@ impl OfficeSuiteController {
                 {
                     let mut s = st.borrow_mut();
                     s.active_slide = s.active_slide.saturating_sub(1);
+                    let active = s.active_slide;
+                    s.selected_elem_id = s
+                        .slides
+                        .slides
+                        .get(active)
+                        .and_then(|sl| sl.elements.first().map(|e| e.id));
                 }
                 Self::sync_slides(&ui, &st);
             });
@@ -806,6 +1044,12 @@ impl OfficeSuiteController {
                     let mut s = st.borrow_mut();
                     let max = s.slides.slides.len().saturating_sub(1);
                     s.active_slide = (s.active_slide + 1).min(max);
+                    let active = s.active_slide;
+                    s.selected_elem_id = s
+                        .slides
+                        .slides
+                        .get(active)
+                        .and_then(|sl| sl.elements.first().map(|e| e.id));
                 }
                 Self::sync_slides(&ui, &st);
             });
@@ -821,14 +1065,13 @@ impl OfficeSuiteController {
             });
         }
         {
-            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_execute_command_index(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if idx < 0 { return; }
-                let matches = st.borrow().commands.search(ui.get_command_query().as_str());
-                if let Some(found) = matches.get(idx as usize) {
-                    ui.invoke_execute_command(found.id.clone().into());
+                let items = ui.get_command_items();
+                if let Some(found) = items.row_data(idx as usize) {
+                    ui.invoke_execute_command(found.id);
                 }
             });
         }
@@ -838,17 +1081,18 @@ impl OfficeSuiteController {
             ui.on_execute_command(move |id| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 st.borrow_mut().commands.record_used(id.as_str());
+                Self::refresh_commands(&ui, &st, ui.get_command_query().as_str());
                 match id.as_str() {
                     "mode-writer" => ui.invoke_set_mode("writer".into()),
                     "mode-calc" => ui.invoke_set_mode("calc".into()),
                     "mode-slides" => ui.invoke_set_mode("slides".into()),
-                    "export-pdf" => {
-                        if ui.get_active_mode() == "slides" {
-                            ui.invoke_slide_export_pdf();
-                        } else {
-                            ui.invoke_writer_export_pdf();
-                        }
-                    }
+                    "export-pdf" => match ui.get_active_mode().as_str() {
+                        "slides" => ui.invoke_slide_export_pdf(),
+                        "writer" => ui.invoke_writer_export_pdf(),
+                        _ => ui.set_status_text(
+                            "Calc exports to XLSX / CSV (use Writer or Slides for PDF)".into(),
+                        ),
+                    },
                     "export-xlsx" => ui.invoke_calc_export_xlsx(),
                     "present" => {
                         ui.invoke_set_mode("slides".into());
@@ -872,6 +1116,9 @@ impl OfficeSuiteController {
     ) {
         match action {
             OfficeAction::Writer(doc) => {
+                if ui.get_active_mode().as_str() != "writer" {
+                    ui.set_active_mode("writer".into());
+                }
                 {
                     let mut s = state.borrow_mut();
                     s.writer = doc;
@@ -879,15 +1126,28 @@ impl OfficeSuiteController {
                 }
                 Self::sync_writer(ui, state);
             }
-            OfficeAction::CalcCell { coord, raw } => {
-                state.borrow().calc_sheet.borrow_mut().set_cell_input(coord, raw);
+            OfficeAction::CalcCell { coord, cell } => {
+                if ui.get_active_mode().as_str() != "calc" {
+                    ui.set_active_mode("calc".into());
+                }
+                state.borrow().calc_sheet.borrow_mut().set_cell_snapshot(coord, cell);
                 Self::sync_calc(ui, state);
             }
             OfficeAction::Slides(deck) => {
+                if ui.get_active_mode().as_str() != "slides" {
+                    ui.set_active_mode("slides".into());
+                }
                 {
                     let mut s = state.borrow_mut();
                     s.slides = deck;
                     s.active_slide = s.active_slide.min(s.slides.slides.len().saturating_sub(1));
+                    let active = s.active_slide;
+                    let still_valid = s.selected_elem_id.is_some_and(|eid| {
+                        s.slides.slides[active].elements.iter().any(|e| e.id == eid)
+                    });
+                    if !still_valid {
+                        s.selected_elem_id = s.slides.slides[active].elements.first().map(|e| e.id);
+                    }
                 }
                 Self::sync_slides(ui, state);
             }
@@ -906,7 +1166,7 @@ impl OfficeSuiteController {
             .commands
             .search(query)
             .into_iter()
-            .take(10)
+            .take(20)
             .map(|c| CommandPaletteItem {
                 id: c.id.into(),
                 title: c.title.into(),
@@ -952,7 +1212,16 @@ impl OfficeSuiteController {
         ui.set_writer_doc_title(title.into());
         ui.set_writer_stats_text(stats.into());
         ui.set_writer_selected_idx(sel as i32);
-        ui.set_writer_blocks(ModelRc::new(VecModel::from(blocks)));
+        {
+            let model = state.borrow().writer_blocks_model.clone();
+            if model.row_count() == blocks.len() {
+                for (i, item) in blocks.into_iter().enumerate() {
+                    model.set_row_data(i, item);
+                }
+            } else {
+                model.set_vec(blocks);
+            }
+        }
 
         if let Some(b) = sel_block {
             state.borrow_mut().suppress_text_sync = true;
@@ -997,10 +1266,15 @@ impl OfficeSuiteController {
             .into_iter()
             .map(|(lbl, v)| {
                 let short: String = lbl.chars().take(8).collect();
+                let value_text = if v.abs() >= 1000.0 {
+                    format!("{:.0}k", v / 1000.0)
+                } else {
+                    format!("{:.0}", v)
+                };
                 BarChartItem {
                     label: SharedString::from(short),
                     ratio: (v / max_v) as f32,
-                    value_text: SharedString::from(format!("{:.0}k", v / 1000.0)),
+                    value_text: SharedString::from(value_text),
                 }
             })
             .collect();
@@ -1068,7 +1342,16 @@ impl OfficeSuiteController {
         ui.set_slide_title(slide_title.into());
         ui.set_slide_bg_color(bg_col);
         ui.set_slide_thumbs(ModelRc::new(VecModel::from(thumbs)));
-        ui.set_slide_elements(ModelRc::new(VecModel::from(elems)));
+        {
+            let model = state.borrow().slide_elements_model.clone();
+            if model.row_count() == elems.len() {
+                for (i, item) in elems.into_iter().enumerate() {
+                    model.set_row_data(i, item);
+                }
+            } else {
+                model.set_vec(elems);
+            }
+        }
 
         if let Some(el) = sel_el {
             state.borrow_mut().suppress_text_sync = true;
@@ -1081,7 +1364,14 @@ impl OfficeSuiteController {
             ui.set_slide_elem_font(el.font_size.round() as i32);
             state.borrow_mut().suppress_text_sync = false;
         } else {
+            state.borrow_mut().suppress_text_sync = true;
             ui.set_slide_selected_elem_id(-1);
+            ui.set_slide_elem_text("".into());
+            ui.set_slide_elem_x(0);
+            ui.set_slide_elem_y(0);
+            ui.set_slide_elem_w(0);
+            ui.set_slide_elem_h(0);
+            state.borrow_mut().suppress_text_sync = false;
         }
     }
 }

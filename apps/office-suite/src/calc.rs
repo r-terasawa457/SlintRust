@@ -20,9 +20,11 @@ impl CellCoord {
 
     pub fn parse_a1(s: &str) -> Option<Self> {
         let s = s.trim().to_ascii_uppercase();
-        let split = s.find(|c: char| c.is_ascii_digit())?;
+        let s = s.strip_prefix('$').unwrap_or(&s);
+        let split = s.find(|c: char| c.is_ascii_digit() || c == '$')?;
         let letters = &s[..split];
-        let digits = &s[split..];
+        let rest = &s[split..];
+        let digits = rest.strip_prefix('$').unwrap_or(rest);
         if letters.is_empty() || !letters.chars().all(|c| c.is_ascii_uppercase()) {
             return None;
         }
@@ -270,6 +272,18 @@ impl CalcSheet {
         self.recalculate_all();
     }
 
+    pub fn set_cell_snapshot(&mut self, coord: CellCoord, cell: Option<SheetCell>) {
+        match cell {
+            Some(c) => {
+                self.cells.insert(coord, c);
+            }
+            None => {
+                self.cells.remove(&coord);
+            }
+        }
+        self.recalculate_all();
+    }
+
     pub fn get_cell(&self, coord: CellCoord) -> Option<&SheetCell> {
         self.cells.get(&coord)
     }
@@ -345,11 +359,12 @@ impl CalcSheet {
             let Some(cell) = self.cells.get(&coord) else { continue };
             let r = coord.row as u32;
             let c = coord.col as u16;
-            if cell.raw.starts_with('=') {
+            if cell.raw.trim_start().starts_with('=') {
+                let formula_str = cell.raw.trim_start();
                 let res = if cell.bold {
-                    worksheet.write_formula_with_format(r, c, cell.raw.as_str(), &bold_fmt)
+                    worksheet.write_formula_with_format(r, c, formula_str, &bold_fmt)
                 } else {
-                    worksheet.write_formula(r, c, cell.raw.as_str())
+                    worksheet.write_formula(r, c, formula_str)
                 };
                 res.map_err(|e| format!("XLSX formula write error: {e}"))?;
             } else {
@@ -398,10 +413,21 @@ impl CalcSheet {
             .map_err(|e| format!("Worksheet read error: {e}"))?;
         let formulas = workbook.worksheet_formula(&sheet_name).ok();
 
-        let (h, w) = range.get_size();
-        let mut sheet = Self::new(sheet_name, h.max(60), w.max(12));
-        for r in 0..h {
-            for c in 0..w {
+        let mut max_r = 0usize;
+        let mut max_c = 0usize;
+        if let Some((er, ec)) = range.end() {
+            max_r = max_r.max(er as usize + 1);
+            max_c = max_c.max(ec as usize + 1);
+        }
+        if let Some(ref fr) = formulas
+            && let Some((er, ec)) = fr.end()
+        {
+            max_r = max_r.max(er as usize + 1);
+            max_c = max_c.max(ec as usize + 1);
+        }
+        let mut sheet = Self::new(sheet_name, max_r.max(60), max_c.max(12));
+        for r in 0..max_r {
+            for c in 0..max_c {
                 let coord = CellCoord { row: r, col: c };
                 if let Some(ref fr) = formulas
                     && let Some(f) = fr.get_value((r as u32, c as u32))
@@ -541,9 +567,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, FormulaError> {
             out.push(Token::Str(s));
             continue;
         }
-        if ch.is_ascii_alphabetic() || ch == '_' {
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
             let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+            {
                 i += 1;
             }
             let s: String = chars[start..i].iter().collect();
@@ -760,9 +788,70 @@ impl<'a> FormulaParser<'a> {
         }
     }
 
+    fn skip_arg_tokens(&mut self) -> Result<(), FormulaError> {
+        let mut depth = 0usize;
+        while let Some(tok) = self.peek() {
+            match tok {
+                Token::LParen => {
+                    depth += 1;
+                    self.pos += 1;
+                }
+                Token::RParen => {
+                    if depth == 0 {
+                        return Ok(());
+                    }
+                    depth -= 1;
+                    self.pos += 1;
+                }
+                Token::Comma if depth == 0 => return Ok(()),
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+        Err(FormulaError::Syntax)
+    }
+
     fn parse_function_call(&mut self, name: &str) -> Result<CellValue, FormulaError> {
         // Consume '('
         self.pos += 1;
+
+        // Lazy evaluation for IF(cond, then_expr[, else_expr]) so inactive branch cannot trigger #DIV/0!
+        if name == "IF" {
+            let cond_val = self.parse_comparison()?;
+            if self.peek() != Some(&Token::Comma) {
+                return Err(FormulaError::Syntax);
+            }
+            self.pos += 1;
+            let cond = match cond_val {
+                CellValue::Bool(b) => b,
+                CellValue::Number(n) => n.abs() > 1e-12,
+                CellValue::Error(e) => return Err(e),
+                _ => false,
+            };
+            let result = if cond {
+                let v = self.parse_comparison()?;
+                if self.peek() == Some(&Token::Comma) {
+                    self.pos += 1;
+                    self.skip_arg_tokens()?;
+                }
+                v
+            } else {
+                self.skip_arg_tokens()?;
+                if self.peek() == Some(&Token::Comma) {
+                    self.pos += 1;
+                    self.parse_comparison()?
+                } else {
+                    CellValue::Bool(false)
+                }
+            };
+            if self.peek() != Some(&Token::RParen) {
+                return Err(FormulaError::Syntax);
+            }
+            self.pos += 1;
+            return Ok(result);
+        }
+
         let mut args: Vec<Vec<CellValue>> = Vec::new();
         if self.peek() != Some(&Token::RParen) {
             loop {
@@ -831,15 +920,23 @@ impl<'a> FormulaParser<'a> {
             }
             "MIN" => {
                 let nums = flat_nums();
-                Ok(CellValue::Number(
-                    nums.into_iter().fold(f64::INFINITY, f64::min).min(f64::MAX),
-                ))
+                if nums.is_empty() {
+                    Ok(CellValue::Number(0.0))
+                } else {
+                    Ok(CellValue::Number(
+                        nums.into_iter().fold(f64::INFINITY, f64::min),
+                    ))
+                }
             }
             "MAX" => {
                 let nums = flat_nums();
-                Ok(CellValue::Number(
-                    nums.into_iter().fold(f64::NEG_INFINITY, f64::max).max(f64::MIN),
-                ))
+                if nums.is_empty() {
+                    Ok(CellValue::Number(0.0))
+                } else {
+                    Ok(CellValue::Number(
+                        nums.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                    ))
+                }
             }
             "COUNT" => Ok(CellValue::Number(flat_nums().len() as f64)),
             "ABS" => {
@@ -961,5 +1058,44 @@ mod tests {
             .and_then(|c| c.value.as_number())
             .unwrap_or(0.0);
         assert!((total - 262_600.0).abs() < 1e-3, "got total={total}");
+    }
+
+    #[test]
+    fn formula_engine_handles_empty_min_max_lazy_if_and_absolute_refs() {
+        let mut sheet = CalcSheet::new("Test", 20, 10);
+        // Empty MIN / MAX must return 0, not f64::MAX / f64::MIN
+        sheet.set_cell_input(CellCoord { row: 0, col: 0 }, "=MIN(D1:D5)".into());
+        sheet.set_cell_input(CellCoord { row: 0, col: 1 }, "=MAX(D1:D5)".into());
+        assert_eq!(sheet.display_at(CellCoord { row: 0, col: 0 }), "0");
+        assert_eq!(sheet.display_at(CellCoord { row: 0, col: 1 }), "0");
+
+        // Lazy IF must not evaluate inactive branch (1/0)
+        sheet.set_cell_input(CellCoord { row: 1, col: 0 }, "=IF(0=0, 42, 1/0)".into());
+        sheet.set_cell_input(CellCoord { row: 1, col: 1 }, "=IF(0=1, 1/0, 99)".into());
+        assert_eq!(sheet.display_at(CellCoord { row: 1, col: 0 }), "42");
+        assert_eq!(sheet.display_at(CellCoord { row: 1, col: 1 }), "99");
+
+        // Absolute references ($B$3:$B$4)
+        sheet.set_cell_input(CellCoord { row: 2, col: 1 }, "10".into());
+        sheet.set_cell_input(CellCoord { row: 3, col: 1 }, "25".into());
+        sheet.set_cell_input(CellCoord { row: 4, col: 1 }, "=SUM($B$3:$B$4)".into());
+        assert_eq!(sheet.display_at(CellCoord { row: 4, col: 1 }), "35");
+    }
+
+    #[test]
+    fn xlsx_import_preserves_offset_range_not_starting_at_a1() {
+        let mut sheet = CalcSheet::new("Offset", 20, 10);
+        sheet.set_cell_input(CellCoord { row: 4, col: 2 }, "123".into()); // C5
+        sheet.set_cell_input(CellCoord { row: 9, col: 4 }, "=C5*2".into()); // E10
+        let tmp = std::env::temp_dir().join(format!(
+            "slintrust_calc_offset_{}.xlsx",
+            std::process::id()
+        ));
+        sheet.export_xlsx(&tmp).expect("offset xlsx export");
+        let loaded = CalcSheet::import_xlsx(&tmp).expect("offset xlsx import");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(loaded.display_at(CellCoord { row: 4, col: 2 }), "123");
+        assert_eq!(loaded.display_at(CellCoord { row: 9, col: 4 }), "246");
     }
 }

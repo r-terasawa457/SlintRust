@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
-use slint::{ComponentHandle, Model, PhysicalSize};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
 
 use crate::LogWorkbenchWindow;
 use crate::controller::{WorkbenchController, WorkbenchServices};
@@ -63,7 +64,20 @@ fn setup_workbench(
     ui.show().expect("show LogWorkbenchWindow");
     ui.window().set_size(PhysicalSize::new(1280, 820));
     tick();
+    ui.invoke_focus_root();
+    tick();
     (ui, ctrl, clipboard, dir)
+}
+
+fn send_chord(ui: &LogWorkbenchWindow, modifier: Key, key: &str) {
+    let win = ui.window();
+    let m: SharedString = modifier.into();
+    let k: SharedString = key.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    win.dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: k });
+    win.dispatch_event(WindowEvent::KeyReleased { text: m });
+    tick();
 }
 
 #[test]
@@ -171,6 +185,59 @@ fn logwb_03_tabs_command_palette_i18n_and_about_slint() {
             .next()
             .is_some(),
         "AboutSlint must be rendered in About modal"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logwb_04_shortcuts_bookmark_scroll_tab_close_and_invalid_regex_tail() {
+    let (ui, _ctrl, _cb, dir) = setup_workbench("e2e_fixes");
+
+    // 1. Startup Ctrl+K opens palette; Ctrl+L must NOT toggle live tail behind palette; Ctrl+K toggles closed
+    send_chord(&ui, Key::Control, "k");
+    assert!(ui.get_command_palette_open());
+    assert!(!ui.get_live_tail_active());
+    send_chord(&ui, Key::Control, "l");
+    assert!(!ui.get_live_tail_active(), "Ctrl+L must be ignored behind open CommandPalette");
+    send_chord(&ui, Key::Control, "k");
+    assert!(!ui.get_command_palette_open());
+
+    // 2. Bookmark jump to row 500 scrolls log-list (updates log-viewport-y < 0)
+    ui.invoke_row_bookmark_toggled(500);
+    tick();
+    ui.invoke_jump_bookmark(true);
+    tick();
+    assert!(
+        ui.get_log_viewport_y() < -5000.0,
+        "bookmark jump to row 500 should scroll log-list (got {})",
+        ui.get_log_viewport_y()
+    );
+
+    // 3. Closing a tab BEFORE active tab preserves active tab identity (decrements active index)
+    ui.invoke_add_sample_tab();
+    tick();
+    assert_eq!(ui.get_tabs().row_count(), 3);
+    assert_eq!(ui.get_active_tab_index(), 2);
+    let active_title_before = ui.get_tabs().row_data(2).unwrap().title.to_string();
+    ui.invoke_tab_closed(0);
+    tick();
+    assert_eq!(ui.get_active_tab_index(), 1);
+    assert_eq!(
+        ui.get_tabs().row_data(1).unwrap().title.as_str(),
+        active_title_before.as_str()
+    );
+
+    // 4. Invalid regex during live append must NOT flood visible rows
+    let rows_before = ui.get_log_rows().row_count();
+    ui.invoke_search_query_changed("[unclosed(".into());
+    tick();
+    ui.invoke_append_live_batch_clicked();
+    tick();
+    assert_eq!(
+        ui.get_log_rows().row_count(),
+        rows_before,
+        "appended rows must not bypass invalid regex filter"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -72,11 +72,12 @@ component DynamicHeaderCell inherits Rectangle {
     }
 
     // Column right divider + resize drag handle
-    Rectangle {
+    resize-handle := Rectangle {
         x: parent.width - 6px;
         y: 0px;
         width: 6px;
         height: parent.height;
+        property <length> last-abs-x: 0px;
 
         Rectangle {
             x: 3px;
@@ -88,10 +89,49 @@ component DynamicHeaderCell inherits Rectangle {
 
         res-ta := TouchArea {
             mouse-cursor: col-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    resize-handle.last-abs-x = resize-handle.absolute-position.x + self.mouse-x;
+                }
+            }
             moved => {
                 if self.pressed {
-                    root.resized(root.header.col-index, self.mouse-x - self.pressed-x);
+                    let cur = resize-handle.absolute-position.x + self.mouse-x;
+                    let delta = cur - resize-handle.last-abs-x;
+                    if Math.abs(delta / 1px) >= 0.5 {
+                        resize-handle.last-abs-x = cur;
+                        root.resized(root.header.col-index, delta);
+                    }
                 }
+            }
+        }
+    }
+}
+
+component GridCellEditor inherits FocusScope {
+    in-out property <string> text;
+    callback accepted(string);
+    callback cancelled();
+
+    init => {
+        editor-le.focus();
+    }
+
+    key-pressed(ev) => {
+        if ev.text == Key.Escape {
+            root.cancelled();
+            return accept;
+        }
+        return reject;
+    }
+
+    HorizontalLayout {
+        padding: 1px;
+        editor-le := LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.text;
+            accepted(val) => {
+                root.accepted(val);
             }
         }
     }
@@ -102,6 +142,7 @@ export component DynamicDataGrid inherits Rectangle {
     in property <[DynamicGridRow]> rows;
     in property <length> total-table-width: 800px;
     in-out property <length> scroll-x: 0px;
+    in-out property <int> selected-row: -1;
 
     in-out property <int> editing-row: -1;
     in-out property <int> editing-col: -1;
@@ -112,6 +153,14 @@ export component DynamicDataGrid inherits Rectangle {
     callback row-selected(int);
     callback cell-edit-committed(int, int, string); // visible_row, col_index, new_text
     callback cell-edit-cancelled();
+
+    public function cancel-edit() {
+        if root.editing-row >= 0 {
+            root.editing-row = -1;
+            root.editing-col = -1;
+            root.cell-edit-cancelled();
+        }
+    }
 
     property <length> max-scroll-x: max(0px, root.total-table-width - max(1px, root.width - 20px));
 
@@ -188,8 +237,9 @@ export component DynamicDataGrid inherits Rectangle {
             vertical-stretch: 1;
 
             for row[vidx] in root.rows: Rectangle {
+                property <bool> is-row-selected: row.selected || vidx == root.selected-row;
                 height: 30px;
-                background: row.selected ? UiTokens.bg-selected : (mod(vidx, 2) == 1 ? UiTokens.bg-surface : transparent);
+                background: self.is-row-selected ? UiTokens.bg-selected : (mod(vidx, 2) == 1 ? UiTokens.bg-surface : transparent);
                 clip: true;
                 accessible-role: AccessibleRole.list-item;
                 accessible-label: "Row " + row.row-number;
@@ -208,11 +258,19 @@ export component DynamicDataGrid inherits Rectangle {
                         Rectangle {
                             width: 56px;
                             height: 30px;
-                            background: row.selected ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                            background: (row.selected || vidx == root.selected-row) ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
 
                             row-num-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.row-selected(vidx); }
+                                clicked => {
+                                    if root.editing-row >= 0 {
+                                        root.editing-row = -1;
+                                        root.editing-col = -1;
+                                        root.cell-edit-cancelled();
+                                    }
+                                    root.selected-row = vidx;
+                                    root.row-selected(vidx);
+                                }
                             }
 
                             Text {
@@ -237,13 +295,20 @@ export component DynamicDataGrid inherits Rectangle {
                             width: cell.width;
                             height: 30px;
                             background: cell.is-dirty ? UiTokens.badge-warn-bg
-                                : (cell-ta.has-hover && !row.selected ? UiTokens.bg-hover : transparent);
+                                : (cell-ta.has-hover && !(row.selected || vidx == root.selected-row) ? UiTokens.bg-hover : transparent);
 
                             cell-ta := TouchArea {
                                 clicked => {
+                                    if root.editing-row >= 0 && (root.editing-row != vidx || root.editing-col != cidx) {
+                                        root.editing-row = -1;
+                                        root.editing-col = -1;
+                                        root.cell-edit-cancelled();
+                                    }
+                                    root.selected-row = vidx;
                                     root.row-selected(vidx);
                                 }
                                 double-clicked => {
+                                    root.selected-row = vidx;
                                     root.row-selected(vidx);
                                     root.editing-row = vidx;
                                     root.editing-col = cidx;
@@ -251,29 +316,21 @@ export component DynamicDataGrid inherits Rectangle {
                                 }
                             }
 
-                            if root.editing-row == vidx && root.editing-col == cidx: FocusScope {
-                                key-pressed(ev) => {
-                                    if ev.text == Key.Escape {
-                                        root.editing-row = -1;
-                                        root.editing-col = -1;
-                                        root.cell-edit-cancelled();
-                                        return accept;
-                                    }
-                                    return reject;
+                            if root.editing-row == vidx && root.editing-col == cidx: GridCellEditor {
+                                width: 100%;
+                                height: 100%;
+                                text <=> root.editing-text;
+                                accepted(val) => {
+                                    let r = vidx;
+                                    let c = cidx;
+                                    root.editing-row = -1;
+                                    root.editing-col = -1;
+                                    root.cell-edit-committed(r, c, val);
                                 }
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    LineEdit {
-                                        horizontal-stretch: 1;
-                                        text <=> root.editing-text;
-                                        accepted(val) => {
-                                            let r = vidx;
-                                            let c = cidx;
-                                            root.editing-row = -1;
-                                            root.editing-col = -1;
-                                            root.cell-edit-committed(r, c, val);
-                                        }
-                                    }
+                                cancelled => {
+                                    root.editing-row = -1;
+                                    root.editing-col = -1;
+                                    root.cell-edit-cancelled();
                                 }
                             }
 
@@ -348,7 +405,7 @@ export component DynamicDataGrid inherits Rectangle {
                     left-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.scroll-x = max(0px, root.scroll-x - 160px);
+                            root.scroll-x = max(0px, min(root.scroll-x, root.max-scroll-x) - 160px);
                         }
                     }
                     Text {
@@ -368,8 +425,13 @@ export component DynamicDataGrid inherits Rectangle {
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
+                    clip: true;
 
-                    property <length> thumb-w: max(36px, self.width * (max(1px, root.width - 20px) / max(1px, root.total-table-width)));
+                    property <length> thumb-w: clamp(
+                        self.width * (max(1px, root.width - 20px) / max(1px, root.total-table-width)),
+                        min(36px, self.width),
+                        self.width
+                    );
                     property <length> usable-w: max(1px, self.width - self.thumb-w);
                     property <float> ratio: root.max-scroll-x > 0px ? clamp(root.scroll-x / root.max-scroll-x, 0.0, 1.0) : 0.0;
 
@@ -408,7 +470,7 @@ export component DynamicDataGrid inherits Rectangle {
                     right-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.scroll-x = min(root.max-scroll-x, root.scroll-x + 160px);
+                            root.scroll-x = min(root.max-scroll-x, min(root.scroll-x, root.max-scroll-x) + 160px);
                         }
                     }
                     Text {

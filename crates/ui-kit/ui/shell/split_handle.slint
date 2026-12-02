@@ -3,6 +3,8 @@ import { UiTokens } from "../tokens.slint";
 export component VerticalSplitHandle inherits Rectangle {
     callback dragged(length);
 
+    property <length> last-abs-x: 0px;
+
     width: 6px;
     background: transparent;
 
@@ -16,9 +18,19 @@ export component VerticalSplitHandle inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: col-resize;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.last-abs-x = root.absolute-position.x + self.mouse-x;
+            }
+        }
         moved => {
             if self.pressed {
-                root.dragged(self.mouse-x - self.pressed-x);
+                let cur = root.absolute-position.x + self.mouse-x;
+                let delta = cur - root.last-abs-x;
+                if Math.abs(delta / 1px) >= 0.5 {
+                    root.last-abs-x = cur;
+                    root.dragged(delta);
+                }
             }
         }
     }
@@ -26,6 +38,8 @@ export component VerticalSplitHandle inherits Rectangle {
 
 export component HorizontalSplitHandle inherits Rectangle {
     callback dragged(length);
+
+    property <length> last-abs-y: 0px;
 
     height: 6px;
     background: transparent;
@@ -40,9 +54,19 @@ export component HorizontalSplitHandle inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: row-resize;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.last-abs-y = root.absolute-position.y + self.mouse-y;
+            }
+        }
         moved => {
             if self.pressed {
-                root.dragged(self.mouse-y - self.pressed-y);
+                let cur = root.absolute-position.y + self.mouse-y;
+                let delta = cur - root.last-abs-y;
+                if Math.abs(delta / 1px) >= 0.5 {
+                    root.last-abs-y = cur;
+                    root.dragged(delta);
+                }
             }
         }
     }

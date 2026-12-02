@@ -1,10 +1,32 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use desktop_integration::diagnostics::DiagnosticLogger;
+use i_slint_backend_testing::ElementHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::OfficeSuiteWindow;
 use crate::controller::{OfficeSuiteController, OfficeSuiteServices};
+
+fn ensure_test_platform() {
+    thread_local! {
+        static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    INITIALIZED.with(|init| {
+        if !init.get() {
+            i_slint_backend_testing::init_no_event_loop();
+            init.set(true);
+        }
+    });
+}
+
+fn tick() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+}
 
 fn unique_test_dir(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -20,7 +42,7 @@ fn unique_test_dir(tag: &str) -> PathBuf {
 }
 
 fn setup_ui(tag: &str) -> (OfficeSuiteWindow, Rc<OfficeSuiteController>, PathBuf) {
-    i_slint_backend_testing::init_no_event_loop();
+    ensure_test_platform();
     let dir = unique_test_dir(tag);
     let ui = OfficeSuiteWindow::new().expect("window creation");
     let ctrl = OfficeSuiteController::attach(
@@ -30,7 +52,68 @@ fn setup_ui(tag: &str) -> (OfficeSuiteWindow, Rc<OfficeSuiteController>, PathBuf
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 16),
         },
     );
+    ui.show().expect("show OfficeSuiteWindow");
+    ui.window().set_size(PhysicalSize::new(1380, 880));
+    tick();
+    ui.invoke_focus_root();
+    tick();
     (ui, ctrl, dir)
+}
+
+fn drag_line(ui: &OfficeSuiteWindow, from: LogicalPosition, to: LogicalPosition, steps: usize) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: from });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let p = LogicalPosition::new(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+        );
+        win.dispatch_event(WindowEvent::PointerMoved { position: p });
+        tick();
+    }
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn click_at(ui: &OfficeSuiteWindow, pos: LogicalPosition) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: pos });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn send_key(ui: &OfficeSuiteWindow, text: impl Into<SharedString>) {
+    let t = text.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+    tick();
+}
+
+fn send_chord(ui: &OfficeSuiteWindow, modifier: Key, key: &str) {
+    let win = ui.window();
+    let m: SharedString = modifier.into();
+    let k: SharedString = key.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    win.dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: k });
+    win.dispatch_event(WindowEvent::KeyReleased { text: m });
+    tick();
 }
 
 #[test]
@@ -102,6 +185,135 @@ fn ui_toggles_theme_locale_and_about() {
 
     ui.invoke_execute_command("about".into());
     assert!(ui.get_about_open());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_slides_real_pointer_drag_move_resize_undo_and_deselect() {
+    let (ui, _ctrl, dir) = setup_ui("slides_drag");
+    ui.invoke_set_mode("slides".into());
+    tick();
+
+    let stage = ElementHandle::find_by_accessible_label(&ui, "Slide Canvas Stage")
+        .next()
+        .expect("Slide Canvas Stage should exist");
+    let spos = stage.absolute_position();
+    let ssz = stage.size();
+    let scale_x = ssz.width / 960.0;
+    let scale_y = ssz.height / 540.0;
+
+    // Element 0 on slide 0 is at (64, 56), 832x84 -> pick its center
+    let el0 = ui.get_slide_elements().row_data(0).unwrap();
+    let orig_x = el0.x_px;
+    let orig_y = el0.y_px;
+    let orig_w = el0.w_px;
+    let orig_h = el0.h_px;
+
+    let start_p = LogicalPosition::new(
+        spos.x + (orig_x + orig_w * 0.5) * scale_x,
+        spos.y + (orig_y + orig_h * 0.5) * scale_y,
+    );
+    let end_p = LogicalPosition::new(start_p.x + 50.0 * scale_x, start_p.y + 40.0 * scale_y);
+    drag_line(&ui, start_p, end_p, 6);
+
+    let moved_x = ui.get_slide_elem_x();
+    let moved_y = ui.get_slide_elem_y();
+    assert!(
+        (moved_x as f32 - (orig_x + 50.0)).abs() < 8.0,
+        "drag move should shift x by ~50 (orig={}, got={})",
+        orig_x,
+        moved_x
+    );
+    assert!(
+        (moved_y as f32 - (orig_y + 40.0)).abs() < 8.0,
+        "drag move should shift y by ~40 (orig={}, got={})",
+        orig_y,
+        moved_y
+    );
+    assert!(ui.get_can_undo());
+
+    // Real corner-resize drag on bottom-right handle of selected element
+    let handle_p = LogicalPosition::new(
+        spos.x + (moved_x as f32 + orig_w) * scale_x,
+        spos.y + (moved_y as f32 + orig_h) * scale_y,
+    );
+    let resize_end = LogicalPosition::new(
+        handle_p.x - 100.0 * scale_x,
+        handle_p.y + 30.0 * scale_y,
+    );
+    drag_line(&ui, handle_p, resize_end, 6);
+    assert!(
+        (ui.get_slide_elem_w() as f32 - (orig_w - 100.0)).abs() < 12.0,
+        "corner resize should shrink width by ~100 (orig={}, got={})",
+        orig_w,
+        ui.get_slide_elem_w()
+    );
+
+    // Ctrl+Z undoes resize, then second Ctrl+Z undoes move
+    send_chord(&ui, Key::Control, "z");
+    assert!((ui.get_slide_elem_w() as f32 - orig_w).abs() < 4.0);
+    send_chord(&ui, Key::Control, "z");
+    assert!((ui.get_slide_elem_x() as f32 - orig_x).abs() < 4.0);
+
+    // Clicking empty bottom-left corner of stage deselects element
+    click_at(&ui, LogicalPosition::new(spos.x + 8.0, spos.y + ssz.height - 8.0));
+    assert_eq!(ui.get_slide_selected_elem_id(), -1);
+    assert_eq!(ui.get_slide_elem_text().as_str(), "");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_f5_presentation_mode_mru_palette_and_about_modal() {
+    let (ui, _ctrl, dir) = setup_ui("f5_pres_mru");
+
+    // F5 starts presentation mode from Writer
+    send_key(&ui, Key::F5);
+    assert!(ui.get_presenting());
+    assert_eq!(ui.get_active_mode().as_str(), "slides");
+    assert_eq!(ui.get_slide_active_index(), 0);
+
+    // RightArrow advances slide in PresentationOverlay
+    send_key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_slide_active_index(), 1);
+
+    // Clicking presentation backdrop must NOT click hidden mode tabs at top
+    click_at(&ui, LogicalPosition::new(260.0, 26.0));
+    assert!(ui.get_presenting());
+    assert_eq!(ui.get_active_mode().as_str(), "slides");
+
+    // Escape exits presentation mode and restores root focus
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_presenting());
+
+    // Ctrl+K opens CommandPalette & MRU stays synchronized
+    send_chord(&ui, Key::Control, "k");
+    assert!(ui.get_command_palette_open());
+    assert!(ui.get_command_items().row_count() >= 11);
+    let loc_idx = (0..ui.get_command_items().row_count())
+        .find(|&i| ui.get_command_items().row_data(i).unwrap().id.as_str() == "toggle-locale")
+        .expect("toggle-locale should exist");
+    ui.invoke_execute_command_index(loc_idx as i32);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "en");
+    // Reopen: index 0 is now toggle-locale
+    send_chord(&ui, Key::Control, "k");
+    assert_eq!(
+        ui.get_command_items().row_data(0).unwrap().id.as_str(),
+        "toggle-locale"
+    );
+    ui.invoke_execute_command_index(0);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "ja");
+
+    // About modal interior click does NOT dismiss
+    ui.set_about_open(true);
+    tick();
+    click_at(&ui, LogicalPosition::new(690.0, 440.0));
+    assert!(ui.get_about_open(), "clicking inside About card must not close it");
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_about_open());
 
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -417,7 +417,9 @@ impl LogTabSession {
         if new_entries.is_empty() {
             return (self.visible_indices.len(), 0);
         }
-        let compiled_regex = compile_filter_regex(&self.filter).ok().flatten();
+        let regex_compile_res = compile_filter_regex(&self.filter);
+        let regex_invalid = regex_compile_res.is_err();
+        let compiled_regex = regex_compile_res.ok().flatten();
         let query_lc = if self.filter.use_regex {
             String::new()
         } else {
@@ -435,13 +437,17 @@ impl LogTabSession {
                 _ => {}
             }
             let raw_idx = entries_mut.len();
-            let matches = entry_matches(
-                &entry,
-                &self.filter,
-                compiled_regex.as_ref(),
-                &query_lc,
-                &self.bookmarks,
-            );
+            let matches = if regex_invalid {
+                false
+            } else {
+                entry_matches(
+                    &entry,
+                    &self.filter,
+                    compiled_regex.as_ref(),
+                    &query_lc,
+                    &self.bookmarks,
+                )
+            };
             entries_mut.push(entry);
             if matches {
                 self.visible_indices.push(raw_idx);
@@ -452,18 +458,18 @@ impl LogTabSession {
     }
 
     /// Poll backing file (if any) for `tail -f` appends or log rotation.
-    /// Returns `(old_visible_len, added_visible, rotated)`.
-    pub fn poll_file_tail(&mut self) -> Result<(usize, usize, bool), String> {
+    /// Returns `(old_visible_len, added_visible, rotated, raw_total, raw_warn, raw_err)`.
+    pub fn poll_file_tail(&mut self) -> Result<(usize, usize, bool, usize, usize, usize), String> {
         let Some(path) = self.file_path.clone() else {
-            return Ok((self.visible_indices.len(), 0, false));
+            return Ok((self.visible_indices.len(), 0, false, 0, 0, 0));
         };
         let Some(det) = self.detector.as_mut() else {
-            return Ok((self.visible_indices.len(), 0, false));
+            return Ok((self.visible_indices.len(), 0, false, 0, 0, 0));
         };
 
         match det.poll() {
             FileChangeKind::Unchanged | FileChangeKind::Missing => {
-                Ok((self.visible_indices.len(), 0, false))
+                Ok((self.visible_indices.len(), 0, false, 0, 0, 0))
             }
             FileChangeKind::Appended { old_len, .. } => {
                 let mut file = File::open(&path).map_err(|e| e.to_string())?;
@@ -478,8 +484,11 @@ impl LogTabSession {
                         next_seq += 1;
                     }
                 }
+                let raw_total = batch.len();
+                let raw_warn = batch.iter().filter(|e| e.level == SeverityLevel::Warn).count();
+                let raw_err = batch.iter().filter(|e| e.level == SeverityLevel::Error).count();
                 let (old_vis, added) = self.append_entries(batch);
-                Ok((old_vis, added, false))
+                Ok((old_vis, added, false, raw_total, raw_warn, raw_err))
             }
             FileChangeKind::ModifiedOrRotated { .. } => {
                 let reloaded = Self::from_file(self.id.clone(), path)?;
@@ -496,7 +505,7 @@ impl LogTabSession {
                 );
                 self.visible_indices = outcome.visible_indices;
                 self.regex_error = outcome.regex_error;
-                Ok((0, self.visible_indices.len(), true))
+                Ok((0, self.visible_indices.len(), true, 0, 0, 0))
             }
         }
     }
@@ -519,8 +528,11 @@ impl LogTabSession {
             return None;
         }
         let len = self.visible_indices.len();
-        let start = from_visible.unwrap_or(0).min(len - 1);
-        for step in 1..=len {
+        let (start, range_start) = match from_visible {
+            Some(v) => (v.min(len - 1), 1usize),
+            None => (0usize, 0usize),
+        };
+        for step in range_start..=len {
             let idx = if forward {
                 (start + step) % len
             } else {
@@ -558,15 +570,18 @@ impl LogTabSession {
                     writeln!(file, "{obj}").map_err(|err| err.to_string())?;
                 }
                 ExportFormat::Csv => {
-                    let escaped = e.message.replace('"', "\"\"");
+                    let esc = |s: &str| -> String {
+                        let cleaned = s.replace(['\r', '\n'], " ").replace('"', "\"\"");
+                        format!("\"{cleaned}\"")
+                    };
                     writeln!(
                         file,
-                        "{},{},{},{},\"{}\"",
+                        "{},{},{},{},{}",
                         e.seq,
-                        e.timestamp,
-                        e.level.as_str(),
-                        e.module,
-                        escaped
+                        esc(&e.timestamp),
+                        esc(e.level.as_str()),
+                        esc(&e.module),
+                        esc(&e.message),
                     )
                     .map_err(|err| err.to_string())?;
                 }
@@ -655,10 +670,11 @@ mod tests {
             writeln!(f, "10:00:01.000 [ERROR] db: connection lost").unwrap();
             writeln!(f, "10:00:02.000 [INFO] db: recovered").unwrap();
         }
-        let (old_vis, added, rotated) = tab.poll_file_tail().unwrap();
+        let (old_vis, added, rotated, raw_total, raw_warn, raw_err) = tab.poll_file_tail().unwrap();
         assert!(!rotated);
         assert_eq!(old_vis, 1);
         assert_eq!(added, 2);
+        assert_eq!((raw_total, raw_warn, raw_err), (2, 0, 1));
         assert_eq!(tab.entries.len(), 3);
 
         // Bookmark row 1 and navigate

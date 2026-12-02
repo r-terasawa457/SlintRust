@@ -59,12 +59,14 @@ component FilterPill inherits Rectangle {
 
 export component LogWorkbenchWindow inherits Window {
     out property <string> localized-app-title: @tr("SlintRust Log Workbench");
+    out property <bool> effective-dark-mode: Palette.color-scheme == ColorScheme.dark;
     title: root.localized-app-title;
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 860px;
     min-height: 580px;
     background: UiTokens.bg-app;
+    forward-focus: root-scope;
 
     // Global & shell state
     in property <string> current-language: "ja";
@@ -161,6 +163,10 @@ export component LogWorkbenchWindow inherits Window {
         }
     }
 
+    public function focus-root() {
+        root-scope.focus();
+    }
+
     public function focus-search() {
         search-input.focus();
     }
@@ -176,30 +182,44 @@ export component LogWorkbenchWindow inherits Window {
         }
     }
 
+    public function scroll-to-row(row: int) {
+        let content-h = root.log-rows.length * 24px;
+        let max-scroll = max(0px, content-h - log-list.height);
+        let target = clamp(row * 24px - log-list.height / 2, 0px, max-scroll);
+        log-list.content-y = -target;
+        root.log-viewport-y = log-list.content-y;
+    }
+
     root-scope := FocusScope {
         width: 100%;
         height: 100%;
 
         capture-key-pressed(ev) => {
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.open-command-palette();
-                return accept;
-            }
-            if ev.modifiers.control && (ev.text == "f" || ev.text == "F") {
-                root.focus-search();
-                return accept;
-            }
-            if ev.modifiers.control && (ev.text == "l" || ev.text == "L") {
-                root.toggle-live-tail();
-                return accept;
-            }
-            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
-                root.copy-raw-clicked();
+                if root.command-palette-open {
+                    root.dismiss-overlays();
+                } else {
+                    root.open-command-palette();
+                }
                 return accept;
             }
             if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
                 root.dismiss-overlays();
                 return accept;
+            }
+            if !root.command-palette-open && !root.about-open {
+                if ev.modifiers.control && (ev.text == "f" || ev.text == "F") {
+                    root.focus-search();
+                    return accept;
+                }
+                if ev.modifiers.control && (ev.text == "l" || ev.text == "L") {
+                    root.toggle-live-tail();
+                    return accept;
+                }
+                if ev.modifiers.control && ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
+                    root.copy-raw-clicked();
+                    return accept;
+                }
             }
             return reject;
         }
@@ -408,7 +428,7 @@ export component LogWorkbenchWindow inherits Window {
 
             // Optional Live Ingestion Rate Plot
             if root.show-plot: Rectangle {
-                height: 218px;
+                height: 224px;
                 background: UiTokens.bg-app;
                 clip: true;
 
@@ -416,6 +436,7 @@ export component LogWorkbenchWindow inherits Window {
                     padding: UiTokens.space-xs;
                     RealtimePlotCanvas {
                         horizontal-stretch: 1;
+                        canvas-height: 112px;
                         title: @tr("Live Ingestion Rate");
                         subtitle: "lines/s (Total / WARN / ERROR) — RGBA8 60 FPS canvas";
                         frame-image: root.plot-image;
@@ -597,6 +618,7 @@ export component LogWorkbenchWindow inherits Window {
                                 width: 100%;
                                 height: 100%;
                                 VerticalLayout {
+                                    width: parent.visible-width;
                                     padding: 6px;
                                     Text {
                                         text: root.inspector-raw == "" ? "(Select a log row to inspect full payload)" : root.inspector-raw;
@@ -654,7 +676,10 @@ export component LogWorkbenchWindow inherits Window {
                 theme-label: root.theme-label;
                 viewport-label: root.current-language == "ja" ? "JA" : "EN";
                 active-tab-label: root.live-tail-active ? "TAIL: ON" : "TAIL: OFF";
+                show-sync-button: false;
+                show-notifications-button: false;
                 open-command-palette => { root.open-command-palette(); }
+                open-shortcuts => { root.open-command-palette(); }
                 cycle-theme => {
                     if root.theme-label == "System" {
                         root.set-theme("light");

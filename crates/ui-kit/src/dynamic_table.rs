@@ -388,15 +388,16 @@ impl DynamicTableState {
             return None;
         }
         let parsed = CellValue::parse_for_type(new_raw_text, col_tag);
-        let old_value = std::mem::replace(&mut row[col_index], parsed.clone());
-        if old_value != parsed {
-            self.dirty_cells.insert((raw_row, col_index));
-            self.undo_history.push(CellEditUndo {
-                raw_row,
-                col_index,
-                old_value,
-            });
+        if row[col_index] == parsed {
+            return None;
         }
+        let old_value = std::mem::replace(&mut row[col_index], parsed.clone());
+        self.dirty_cells.insert((raw_row, col_index));
+        self.undo_history.push(CellEditUndo {
+            raw_row,
+            col_index,
+            old_value,
+        });
         let rowid = self.rowids.get(raw_row).copied().flatten();
         Some((raw_row, rowid, parsed))
     }
@@ -406,7 +407,13 @@ impl DynamicTableState {
         let row = self.rows.get_mut(edit.raw_row)?;
         if edit.col_index < row.len() {
             row[edit.col_index] = edit.old_value.clone();
-            self.dirty_cells.remove(&(edit.raw_row, edit.col_index));
+            let still_dirty = self
+                .undo_history
+                .iter()
+                .any(|e| e.raw_row == edit.raw_row && e.col_index == edit.col_index);
+            if !still_dirty {
+                self.dirty_cells.remove(&(edit.raw_row, edit.col_index));
+            }
         }
         let rowid = self.rowids.get(edit.raw_row).copied().flatten();
         Some((edit.raw_row, rowid, edit.col_index, edit.old_value))
@@ -625,5 +632,25 @@ mod tests {
         assert_eq!(table.columns()[1].width_px, 210.0);
         assert!(table.resize_column(1, -500.0));
         assert_eq!(table.columns()[1].width_px, 64.0);
+    }
+
+    #[test]
+    fn noop_edit_returns_none_and_double_edit_undo_keeps_dirty_marker() {
+        let mut table = sample_table();
+        let initial = table.get_visible_row(0).unwrap().2[1].display_text();
+        // Editing with identical value returns None
+        assert!(table.edit_cell(0, 1, &initial).is_none());
+        assert!(!table.can_undo());
+
+        // Two edits to the same cell, undo once -> still dirty!
+        let e1 = table.edit_cell(0, 1, "編集1").unwrap();
+        let _e2 = table.edit_cell(0, 1, "編集2").unwrap();
+        assert!(table.is_cell_dirty(e1.0, 1));
+
+        table.undo_last_edit().unwrap();
+        assert!(table.is_cell_dirty(e1.0, 1));
+
+        table.undo_last_edit().unwrap();
+        assert!(!table.is_cell_dirty(e1.0, 1));
     }
 }

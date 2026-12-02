@@ -52,7 +52,8 @@ export component ZoomableViewport inherits Rectangle {
     TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: root.dragging ? grabbing : grab;
+        enabled: root.has-image;
+        mouse-cursor: root.has-image ? (root.dragging ? grabbing : grab) : default;
 
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
@@ -61,7 +62,9 @@ export component ZoomableViewport inherits Rectangle {
                 root.drag-start-y = self.mouse-y;
                 root.pan-start-x = root.pan-x;
                 root.pan-start-y = root.pan-y;
-            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+            } else if ev.kind == PointerEventKind.cancel
+                || (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left)
+            {
                 root.dragging = false;
             }
         }
@@ -80,11 +83,13 @@ export component ZoomableViewport inherits Rectangle {
         }
 
         scroll-event(ev) => {
-            if ev.delta-y > 0px {
-                root.zoom-changed(Math.min(4.0, root.zoom + 0.15));
-                return accept;
-            } else if ev.delta-y < 0px {
-                root.zoom-changed(Math.max(0.25, root.zoom - 0.15));
+            if ev.delta-y != 0px {
+                let raw = (ev.delta-y / 1px) / 120.0;
+                let mag = Math.clamp(Math.abs(raw) * 0.18, 0.02, 0.25);
+                let next = ev.delta-y > 0px
+                    ? Math.min(4.0, root.zoom + mag)
+                    : Math.max(0.25, root.zoom - mag);
+                root.zoom-changed(next);
                 return accept;
             }
             reject
@@ -103,6 +108,11 @@ export component ZoomableViewport inherits Rectangle {
         border-color: UiTokens.border;
         opacity: 0.94;
 
+        // Absorb pointer/scroll events in toolbar padding & gaps so viewport does not pan underneath
+        TouchArea {
+            scroll-event(ev) => { accept }
+        }
+
         HorizontalLayout {
             padding-left: 6px;
             padding-right: 6px;
@@ -116,6 +126,7 @@ export component ZoomableViewport inherits Rectangle {
                 background: minus-ta.has-hover ? UiTokens.bg-hover : transparent;
                 Text { text: "-"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 minus-ta := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.zoom-changed(Math.max(0.25, root.zoom - 0.25)); }
                 }
             }
@@ -134,6 +145,7 @@ export component ZoomableViewport inherits Rectangle {
                     vertical-alignment: center;
                 }
                 pct-ta := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => {
                         root.pan-x = 0px;
                         root.pan-y = 0px;
@@ -149,6 +161,7 @@ export component ZoomableViewport inherits Rectangle {
                 background: plus-ta.has-hover ? UiTokens.bg-hover : transparent;
                 Text { text: "+"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 plus-ta := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.zoom-changed(Math.min(4.0, root.zoom + 0.25)); }
                 }
             }
@@ -166,6 +179,7 @@ export component ZoomableViewport inherits Rectangle {
                 background: reset-ta.has-hover ? UiTokens.bg-hover : transparent;
                 Text { text: "Reset"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                 reset-ta := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => {
                         root.pan-x = 0px;
                         root.pan-y = 0px;

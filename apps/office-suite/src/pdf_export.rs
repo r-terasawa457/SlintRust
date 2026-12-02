@@ -19,21 +19,45 @@ fn sanitize_ascii_pdf(s: &str) -> String {
         .collect()
 }
 
+fn wrap_ascii_lines(s: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw_line in s.lines() {
+        let clean = sanitize_ascii_pdf(raw_line);
+        if clean.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let chars: Vec<char> = clean.chars().collect();
+        let mut idx = 0;
+        while idx < chars.len() {
+            let end = (idx + max_chars).min(chars.len());
+            lines.push(chars[idx..end].iter().collect());
+            idx = end;
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// Export a [`WriterDocument`] to A4 Portrait PDF bytes.
 pub fn export_writer_pdf_bytes(doc: &WriterDocument) -> Vec<u8> {
-    // Split blocks into pages by explicit PageBreak or vertical budget.
+    // Split blocks into pages by explicit PageBreak or vertical budget matching actual rendered lines.
     let mut pages_blocks: Vec<Vec<&crate::writer::WriterBlock>> = vec![Vec::new()];
-    let mut y_est = 760.0_f32;
+    let mut y_est = 786.0_f32;
     for b in &doc.blocks {
         if b.kind == BlockKind::PageBreak {
             pages_blocks.push(Vec::new());
-            y_est = 760.0;
+            y_est = 786.0;
             continue;
         }
-        let h_est = (b.font_size * 1.5) * ((b.text.len() / 64).max(1) as f32) + 18.0;
-        if y_est - h_est < 72.0 && !pages_blocks.last().unwrap().is_empty() {
+        let size = b.font_size.clamp(9.0, 24.0);
+        let line_count = wrap_ascii_lines(&b.text, 82).len().max(1) as f32;
+        let h_est = size * 1.4 * line_count + 10.0;
+        if y_est - h_est < 60.0 && !pages_blocks.last().unwrap().is_empty() {
             pages_blocks.push(Vec::new());
-            y_est = 760.0;
+            y_est = 786.0;
         }
         pages_blocks.last_mut().unwrap().push(b);
         y_est -= h_est;
@@ -94,22 +118,25 @@ pub fn export_writer_pdf_bytes(doc: &WriterDocument) -> Vec<u8> {
                 f_reg
             };
             let size = b.font_size.clamp(9.0, 24.0);
+            let wrapped = wrap_ascii_lines(&b.text, 82);
+            let line_h = size * 1.4;
+            let block_h = line_h * (wrapped.len().max(1) as f32);
             if b.kind == BlockKind::Callout {
                 content.save_state();
                 content.set_fill_rgb(0.93, 0.96, 1.0);
-                content.rect(44.0, y - 16.0, 507.0, size + 16.0);
+                content.rect(44.0, y - block_h + size - 6.0, 507.0, block_h + 12.0);
                 content.fill_nonzero();
                 content.restore_state();
             }
-            content.begin_text();
-            content.set_fill_rgb(0.12, 0.16, 0.24);
-            content.set_font(font, size);
-            content.next_line(48.0, y);
-            let clean = sanitize_ascii_pdf(&b.text);
-            let truncated: String = clean.chars().take(88).collect();
-            content.show(Str(truncated.as_bytes()));
-            content.end_text();
-            y -= size * 1.55 + 8.0;
+            for (li, line) in wrapped.iter().enumerate() {
+                content.begin_text();
+                content.set_fill_rgb(0.12, 0.16, 0.24);
+                content.set_font(font, size);
+                content.next_line(48.0, y - (li as f32) * line_h);
+                content.show(Str(line.as_bytes()));
+                content.end_text();
+            }
+            y -= block_h + 10.0;
         }
 
         // Page footer
@@ -173,8 +200,9 @@ pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
 
         for el in &slide.elements {
             let pdf_y = 540.0 - (el.y + el.height);
+            let is_transparent = el.fill_hex.trim().len() == 9 && el.fill_hex.trim().ends_with("00");
             if let Some((fr, fg, fb)) = parse_hex_rgb(&el.fill_hex)
-                && !el.fill_hex.ends_with("00")
+                && !is_transparent
             {
                 content.save_state();
                 content.set_fill_rgb(fr, fg, fb);
@@ -184,14 +212,21 @@ pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
             }
 
             let (tr, tg, tb) = parse_hex_rgb(&el.text_hex).unwrap_or((1.0, 1.0, 1.0));
-            content.begin_text();
-            content.set_fill_rgb(tr, tg, tb);
-            content.set_font(f_bold, el.font_size.clamp(10.0, 32.0));
-            content.next_line(el.x + 12.0, pdf_y + el.height - el.font_size - 10.0);
-            let first_line = el.text.lines().next().unwrap_or("");
-            let clean = sanitize_ascii_pdf(first_line);
-            content.show(Str(clean.as_bytes()));
-            content.end_text();
+            let font_sz = el.font_size.clamp(10.0, 32.0);
+            let line_step = font_sz * 1.35;
+            for (li, raw_line) in el.text.lines().enumerate() {
+                let ly = pdf_y + el.height - font_sz - 10.0 - (li as f32) * line_step;
+                if ly < pdf_y + 4.0 {
+                    break;
+                }
+                content.begin_text();
+                content.set_fill_rgb(tr, tg, tb);
+                content.set_font(f_bold, font_sz);
+                content.next_line(el.x + 12.0, ly);
+                let clean = sanitize_ascii_pdf(raw_line);
+                content.show(Str(clean.as_bytes()));
+                content.end_text();
+            }
         }
 
         pdf.stream(content_ids[si], &content.finish());

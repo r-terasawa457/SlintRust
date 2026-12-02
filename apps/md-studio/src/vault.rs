@@ -125,6 +125,7 @@ pub struct VaultState {
     pub backlinks: HashMap<String, Vec<BacklinkRef>>,
     pub undo: UndoStack<String>,
     pub deleted_stash: Option<(usize, VaultNote)>,
+    pub next_note_seq: usize,
 }
 
 impl VaultState {
@@ -257,6 +258,7 @@ ORDER BY avg_amount DESC;
             ),
         ];
 
+        let next_note_seq = notes.len() + 1;
         let mut state = Self {
             root_dir: None,
             notes,
@@ -264,6 +266,7 @@ ORDER BY avg_amount DESC;
             backlinks: HashMap::new(),
             undo: UndoStack::new(64),
             deleted_stash: None,
+            next_note_seq,
         };
         state.rebuild_backlinks();
         state
@@ -276,6 +279,7 @@ ORDER BY avg_amount DESC;
         if notes.is_empty() {
             return Err("選択したフォルダに .md ファイルが見つかりませんでした".into());
         }
+        let next_note_seq = notes.len() + 1;
         let mut state = Self {
             root_dir: Some(root_dir),
             notes,
@@ -283,6 +287,7 @@ ORDER BY avg_amount DESC;
             backlinks: HashMap::new(),
             undo: UndoStack::new(64),
             deleted_stash: None,
+            next_note_seq,
         };
         state.rebuild_backlinks();
         Ok(state)
@@ -400,7 +405,9 @@ ORDER BY avg_amount DESC;
     pub fn create_note(&mut self, title: impl Into<String>, folder: impl Into<String>) -> usize {
         let title = title.into();
         let folder = folder.into();
-        let id = format!("note-{}", self.notes.len() + 1);
+        let seq = self.next_note_seq;
+        self.next_note_seq += 1;
+        let id = format!("note-{seq}");
         let path = self.root_dir.as_ref().map(|root| {
             if folder.is_empty() || folder == "root" {
                 root.join(format!("{title}.md"))
@@ -409,7 +416,10 @@ ORDER BY avg_amount DESC;
             }
         });
         let initial = format!("# {title}\n\n#notes\n\n- [ ] 最初のタスク\n");
-        let note = VaultNote::from_text(id, folder, title, initial, path);
+        let mut note = VaultNote::from_text(id, folder, title, initial, path);
+        if note.path.is_some() {
+            note.saved_content = String::new();
+        }
         self.notes.push(note);
         self.active_note_idx = self.notes.len() - 1;
         self.undo = UndoStack::new(64);
@@ -440,6 +450,7 @@ ORDER BY avg_amount DESC;
         let insert_at = idx.min(self.notes.len());
         self.notes.insert(insert_at, note);
         self.active_note_idx = insert_at;
+        self.undo = UndoStack::new(64);
         self.rebuild_backlinks();
         true
     }

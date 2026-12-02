@@ -18,6 +18,7 @@ export component RealtimePlotCanvas inherits Rectangle {
     in property <string> pause-label: "Pause";
     in property <string> resume-label: "Resume";
     in property <string> reset-label: "Reset";
+    in property <length> canvas-height: 210px;
 
     callback toggle-pause();
     callback reset-clicked();
@@ -111,7 +112,7 @@ export component RealtimePlotCanvas inherits Rectangle {
 
         // Rasterized RGBA8 canvas with hover crosshair interaction
         Rectangle {
-            height: 210px;
+            height: root.canvas-height;
             border-radius: UiTokens.radius-sm;
             border-width: 1px;
             border-color: UiTokens.border-subtle;
@@ -134,7 +135,9 @@ export component RealtimePlotCanvas inherits Rectangle {
                     }
                 }
                 pointer-event(ev) => {
-                    if ev.kind == PointerEventKind.cancel {
+                    if ev.kind == PointerEventKind.move && self.width > 1px {
+                        root.hover-changed(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                    } else if ev.kind == PointerEventKind.cancel {
                         root.hover-changed(-1.0);
                     }
                 }

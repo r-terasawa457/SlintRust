@@ -210,7 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if opts.perf_probe {
-        ui.set_live_tail_active(true);
+        ui.invoke_toggle_live_tail();
     }
 
     let live_timer = Timer::default();

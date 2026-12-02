@@ -314,8 +314,12 @@ impl SlideDeck {
             return false;
         };
         if let Some(el) = slide.elements.iter_mut().find(|e| e.id == elem_id) {
-            el.width = new_w.clamp(60.0, 960.0 - el.x);
-            el.height = new_h.clamp(36.0, 540.0 - el.y);
+            let max_w = (960.0 - el.x).max(40.0);
+            let min_w = 60.0_f32.min(max_w);
+            let max_h = (540.0 - el.y).max(30.0);
+            let min_h = 36.0_f32.min(max_h);
+            el.width = new_w.clamp(min_w, max_w);
+            el.height = new_h.clamp(min_h, max_h);
             return true;
         }
         false

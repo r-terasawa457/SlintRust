@@ -37,6 +37,7 @@ export component DataStudioWindow inherits Window {
     min-width: 900px;
     min-height: 600px;
     background: UiTokens.bg-app;
+    forward-focus: root-scope;
 
     // Global shell state
     in property <string> current-language: "ja";
@@ -60,6 +61,9 @@ export component DataStudioWindow inherits Window {
     in property <[DynamicGridRow]> grid-rows;
     in property <length> total-table-width: 800px;
     in-out property <length> grid-scroll-x: 0px;
+    in-out property <int> selected-row: -1;
+    in-out property <int> grid-editing-row: -1;
+    in-out property <int> grid-editing-col: -1;
     in property <bool> can-undo-edit: false;
 
     // Quick Column Filter
@@ -99,6 +103,7 @@ export component DataStudioWindow inherits Window {
     callback column-resized(int, length);
     callback row-selected(int);
     callback cell-edit-committed(int, int, string);
+    callback cell-edit-cancelled();
     callback undo-edit-clicked();
     callback copy-selected-row-clicked();
     callback apply-filter-clicked();
@@ -122,6 +127,10 @@ export component DataStudioWindow inherits Window {
         }
     }
 
+    public function focus-root() {
+        root-scope.focus();
+    }
+
     public function focus-command-palette() {
         cmd-palette.focus-input();
     }
@@ -132,11 +141,17 @@ export component DataStudioWindow inherits Window {
 
         capture-key-pressed(ev) => {
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.open-command-palette();
+                if root.command-palette-open {
+                    root.dismiss-overlays();
+                } else {
+                    root.open-command-palette();
+                }
                 return accept;
             }
             if ev.modifiers.control && ev.text == Key.Return {
-                root.run-sql-clicked();
+                if !root.query-running && !root.command-palette-open && !root.about-open {
+                    root.run-sql-clicked();
+                }
                 return accept;
             }
             if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
@@ -440,10 +455,14 @@ export component DataStudioWindow inherits Window {
                         rows: root.grid-rows;
                         total-table-width: root.total-table-width;
                         scroll-x <=> root.grid-scroll-x;
+                        selected-row <=> root.selected-row;
+                        editing-row <=> root.grid-editing-row;
+                        editing-col <=> root.grid-editing-col;
                         sort-column-clicked(c) => { root.sort-column-clicked(c); }
                         column-resized(c, d) => { root.column-resized(c, d); }
                         row-selected(r) => { root.row-selected(r); }
                         cell-edit-committed(r, c, v) => { root.cell-edit-committed(r, c, v); }
+                        cell-edit-cancelled => { root.cell-edit-cancelled(); }
                     }
                 }
 
@@ -524,7 +543,10 @@ export component DataStudioWindow inherits Window {
                 theme-label: root.theme-label;
                 viewport-label: root.current-language == "ja" ? "JA" : "EN";
                 active-tab-label: root.active-table-name != "" ? root.active-table-name : "SQL Query";
+                show-sync-button: false;
+                show-notifications-button: false;
                 open-command-palette => { root.open-command-palette(); }
+                open-shortcuts => { root.open-command-palette(); }
                 cycle-theme => {
                     if root.theme-label == "System" {
                         root.set-theme("light");

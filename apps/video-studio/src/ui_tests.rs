@@ -1,10 +1,32 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use desktop_integration::diagnostics::DiagnosticLogger;
+use i_slint_backend_testing::ElementHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::VideoStudioWindow;
 use crate::controller::{VideoStudioController, VideoStudioServices};
+
+fn ensure_test_platform() {
+    thread_local! {
+        static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    INITIALIZED.with(|init| {
+        if !init.get() {
+            i_slint_backend_testing::init_no_event_loop();
+            init.set(true);
+        }
+    });
+}
+
+fn tick() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+}
 
 fn unique_test_dir(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -20,7 +42,7 @@ fn unique_test_dir(tag: &str) -> PathBuf {
 }
 
 fn setup_ui(tag: &str) -> (VideoStudioWindow, Rc<VideoStudioController>, PathBuf) {
-    i_slint_backend_testing::init_no_event_loop();
+    ensure_test_platform();
     let dir = unique_test_dir(tag);
     let ui = VideoStudioWindow::new().expect("window creation");
     let ctrl = VideoStudioController::attach(
@@ -33,7 +55,54 @@ fn setup_ui(tag: &str) -> (VideoStudioWindow, Rc<VideoStudioController>, PathBuf
             gpu_params: None,
         },
     );
+    ui.show().expect("show VideoStudioWindow");
+    ui.window().set_size(PhysicalSize::new(1400, 890));
+    tick();
+    ui.invoke_focus_root();
+    tick();
     (ui, ctrl, dir)
+}
+
+fn drag_line(ui: &VideoStudioWindow, from: LogicalPosition, to: LogicalPosition, steps: usize) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: from });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let p = LogicalPosition::new(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+        );
+        win.dispatch_event(WindowEvent::PointerMoved { position: p });
+        tick();
+    }
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn send_key(ui: &VideoStudioWindow, text: impl Into<SharedString>) {
+    let t = text.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+    tick();
+}
+
+fn send_chord(ui: &VideoStudioWindow, modifier: Key, key: &str) {
+    let win = ui.window();
+    let m: SharedString = modifier.into();
+    let k: SharedString = key.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    win.dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: k });
+    win.dispatch_event(WindowEvent::KeyReleased { text: m });
+    tick();
 }
 
 #[test]
@@ -79,6 +148,173 @@ fn ui_adds_clip_from_media_bin_and_toggles_theme_locale() {
 
     ui.invoke_execute_command("about".into());
     assert!(ui.get_about_open());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_pointer_drags_timeline_clip_records_undo_and_respects_lock() {
+    let (ui, _ctrl, dir) = setup_ui("pointer_drag");
+
+    // Disable snap so drag delta is exact
+    ui.invoke_toggle_snap();
+    tick();
+
+    // Find Track Lane V2 Overlay (track 0 has a single clip at start=1.5s, dur=4.0s -> x=96px)
+    let lane = ElementHandle::find_by_accessible_label(&ui, "Track Lane V2 Overlay")
+        .next()
+        .expect("Track Lane V2 Overlay should exist");
+    let lane_pos = lane.absolute_position();
+    let lane_sz = lane.size();
+
+    let clip_before = ui
+        .get_tracks()
+        .row_data(0)
+        .unwrap()
+        .clips
+        .row_data(0)
+        .unwrap();
+    let start_x_before = clip_before.x_px;
+    let start_pt = LogicalPosition::new(
+        lane_pos.x + start_x_before + 30.0,
+        lane_pos.y + lane_sz.height * 0.5,
+    );
+    let end_pt = LogicalPosition::new(start_pt.x + 128.0, start_pt.y);
+
+    // Real multi-step pointer drag (+128px = +2.0s)
+    drag_line(&ui, start_pt, end_pt, 8);
+
+    let clip_after = ui
+        .get_tracks()
+        .row_data(0)
+        .unwrap()
+        .clips
+        .row_data(0)
+        .unwrap();
+    assert!(
+        clip_after.x_px > start_x_before + 100.0,
+        "clip should move right on real pointer drag (before={}, after={})",
+        start_x_before,
+        clip_after.x_px
+    );
+    assert!(ui.get_can_undo(), "drag commit should push 1 Undo record");
+
+    // Ctrl+Z restores original position
+    send_chord(&ui, Key::Control, "z");
+    let clip_undone = ui
+        .get_tracks()
+        .row_data(0)
+        .unwrap()
+        .clips
+        .row_data(0)
+        .unwrap();
+    assert!(
+        (clip_undone.x_px - start_x_before).abs() < 1.0,
+        "Ctrl+Z should restore clip x_px (expected {}, got {})",
+        start_x_before,
+        clip_undone.x_px
+    );
+
+    // Lock track 0 -> dragging must NOT move clip
+    ui.invoke_toggle_track_lock(0);
+    tick();
+    drag_line(&ui, start_pt, end_pt, 5);
+    let clip_locked = ui
+        .get_tracks()
+        .row_data(0)
+        .unwrap()
+        .clips
+        .row_data(0)
+        .unwrap();
+    assert!(
+        (clip_locked.x_px - start_x_before).abs() < 1.0,
+        "locked track clip must not move on drag"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_ruler_scrub_zoom_playhead_sync_and_keyboard_shortcuts() {
+    let (ui, _ctrl, dir) = setup_ui("shortcuts_ruler");
+
+    // Real pointer click on Timeline Ruler seeks playhead
+    let ruler = ElementHandle::find_by_accessible_label(&ui, "Timeline Ruler")
+        .next()
+        .expect("Timeline Ruler should exist");
+    let rpos = ruler.absolute_position();
+    let rsz = ruler.size();
+    let click_p = LogicalPosition::new(rpos.x + 192.0, rpos.y + rsz.height * 0.5);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: click_p });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: click_p,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: click_p,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    assert!((ui.get_playhead_x() - 192.0).abs() < 4.0);
+
+    // Zooming must keep playhead-x synchronized
+    let old_ph = ui.get_playhead_x();
+    ui.invoke_set_zoom(128.0);
+    tick();
+    assert!(
+        (ui.get_playhead_x() - old_ph * 2.0).abs() < 6.0,
+        "playhead-x should scale with zoom (old={}, new={})",
+        old_ph,
+        ui.get_playhead_x()
+    );
+
+    // Space toggles playback
+    assert!(!ui.get_playing());
+    send_key(&ui, " ");
+    assert!(ui.get_playing());
+    send_key(&ui, " ");
+    assert!(!ui.get_playing());
+
+    // Ctrl+K opens CommandPalette and MRU execution runs displayed item (no desync)
+    send_chord(&ui, Key::Control, "k");
+    assert!(ui.get_command_palette_open());
+    assert!(ui.get_command_items().row_count() >= 12);
+    // Execute "toggle-locale" via command palette -> verify locale flips
+    let locale_idx = (0..ui.get_command_items().row_count())
+        .find(|&i| ui.get_command_items().row_data(i).unwrap().id.as_str() == "toggle-locale")
+        .expect("toggle-locale should be visible in palette");
+    ui.invoke_execute_command_index(locale_idx as i32);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "en");
+    // Reopen with Ctrl+K: index 0 is now "toggle-locale" (MRU synced!), executing index 0 flips back to "ja"
+    send_chord(&ui, Key::Control, "k");
+    assert_eq!(
+        ui.get_command_items().row_data(0).unwrap().id.as_str(),
+        "toggle-locale"
+    );
+    ui.invoke_execute_command_index(0);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "ja");
+
+    // About modal interior click must NOT dismiss modal
+    ui.set_about_open(true);
+    tick();
+    let center = LogicalPosition::new(700.0, 445.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: center });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    assert!(ui.get_about_open(), "clicking inside About card must not close it");
+
+    // Escape closes About modal
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_about_open());
 
     let _ = std::fs::remove_dir_all(dir);
 }

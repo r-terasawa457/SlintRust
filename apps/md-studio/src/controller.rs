@@ -8,11 +8,11 @@ use std::rc::Rc;
 
 use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
 use desktop_integration::diagnostics::DiagnosticLogger;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
-use crate::markdown::toggle_task_checkbox_in_source;
+use crate::markdown::{PreviewBlockKind, toggle_task_checkbox_in_source};
 use crate::vault::VaultState;
 use crate::{
     BacklinkItemView, CommandPaletteItem, MdStudioWindow, NoteListItem, OutlineItemView,
@@ -80,6 +80,7 @@ impl StudioController {
 
         let initial_lang = settings.language.clone();
         let initial_theme = settings.theme;
+        let initial_auto_save = settings.auto_save_on_change;
         let commands = build_command_registry(&vault);
 
         let state = Rc::new(RefCell::new(ControllerState {
@@ -102,6 +103,7 @@ impl StudioController {
             logger,
         }));
 
+        ui.set_auto_save_enabled(initial_auto_save);
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
         sync_vault_list(ui, &state);
@@ -286,11 +288,12 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             {
                 let mut st = state.borrow_mut();
-                let n = st.vault.notes.len() + 1;
+                let n = st.vault.next_note_seq;
                 st.vault.create_note(format!("新規メモ {n}"), "notes");
                 st.commands = build_command_registry(&st.vault);
                 st.highlighted_block = None;
             }
+            ui.set_preview_scroll_y(0.0);
             sync_vault_list(&ui, &state);
             sync_active_note(&ui, &state, true);
             refresh_command_results(&state, "");
@@ -305,6 +308,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 let mut st = state.borrow_mut();
                 let res = st.vault.delete_active_note();
                 if let Some(ref title) = res {
+                    st.highlighted_block = None;
                     st.commands = build_command_registry(&st.vault);
                     push_toast(
                         &mut st,
@@ -318,8 +322,10 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 res
             };
             if deleted_title.is_some() {
+                ui.set_preview_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
+                refresh_command_results(&state, "");
             }
         });
     }
@@ -356,7 +362,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             let next = !ui.get_auto_save_enabled();
             ui.set_auto_save_enabled(next);
-            state.borrow_mut().settings.auto_save_on_change = next;
+            let mut st = state.borrow_mut();
+            st.settings.auto_save_on_change = next;
+            let _ = save_settings_atomic(&st.settings_path, &st.settings);
         });
     }
     {
@@ -369,6 +377,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 if let Some(rec) = st.vault.undo.undo() {
                     if let Some(note) = st.vault.active_note_mut() {
                         note.update_content(rec.before);
+                        if ui.get_auto_save_enabled() && note.path.is_some() {
+                            let _ = note.save_to_disk();
+                        }
                     }
                     st.vault.rebuild_backlinks();
                     true
@@ -392,6 +403,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 if let Some(rec) = st.vault.undo.redo() {
                     if let Some(note) = st.vault.active_note_mut() {
                         note.update_content(rec.after);
+                        if ui.get_auto_save_enabled() && note.path.is_some() {
+                            let _ = note.save_to_disk();
+                        }
                     }
                     st.vault.rebuild_backlinks();
                     true
@@ -425,6 +439,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 st.vault.select_note_by_id(id.as_str())
             };
             if switched {
+                ui.set_preview_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
             }
@@ -486,6 +501,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     st.vault.undo.push("toggle-task", old, next_md.clone());
                     if let Some(note) = st.vault.active_note_mut() {
                         note.update_content(next_md);
+                        if ui.get_auto_save_enabled() && note.path.is_some() {
+                            let _ = note.save_to_disk();
+                        }
                     }
                     st.vault.rebuild_backlinks();
                     true
@@ -504,9 +522,31 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_outline_clicked(move |target_block| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            state.borrow_mut().highlighted_block = Some(target_block.max(0) as usize);
-            sync_preview_blocks(&state);
-            ui.invoke_scroll_preview_to_block(target_block);
+            if ui.get_view_mode() == 0 {
+                ui.set_view_mode(1);
+            }
+            let target = target_block.max(0) as usize;
+            let scroll_y = {
+                let mut st = state.borrow_mut();
+                let prev = st.highlighted_block;
+                st.highlighted_block = Some(target);
+                if let Some(prev_idx) = prev
+                    && prev_idx != target
+                    && let Some(mut row) = st.preview_model.row_data(prev_idx)
+                {
+                    row.highlighted = false;
+                    st.preview_model.set_row_data(prev_idx, row);
+                }
+                if let Some(mut row) = st.preview_model.row_data(target) {
+                    row.highlighted = true;
+                    st.preview_model.set_row_data(target, row);
+                }
+                st.vault
+                    .active_note()
+                    .map(|n| estimate_preview_y_px(&n.parsed.blocks, target))
+                    .unwrap_or(0.0)
+            };
+            ui.invoke_scroll_preview_to_y(scroll_y);
         });
     }
     {
@@ -521,6 +561,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     || st.vault.select_note_by_title(source_id.as_str())
             };
             if switched {
+                ui.set_preview_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
             }
@@ -531,16 +572,27 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_reload_from_disk_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let ok = {
+            let res = {
                 let mut st = state.borrow_mut();
                 let res = st.vault.active_note_mut().map(|n| n.reload_from_disk());
-                st.vault.rebuild_backlinks();
-                matches!(res, Some(Ok(())))
+                if matches!(res, Some(Ok(()))) {
+                    st.vault.undo = ui_kit::undo_stack::UndoStack::new(64);
+                    st.vault.rebuild_backlinks();
+                }
+                res
             };
-            if ok {
-                sync_vault_list(&ui, &state);
-                sync_active_note(&ui, &state, true);
-                ui.set_status_text("Reloaded note from disk".into());
+            match res {
+                Some(Ok(())) => {
+                    sync_vault_list(&ui, &state);
+                    sync_active_note(&ui, &state, true);
+                    ui.set_status_text("Reloaded note from disk".into());
+                }
+                Some(Err(err)) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(&mut st, ToastSeverity::Error, "読み込みエラー", err.clone(), "", "");
+                    ui.set_status_text(format!("Failed to reload from disk: {err}").into());
+                }
+                None => {}
             }
         });
     }
@@ -549,15 +601,23 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_keep_local_overwrite_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            {
+            let res = {
                 let mut st = state.borrow_mut();
-                if let Some(note) = st.vault.active_note_mut() {
-                    let _ = note.save_to_disk();
+                st.vault.active_note_mut().map(|n| n.save_to_disk())
+            };
+            match res {
+                Some(Ok(())) => {
+                    sync_vault_list(&ui, &state);
+                    sync_active_note(&ui, &state, false);
+                    ui.set_status_text("Kept local edits and overwrote disk file".into());
                 }
+                Some(Err(err)) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(&mut st, ToastSeverity::Error, "保存エラー", err.clone(), "", "");
+                    ui.set_status_text(format!("Overwrite failed: {err}").into());
+                }
+                None => {}
             }
-            sync_vault_list(&ui, &state);
-            sync_active_note(&ui, &state, false);
-            ui.set_status_text("Kept local edits and overwrote disk file".into());
         });
     }
     {
@@ -583,12 +643,23 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_execute_command(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let cmd_id = state.borrow().command_ids.get(idx as usize).cloned();
+            let cmd_id = if idx >= 0 {
+                state
+                    .borrow()
+                    .command_model
+                    .row_data(idx as usize)
+                    .map(|r| r.id.to_string())
+            } else {
+                None
+            };
             ui.set_command_palette_open(false);
+            let mut opened_about = false;
             if let Some(id) = cmd_id {
                 state.borrow_mut().commands.record_used(&id);
+                refresh_command_results(&state, "");
                 if let Some(note_id) = id.strip_prefix("open-note:") {
                     ui.invoke_note_selected(note_id.into());
+                    ui.invoke_focus_root();
                     return;
                 }
                 match id.as_str() {
@@ -609,9 +680,15 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                         let next = if ui.get_current_language().as_str() == "ja" { "en" } else { "ja" };
                         ui.invoke_switch_language(next.into());
                     }
-                    "open-about" => ui.set_about_open(true),
+                    "open-about" => {
+                        ui.set_about_open(true);
+                        opened_about = true;
+                    }
                     _ => {}
                 }
+            }
+            if !opened_about {
+                ui.invoke_focus_root();
             }
         });
     }
@@ -621,6 +698,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
                 ui.set_about_open(false);
+                ui.invoke_focus_root();
             }
         });
     }
@@ -644,6 +722,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 if token.as_str() == "restore-note" {
                     let ok = st.vault.restore_deleted_note();
                     if ok {
+                        st.highlighted_block = None;
                         st.commands = build_command_registry(&st.vault);
                     }
                     ok
@@ -652,8 +731,10 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 }
             };
             if restored {
+                ui.set_preview_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
+                refresh_command_results(&state, "");
             }
         });
     }
@@ -773,6 +854,32 @@ fn sync_active_note(
         st.tags_model.set_vec(tags);
     }
     sync_preview_blocks(state);
+}
+
+fn estimate_preview_y_px(blocks: &[crate::markdown::PreviewBlock], target_idx: usize) -> f32 {
+    let mut y = 0.0f32;
+    for blk in blocks.iter().take(target_idx) {
+        y += match blk.kind {
+            PreviewBlockKind::Heading1 => 46.0,
+            PreviewBlockKind::Heading2 => 38.0,
+            PreviewBlockKind::Heading3 => 28.0,
+            PreviewBlockKind::CodeBlock => {
+                let lines = blk.text.lines().count().max(1) as f32;
+                36.0 + lines * 16.0
+            }
+            PreviewBlockKind::Blockquote => {
+                let lines = blk.text.lines().count().max(1) as f32;
+                28.0 + lines * 18.0
+            }
+            PreviewBlockKind::TableHeader | PreviewBlockKind::TableRow => 34.0,
+            PreviewBlockKind::ThematicBreak => 12.0,
+            PreviewBlockKind::Paragraph | PreviewBlockKind::ListItem | PreviewBlockKind::TaskItem => {
+                let wrapped = (blk.text.chars().count() / 56 + 1) as f32;
+                12.0 + wrapped * 18.0
+            }
+        };
+    }
+    y
 }
 
 fn sync_preview_blocks(state: &Rc<RefCell<ControllerState>>) {

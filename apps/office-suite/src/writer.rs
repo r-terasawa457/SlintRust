@@ -293,7 +293,20 @@ impl WriterDocument {
                 BlockKind::Heading3 => out.push_str(&format!("### {}\n\n", b.text)),
                 BlockKind::Callout => out.push_str(&format!("> {}\n\n", b.text)),
                 BlockKind::BulletItem => out.push_str(&format!("- {}\n", b.text)),
-                BlockKind::Table => out.push_str(&format!("{}\n\n", b.text)),
+                BlockKind::Table => {
+                    let mut rows = b.text.lines().filter(|l| !l.trim().is_empty());
+                    if let Some(header) = rows.next() {
+                        let cols: Vec<&str> = header.split('|').map(str::trim).collect();
+                        out.push_str(&format!("| {} |\n", cols.join(" | ")));
+                        let sep = vec!["---"; cols.len().max(1)].join(" | ");
+                        out.push_str(&format!("| {sep} |\n"));
+                        for r in rows {
+                            let cells: Vec<&str> = r.split('|').map(str::trim).collect();
+                            out.push_str(&format!("| {} |\n", cells.join(" | ")));
+                        }
+                        out.push('\n');
+                    }
+                }
                 BlockKind::PageBreak => out.push_str("\n---\n\n"),
                 BlockKind::Paragraph => out.push_str(&format!("{}\n\n", b.text)),
             }

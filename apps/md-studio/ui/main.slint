@@ -48,6 +48,7 @@ export component MdStudioWindow inherits Window {
     min-width: 880px;
     min-height: 580px;
     background: UiTokens.bg-app;
+    forward-focus: root-scope;
 
     // Shell & global state
     in property <string> current-language: "ja";
@@ -56,6 +57,11 @@ export component MdStudioWindow inherits Window {
     in-out property <bool> sidebar-open: true;
     in property <bool> right-panel-open: true;
     in-out property <int> view-mode: 1; // 0=Edit, 1=Split, 2=Preview
+    changed view-mode => {
+        if !root.command-palette-open && !root.about-open {
+            root-scope.focus();
+        }
+    }
     in-out property <length> preview-scroll-y: 0px;
 
     // Vault notes & search
@@ -125,8 +131,16 @@ export component MdStudioWindow inherits Window {
         cmd-palette.focus-input();
     }
 
+    public function focus-root() {
+        root-scope.focus();
+    }
+
     public function scroll-preview-to-block(block-idx: int) {
         root.preview-scroll-y = -max(0px, block-idx * 42px);
+    }
+
+    public function scroll-preview-to-y(y: length) {
+        root.preview-scroll-y = -max(0px, y);
     }
 
     // Wall 5 solution: Strict IME-safe shortcut routing!
@@ -138,8 +152,19 @@ export component MdStudioWindow inherits Window {
 
         capture-key-pressed(ev) => {
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.open-command-palette();
+                if root.command-palette-open {
+                    root.dismiss-overlays();
+                } else {
+                    root.open-command-palette();
+                }
                 return accept;
+            }
+            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
+                root.dismiss-overlays();
+                return accept;
+            }
+            if root.command-palette-open || root.about-open {
+                return reject;
             }
             if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
                 root.save-note-clicked();
@@ -159,10 +184,6 @@ export component MdStudioWindow inherits Window {
             }
             if ev.modifiers.control && ev.text == "3" {
                 root.view-mode = 2;
-                return accept;
-            }
-            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
-                root.dismiss-overlays();
                 return accept;
             }
             return reject;
@@ -769,7 +790,10 @@ export component MdStudioWindow inherits Window {
                 theme-label: root.theme-label;
                 viewport-label: root.current-language == "ja" ? "JA" : "EN";
                 active-tab-label: root.stats-text;
+                show-notifications-button: false;
+                show-sync-button: false;
                 open-command-palette => { root.open-command-palette(); }
+                open-shortcuts => { root.open-command-palette(); }
                 cycle-theme => {
                     if root.theme-label == "System" {
                         root.set-theme("light");
@@ -802,7 +826,10 @@ export component MdStudioWindow inherits Window {
             background: UiTokens.scrim;
 
             TouchArea {
-                clicked => { root.about-open = false; }
+                clicked => {
+                    root.about-open = false;
+                    root-scope.focus();
+                }
             }
 
             Rectangle {
@@ -832,7 +859,10 @@ export component MdStudioWindow inherits Window {
                         }
                         Button {
                             text: "×";
-                            clicked => { root.about-open = false; }
+                            clicked => {
+                                root.about-open = false;
+                                root-scope.focus();
+                            }
                         }
                     }
 

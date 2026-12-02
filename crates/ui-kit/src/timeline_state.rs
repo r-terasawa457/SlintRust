@@ -287,6 +287,9 @@ impl TimelineState {
 
     pub fn add_clip(&mut self, mut clip: TimelineClip) -> Option<u64> {
         let track = self.tracks.get_mut(clip.track_id)?;
+        if track.locked {
+            return None;
+        }
         let id = self.next_clip_id;
         self.next_clip_id += 1;
         clip.id = id;
@@ -410,14 +413,14 @@ impl TimelineState {
             .collect();
 
         for (o_start, o_end) in &others {
-            let overlaps = candidate < *o_end && (candidate + duration) > *o_start;
+            let overlaps = candidate < *o_end - 1e-6 && (candidate + duration) > *o_start + 1e-6;
             if overlaps {
                 let push_left = (o_start - duration).max(0.0);
                 let push_right = *o_end;
                 let left_fits = push_left + duration <= *o_start + 1e-6
                     && !others
                         .iter()
-                        .any(|(s, e)| push_left < *e && push_left + duration > *s);
+                        .any(|(s, e)| push_left < *e - 1e-6 && push_left + duration > *s + 1e-6);
                 if left_fits && (candidate - push_left).abs() < (push_right - candidate).abs() {
                     candidate = push_left;
                 } else {
@@ -454,8 +457,14 @@ impl TimelineState {
         let old_end = clip.end_sec();
         let min_start = prev_end;
         let max_start = old_end - MIN_CLIP_DURATION_SEC;
+        if min_start > max_start {
+            return false;
+        }
         let new_start = (old_start + delta_sec).clamp(min_start, max_start);
         let applied = new_start - old_start;
+        if applied.abs() < 1e-6 {
+            return false;
+        }
         clip.start_sec = new_start;
         clip.duration_sec = (old_end - new_start).max(MIN_CLIP_DURATION_SEC);
         clip.source_offset_sec = (clip.source_offset_sec + applied).max(0.0);
@@ -478,8 +487,16 @@ impl TimelineState {
             .unwrap_or(f64::INFINITY);
 
         let clip = &mut self.tracks[track_id].clips[clip_idx];
-        let max_dur = (next_start - clip.start_sec).max(MIN_CLIP_DURATION_SEC);
-        clip.duration_sec = (clip.duration_sec + delta_sec).clamp(MIN_CLIP_DURATION_SEC, max_dur);
+        let max_dur = next_start - clip.start_sec;
+        if max_dur < MIN_CLIP_DURATION_SEC {
+            return false;
+        }
+        let old_dur = clip.duration_sec;
+        let new_dur = (old_dur + delta_sec).clamp(MIN_CLIP_DURATION_SEC, max_dur);
+        if (new_dur - old_dur).abs() < 1e-6 {
+            return false;
+        }
+        clip.duration_sec = new_dur;
         true
     }
 
@@ -553,6 +570,8 @@ impl TimelineState {
         if self.selected_clip_id == Some(clip_id) {
             self.selected_clip_id = None;
         }
+        let ph = self.playhead_sec;
+        self.set_playhead(ph);
         true
     }
 
@@ -634,11 +653,12 @@ impl TimelineState {
 
 /// Format seconds into `MM:SS.ff` timecode.
 pub fn format_timecode(sec: f64, fps: f64) -> String {
-    let clamped = sec.max(0.0);
-    let mins = (clamped / 60.0).floor() as u64;
-    let secs = (clamped % 60.0).floor() as u64;
-    let frac = clamped - clamped.floor();
-    let frame = (frac * fps.max(1.0)).floor() as u64;
+    let fps_i = fps.max(1.0).round() as u64;
+    let total_frames = (sec.max(0.0) * fps.max(1.0)).round() as u64;
+    let total_secs = total_frames / fps_i;
+    let frame = total_frames % fps_i;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}.{frame:02}")
 }
 
@@ -722,5 +742,39 @@ mod tests {
         tl.toggle_track_mute(a1);
         let active_muted = tl.active_clips_at(0.5);
         assert_eq!(active_muted.len(), 1);
+    }
+
+    #[test]
+    fn move_clip_fp_snap_does_not_teleport_and_locked_add_rejected() {
+        let mut tl = TimelineState::new(30.0);
+        let v1 = tl.add_track("V1", TrackKind::Video);
+        let c1 = tl.add_clip(sample_clip(v1, "Left", 0.0, 1.2)).unwrap();
+        let _c2 = tl.add_clip(sample_clip(v1, "Right", 5.1, 2.0)).unwrap();
+
+        // 5.1 - 1.2 = 3.9000000000000004 -> + 1.2 = 5.1000000000000005 (1 ULP > 5.1)
+        assert!(tl.move_clip(c1, 3.88));
+        let moved = tl.find_clip(c1).unwrap();
+        assert!(
+            (moved.start_sec - 3.9).abs() < 1e-4,
+            "clip should snap to 3.9 without teleporting past neighbor (got {})",
+            moved.start_sec
+        );
+
+        // Clamped trim returns false
+        let c3 = tl.add_clip(sample_clip(v1, "Tiny", 10.0, MIN_CLIP_DURATION_SEC)).unwrap();
+        assert!(!tl.trim_clip_left(c3, 0.5));
+        assert!(!tl.trim_clip_right(c3, -0.5));
+
+        // Delete re-clamps playhead
+        tl.set_playhead(10.2);
+        assert!(tl.delete_clip(c3));
+        assert!(tl.playhead_sec <= tl.total_duration_sec() + 1e-6);
+
+        // Locked track rejects add_clip
+        tl.toggle_track_lock(v1);
+        assert!(tl.add_clip(sample_clip(v1, "Blocked", 12.0, 1.0)).is_none());
+
+        // Timecode rounding avoids 00:00.29 drift
+        assert_eq!(format_timecode(30.0 * (1.0 / 30.0) - 1e-9, 30.0), "00:01.00");
     }
 }

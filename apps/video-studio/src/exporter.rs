@@ -126,8 +126,15 @@ pub fn export_wav_mixdown(
     timeline: &TimelineState,
     out_path: &Path,
     sample_rate: u32,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<usize, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Render cancelled by user".into());
+    }
     let samples = render_audio_mix_stereo_i16(timeline, sample_rate);
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Render cancelled by user".into());
+    }
     let data_bytes = (samples.len() * 2) as u32;
     let file = File::create(out_path).map_err(|e| format!("WAV create error: {e}"))?;
     let mut w = BufWriter::new(file);
@@ -188,7 +195,7 @@ mod tests {
         let _ = fs::remove_file(&gif_path);
 
         let wav_path = std::env::temp_dir().join(format!("slintrust_vid_test_{}.wav", std::process::id()));
-        let sample_frames = export_wav_mixdown(&tl, &wav_path, 16_000).expect("wav export should succeed");
+        let sample_frames = export_wav_mixdown(&tl, &wav_path, 16_000, &cancel).expect("wav export should succeed");
         assert_eq!(sample_frames, 16_000);
         let wav_bytes = fs::read(&wav_path).unwrap();
         assert!(wav_bytes.starts_with(b"RIFF"));
