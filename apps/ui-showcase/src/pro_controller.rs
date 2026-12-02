@@ -1,9 +1,13 @@
 //! Phase 4-2c controller module: Toast/Notification Center, DnD Reorder/Kanban + Undo, and Pro Tools (100k Log, Diff, Charts, PropertyGrid).
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use slint::{ComponentHandle, DataTransfer, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{
+    ComponentHandle, DataTransfer, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    Timer, TimerMode, VecModel,
+};
 use ui_kit::kanban_state::{KanbanCard, KanbanState, ReorderItem, ReorderableListState};
 use ui_kit::pro_models::{DiffModelState, LogBufferState, LogLevel, PropertyGridState};
 use ui_kit::toast_manager::{ToastEntry, ToastManager, ToastSeverity};
@@ -15,6 +19,10 @@ use crate::{
     ToastItemData, UnifiedDiffItem,
 };
 
+thread_local! {
+    static ACTIVE_PRO_STATE: RefCell<Option<Weak<RefCell<ProState>>>> = const { RefCell::new(None) };
+}
+
 const SYNC_STATES: &[&str] = &["saved", "saving", "dirty", "offline"];
 
 struct DeletedReorderItem {
@@ -24,6 +32,7 @@ struct DeletedReorderItem {
 
 struct ProState {
     toasts: ToastManager,
+    toast_timer: Timer,
     sync_index: usize,
     last_deleted: Option<DeletedReorderItem>,
 
@@ -120,6 +129,7 @@ impl ProController {
 
         let state = Rc::new(RefCell::new(ProState {
             toasts,
+            toast_timer: Timer::default(),
             sync_index: 0,
             last_deleted: None,
             reorder: ReorderableListState::from_sample(),
@@ -136,6 +146,10 @@ impl ProController {
             done_model,
             prop_model,
         }));
+
+        ACTIVE_PRO_STATE.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::downgrade(&state));
+        });
 
         // Register callbacks BEFORE populating models so DragArea.data bindings never cache empty payloads.
         wire_pro_callbacks(ui, &state);
@@ -269,6 +283,13 @@ fn wire_pro_callbacks(ui: &ShowcaseWindow, state: &Rc<RefCell<ProState>>) {
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&ui, &st);
+        });
+    }
+
+    {
+        let state = state.clone();
+        ui.on_toast_hover_changed(move |paused| {
+            state.borrow_mut().toasts.set_paused(paused);
         });
     }
 
@@ -560,6 +581,29 @@ fn sync_toasts(ui: &ShowcaseWindow, st: &ProState) {
             .collect::<Vec<_>>(),
     );
     ui.set_unread_notifications(st.toasts.unread_count() as i32);
+    if st.toasts.has_active() {
+        if !st.toast_timer.running() {
+            let ui_weak = ui.as_weak();
+            st.toast_timer
+                .start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                    let Some(ui) = ui_weak.upgrade() else { return };
+                    let Some(st_rc) = ACTIVE_PRO_STATE
+                        .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                    else {
+                        return;
+                    };
+                    let mut st = st_rc.borrow_mut();
+                    if st.toasts.tick(500) {
+                        sync_toasts(&ui, &st);
+                    }
+                    if !st.toasts.has_active() {
+                        st.toast_timer.stop();
+                    }
+                });
+        }
+    } else if st.toast_timer.running() {
+        st.toast_timer.stop();
+    }
 }
 
 fn to_kanban_item(c: &KanbanCard) -> KanbanCardItem {

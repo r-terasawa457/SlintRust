@@ -242,6 +242,13 @@ pub struct ActiveClipSample {
     pub transition_progress: f32,
 }
 
+/// Result of a clip move or trim operation, including the snapped guide time if any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapEditResult {
+    pub changed: bool,
+    pub snap_guide_sec: Option<f64>,
+}
+
 /// Multi-track nonlinear timeline controller.
 #[derive(Debug, Clone)]
 pub struct TimelineState {
@@ -251,6 +258,7 @@ pub struct TimelineState {
     pub scroll_x_sec: f64,
     pub snap_enabled: bool,
     pub selected_clip_id: Option<u64>,
+    pub selected_clip_ids: Vec<u64>,
     pub fps: f64,
     next_clip_id: u64,
 }
@@ -267,9 +275,39 @@ impl TimelineState {
             scroll_x_sec: 0.0,
             snap_enabled: true,
             selected_clip_id: None,
+            selected_clip_ids: Vec::new(),
             fps: fps.max(1.0),
             next_clip_id: 1,
         }
+    }
+
+    pub fn select_clip(&mut self, clip_id: Option<u64>) {
+        self.selected_clip_id = clip_id;
+        self.selected_clip_ids.clear();
+        if let Some(id) = clip_id {
+            self.selected_clip_ids.push(id);
+        }
+    }
+
+    pub fn toggle_select_clip(&mut self, clip_id: u64) {
+        if let Some(pos) = self.selected_clip_ids.iter().position(|&id| id == clip_id) {
+            self.selected_clip_ids.remove(pos);
+            if self.selected_clip_id == Some(clip_id) {
+                self.selected_clip_id = self.selected_clip_ids.last().copied();
+            }
+        } else {
+            self.selected_clip_ids.push(clip_id);
+            self.selected_clip_id = Some(clip_id);
+        }
+    }
+
+    pub fn is_clip_selected(&self, clip_id: u64) -> bool {
+        self.selected_clip_id == Some(clip_id) || self.selected_clip_ids.contains(&clip_id)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_clip_id = None;
+        self.selected_clip_ids.clear();
     }
 
     pub fn add_track(&mut self, name: impl Into<String>, kind: TrackKind) -> usize {
@@ -283,6 +321,42 @@ impl TimelineState {
             clips: Vec::new(),
         });
         id
+    }
+
+    pub fn remove_track(&mut self, track_id: usize) -> bool {
+        if track_id >= self.tracks.len() || self.tracks.len() <= 1 {
+            return false;
+        }
+        let removed = self.tracks.remove(track_id);
+        for c in &removed.clips {
+            self.selected_clip_ids.retain(|&id| id != c.id);
+            if self.selected_clip_id == Some(c.id) {
+                self.selected_clip_id = self.selected_clip_ids.last().copied();
+            }
+        }
+        self.reindex_tracks();
+        let ph = self.playhead_sec;
+        self.set_playhead(ph);
+        true
+    }
+
+    pub fn move_track(&mut self, from_idx: usize, to_idx: usize) -> bool {
+        if from_idx >= self.tracks.len() || to_idx >= self.tracks.len() || from_idx == to_idx {
+            return false;
+        }
+        let tr = self.tracks.remove(from_idx);
+        self.tracks.insert(to_idx, tr);
+        self.reindex_tracks();
+        true
+    }
+
+    fn reindex_tracks(&mut self) {
+        for (idx, tr) in self.tracks.iter_mut().enumerate() {
+            tr.id = idx;
+            for clip in &mut tr.clips {
+                clip.track_id = idx;
+            }
+        }
     }
 
     pub fn add_clip(&mut self, mut clip: TimelineClip) -> Option<u64> {
@@ -361,50 +435,99 @@ impl TimelineState {
         }
     }
 
+    fn collect_snap_targets(&self, exclude_clip_id: u64) -> Vec<f64> {
+        let mut targets = vec![0.0, self.playhead_sec];
+        for tr in &self.tracks {
+            for c in &tr.clips {
+                if c.id != exclude_clip_id {
+                    targets.push(c.start_sec);
+                    targets.push(c.end_sec());
+                }
+            }
+        }
+        targets
+    }
+
+    /// Iteratively pushes a candidate `[candidate, candidate + duration]` interval out of
+    /// any overlapping neighbor intervals on the same track.
+    fn resolve_non_overlap(mut candidate: f64, duration: f64, others: &[(f64, f64)]) -> f64 {
+        let mut sorted: Vec<(f64, f64)> = others.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let max_iters = sorted.len() + 2;
+        for _ in 0..max_iters {
+            let mut moved = false;
+            for &(o_start, o_end) in &sorted {
+                let overlaps = candidate < o_end - 1e-6 && (candidate + duration) > o_start + 1e-6;
+                if overlaps {
+                    let push_left = (o_start - duration).max(0.0);
+                    let push_right = o_end;
+                    let left_fits = push_left + duration <= o_start + 1e-6
+                        && !sorted
+                            .iter()
+                            .any(|&(s, e)| push_left < e - 1e-6 && push_left + duration > s + 1e-6);
+                    if left_fits && (candidate - push_left).abs() < (push_right - candidate).abs() {
+                        candidate = push_left;
+                    } else {
+                        candidate = push_right;
+                    }
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        candidate.max(0.0)
+    }
+
     /// Move a clip horizontally on its track with optional snapping and non-overlap clamping.
     pub fn move_clip(&mut self, clip_id: u64, requested_start_sec: f64) -> bool {
+        self.move_clip_snapped(clip_id, requested_start_sec).changed
+    }
+
+    /// Move a clip horizontally and return whether it succeeded plus any active snap guide time.
+    pub fn move_clip_snapped(&mut self, clip_id: u64, requested_start_sec: f64) -> SnapEditResult {
         let Some((track_id, clip_idx)) = self.locate_clip(clip_id) else {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         };
         if self.tracks[track_id].locked {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
 
         let duration = self.tracks[track_id].clips[clip_idx].duration_sec;
         let mut candidate = requested_start_sec.max(0.0);
+        let mut snap_guide_sec = None;
 
         if self.snap_enabled {
             let threshold_sec = (SNAP_THRESHOLD_PX / self.px_per_sec.max(1.0)) as f64;
             let mut best_dist = threshold_sec;
             let mut snapped = candidate;
 
-            // Collect snap targets: playhead + all other clip start/end edges.
-            let mut targets = vec![0.0, self.playhead_sec];
-            for tr in &self.tracks {
-                for c in &tr.clips {
-                    if c.id != clip_id {
-                        targets.push(c.start_sec);
-                        targets.push(c.end_sec());
-                    }
-                }
-            }
-
-            for target in targets {
+            for target in self.collect_snap_targets(clip_id) {
                 let d_start = (candidate - target).abs();
                 if d_start < best_dist {
                     best_dist = d_start;
                     snapped = target;
+                    snap_guide_sec = Some(target);
                 }
                 let d_end = ((candidate + duration) - target).abs();
                 if d_end < best_dist {
                     best_dist = d_end;
                     snapped = (target - duration).max(0.0);
+                    snap_guide_sec = Some(target);
                 }
             }
             candidate = snapped;
         }
 
-        // Clamp against neighboring clips on the same track to prevent overlap.
         let others: Vec<(f64, f64)> = self.tracks[track_id]
             .clips
             .iter()
@@ -412,38 +535,79 @@ impl TimelineState {
             .map(|c| (c.start_sec, c.end_sec()))
             .collect();
 
-        for (o_start, o_end) in &others {
-            let overlaps = candidate < *o_end - 1e-6 && (candidate + duration) > *o_start + 1e-6;
-            if overlaps {
-                let push_left = (o_start - duration).max(0.0);
-                let push_right = *o_end;
-                let left_fits = push_left + duration <= *o_start + 1e-6
-                    && !others
-                        .iter()
-                        .any(|(s, e)| push_left < *e - 1e-6 && push_left + duration > *s + 1e-6);
-                if left_fits && (candidate - push_left).abs() < (push_right - candidate).abs() {
-                    candidate = push_left;
-                } else {
-                    candidate = push_right;
-                }
-            }
+        let resolved = Self::resolve_non_overlap(candidate, duration, &others);
+        if (resolved - candidate).abs() > 1e-4 {
+            snap_guide_sec = None;
         }
 
         let track = &mut self.tracks[track_id];
-        track.clips[clip_idx].start_sec = candidate.max(0.0);
+        track.clips[clip_idx].start_sec = resolved;
         track
             .clips
             .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        true
+        SnapEditResult {
+            changed: true,
+            snap_guide_sec,
+        }
+    }
+
+    /// Move a clip to another unlocked track of the same [`TrackKind`].
+    pub fn move_clip_to_track(
+        &mut self,
+        clip_id: u64,
+        target_track_id: usize,
+        requested_start_sec: f64,
+    ) -> SnapEditResult {
+        let Some((src_track_id, clip_idx)) = self.locate_clip(clip_id) else {
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
+        };
+        if target_track_id >= self.tracks.len() {
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
+        }
+        if src_track_id == target_track_id {
+            return self.move_clip_snapped(clip_id, requested_start_sec);
+        }
+        if self.tracks[src_track_id].locked
+            || self.tracks[target_track_id].locked
+            || self.tracks[src_track_id].kind != self.tracks[target_track_id].kind
+        {
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
+        }
+
+        let mut clip = self.tracks[src_track_id].clips.remove(clip_idx);
+        clip.track_id = target_track_id;
+        clip.start_sec = requested_start_sec.max(0.0);
+        self.tracks[target_track_id].clips.push(clip);
+        self.move_clip_snapped(clip_id, requested_start_sec)
     }
 
     /// Trim the left edge of a clip by `delta_sec` (positive shortens from left, negative extends left).
     pub fn trim_clip_left(&mut self, clip_id: u64, delta_sec: f64) -> bool {
+        self.trim_clip_left_snapped(clip_id, delta_sec).changed
+    }
+
+    /// Trim the left edge with optional snapping and `source_offset_sec >= 0` protection.
+    pub fn trim_clip_left_snapped(&mut self, clip_id: u64, delta_sec: f64) -> SnapEditResult {
         let Some((track_id, clip_idx)) = self.locate_clip(clip_id) else {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         };
         if self.tracks[track_id].locked {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
 
         let prev_end = if clip_idx > 0 {
@@ -452,32 +616,75 @@ impl TimelineState {
             0.0
         };
 
+        let targets = if self.snap_enabled {
+            self.collect_snap_targets(clip_id)
+        } else {
+            Vec::new()
+        };
+        let threshold_sec = (SNAP_THRESHOLD_PX / self.px_per_sec.max(1.0)) as f64;
+
         let clip = &mut self.tracks[track_id].clips[clip_idx];
         let old_start = clip.start_sec;
         let old_end = clip.end_sec();
-        let min_start = prev_end;
+        // Extending left must never push `source_offset_sec` below 0.0.
+        let min_start = prev_end.max(old_start - clip.source_offset_sec);
         let max_start = old_end - MIN_CLIP_DURATION_SEC;
-        if min_start > max_start {
-            return false;
+        if min_start > max_start + 1e-9 {
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
-        let new_start = (old_start + delta_sec).clamp(min_start, max_start);
+
+        let mut desired = old_start + delta_sec;
+        let mut snap_guide_sec = None;
+        if !targets.is_empty() {
+            let mut best_dist = threshold_sec;
+            for target in targets {
+                let d = (desired - target).abs();
+                if d < best_dist && target >= min_start - 1e-6 && target <= max_start + 1e-6 {
+                    best_dist = d;
+                    desired = target;
+                    snap_guide_sec = Some(target);
+                }
+            }
+        }
+
+        let new_start = desired.clamp(min_start, max_start);
         let applied = new_start - old_start;
         if applied.abs() < 1e-6 {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
         clip.start_sec = new_start;
         clip.duration_sec = (old_end - new_start).max(MIN_CLIP_DURATION_SEC);
         clip.source_offset_sec = (clip.source_offset_sec + applied).max(0.0);
-        true
+        SnapEditResult {
+            changed: true,
+            snap_guide_sec,
+        }
     }
 
     /// Trim the right edge of a clip by `delta_sec` (positive lengthens, negative shortens).
     pub fn trim_clip_right(&mut self, clip_id: u64, delta_sec: f64) -> bool {
+        self.trim_clip_right_snapped(clip_id, delta_sec).changed
+    }
+
+    /// Trim the right edge with optional snapping and snap-guide feedback.
+    pub fn trim_clip_right_snapped(&mut self, clip_id: u64, delta_sec: f64) -> SnapEditResult {
         let Some((track_id, clip_idx)) = self.locate_clip(clip_id) else {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         };
         if self.tracks[track_id].locked {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
 
         let next_start = self.tracks[track_id]
@@ -486,18 +693,49 @@ impl TimelineState {
             .map(|c| c.start_sec)
             .unwrap_or(f64::INFINITY);
 
+        let targets = if self.snap_enabled {
+            self.collect_snap_targets(clip_id)
+        } else {
+            Vec::new()
+        };
+        let threshold_sec = (SNAP_THRESHOLD_PX / self.px_per_sec.max(1.0)) as f64;
+
         let clip = &mut self.tracks[track_id].clips[clip_idx];
         let max_dur = next_start - clip.start_sec;
         if max_dur < MIN_CLIP_DURATION_SEC {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
         let old_dur = clip.duration_sec;
-        let new_dur = (old_dur + delta_sec).clamp(MIN_CLIP_DURATION_SEC, max_dur);
+        let mut desired_end = clip.start_sec + old_dur + delta_sec;
+        let mut snap_guide_sec = None;
+        if !targets.is_empty() {
+            let min_end = clip.start_sec + MIN_CLIP_DURATION_SEC;
+            let mut best_dist = threshold_sec;
+            for target in targets {
+                let d = (desired_end - target).abs();
+                if d < best_dist && target >= min_end - 1e-6 && target <= next_start + 1e-6 {
+                    best_dist = d;
+                    desired_end = target;
+                    snap_guide_sec = Some(target);
+                }
+            }
+        }
+
+        let new_dur = (desired_end - clip.start_sec).clamp(MIN_CLIP_DURATION_SEC, max_dur);
         if (new_dur - old_dur).abs() < 1e-6 {
-            return false;
+            return SnapEditResult {
+                changed: false,
+                snap_guide_sec: None,
+            };
         }
         clip.duration_sec = new_dur;
-        true
+        SnapEditResult {
+            changed: true,
+            snap_guide_sec,
+        }
     }
 
     /// Split the selected clip at the current `playhead_sec`, returning the new right-half clip ID.
@@ -567,8 +805,31 @@ impl TimelineState {
             return false;
         }
         self.tracks[track_id].clips.remove(clip_idx);
+        self.selected_clip_ids.retain(|&id| id != clip_id);
         if self.selected_clip_id == Some(clip_id) {
-            self.selected_clip_id = None;
+            self.selected_clip_id = self.selected_clip_ids.last().copied();
+        }
+        let ph = self.playhead_sec;
+        self.set_playhead(ph);
+        true
+    }
+
+    /// Delete a clip and shift all subsequent clips on the same track left by its duration.
+    pub fn ripple_delete_clip(&mut self, clip_id: u64) -> bool {
+        let Some((track_id, clip_idx)) = self.locate_clip(clip_id) else {
+            return false;
+        };
+        if self.tracks[track_id].locked {
+            return false;
+        }
+        let removed = self.tracks[track_id].clips.remove(clip_idx);
+        let shift = removed.duration_sec;
+        for clip in &mut self.tracks[track_id].clips[clip_idx..] {
+            clip.start_sec = (clip.start_sec - shift).max(0.0);
+        }
+        self.selected_clip_ids.retain(|&id| id != clip_id);
+        if self.selected_clip_id == Some(clip_id) {
+            self.selected_clip_id = self.selected_clip_ids.last().copied();
         }
         let ph = self.playhead_sec;
         self.set_playhead(ph);
@@ -776,5 +1037,59 @@ mod tests {
 
         // Timecode rounding avoids 00:00.29 drift
         assert_eq!(format_timecode(30.0 * (1.0 / 30.0) - 1e-9, 30.0), "00:01.00");
+    }
+
+    #[test]
+    fn wave1_timeline_extensions_snap_ripple_multiselect_and_track_ops() {
+        let mut tl = TimelineState::new(30.0);
+        let v1 = tl.add_track("V1", TrackKind::Video);
+        let v2 = tl.add_track("V2", TrackKind::Video);
+        let a1 = tl.add_track("A1", TrackKind::Audio);
+
+        let c1 = tl.add_clip(sample_clip(v1, "A", 0.0, 2.0)).unwrap();
+        let c2 = tl.add_clip(sample_clip(v1, "B", 2.0, 2.0)).unwrap();
+        let c3 = tl.add_clip(sample_clip(v1, "C", 4.0, 2.0)).unwrap();
+
+        // Iterative non-overlap resolution: moving c3 onto c1 [0..2] must push past c2 [2..4] to >= 4.0
+        let res = tl.move_clip_snapped(c3, 1.5);
+        assert!(res.changed);
+        assert!(tl.find_clip(c3).unwrap().start_sec >= 4.0 - 1e-6);
+
+        // Left trim extension must not push source_offset_sec below 0
+        assert!(!tl.trim_clip_left(c1, -1.0));
+        assert_eq!(tl.find_clip(c1).unwrap().source_offset_sec, 0.0);
+
+        // Trim right with snap to playhead
+        tl.playhead_sec = 7.0;
+        let trim_res = tl.trim_clip_right_snapped(c3, 0.95);
+        assert!(trim_res.changed);
+        assert_eq!(trim_res.snap_guide_sec, Some(7.0));
+        assert!((tl.find_clip(c3).unwrap().end_sec() - 7.0).abs() < 1e-6);
+
+        // Multi-select
+        tl.select_clip(Some(c1));
+        tl.toggle_select_clip(c2);
+        assert!(tl.is_clip_selected(c1));
+        assert!(tl.is_clip_selected(c2));
+        tl.toggle_select_clip(c1);
+        assert!(!tl.is_clip_selected(c1));
+        assert_eq!(tl.selected_clip_id, Some(c2));
+
+        // Ripple delete c2 removes 2.0s and shifts c3 left by 2.0s
+        let c3_start_before = tl.find_clip(c3).unwrap().start_sec;
+        assert!(tl.ripple_delete_clip(c2));
+        assert!((tl.find_clip(c3).unwrap().start_sec - (c3_start_before - 2.0)).abs() < 1e-6);
+
+        // Cross-track move: V1 -> V2 allowed, V1 -> A1 rejected
+        assert!(!tl.move_clip_to_track(c3, a1, 1.0).changed);
+        assert!(tl.move_clip_to_track(c3, v2, 1.0).changed);
+        assert_eq!(tl.find_clip(c3).unwrap().track_id, v2);
+
+        // Track reorder & remove
+        assert!(tl.move_track(v2, 0));
+        assert_eq!(tl.tracks[0].name, "V2");
+        assert_eq!(tl.find_clip(c3).unwrap().track_id, 0);
+        assert!(tl.remove_track(2)); // remove A1
+        assert_eq!(tl.tracks.len(), 2);
     }
 }

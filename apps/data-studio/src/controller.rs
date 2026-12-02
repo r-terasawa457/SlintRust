@@ -3,16 +3,22 @@
 //! column histograms, Command Palette, and i18n.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::clipboard::ClipboardBackend;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use rusqlite::{Connection, InterruptHandle};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString,
+    Timer, TimerMode, VecModel,
+};
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::dynamic_table::{CellValue, ColumnFilter, DynamicTableState, FilterOperator};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
@@ -25,7 +31,7 @@ use crate::db::{
 use crate::lazy_model::LazyDynamicTableModel;
 use crate::{
     BarChartItem, CommandPaletteItem, DataStudioWindow, DynamicColumnHeader, QueryHistoryItem,
-    SchemaTableItem, ToastItemData,
+    SchemaTableItem, ShortcutRowItem, ToastItemData, UiTokens,
 };
 
 pub struct DataStudioServices {
@@ -50,8 +56,11 @@ struct ControllerState {
     history_model: Rc<VecModel<QueryHistoryItem>>,
     history: Vec<QueryHistoryEntry>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
+    shortcut_model: Rc<VecModel<ShortcutRowItem>>,
     toast_model: Rc<VecModel<ToastItemData>>,
     toasts: ToastManager,
+    toast_timer: Timer,
+    force_close: bool,
     commands: CommandRegistry,
     command_ids: Vec<String>,
     clipboard: Arc<dyn ClipboardBackend>,
@@ -79,7 +88,13 @@ impl DataStudioController {
         let histogram_model = Rc::new(VecModel::default());
         let history_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
+        let shortcut_model = Rc::new(VecModel::default());
         let toast_model = Rc::new(VecModel::default());
+
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_left_pane_width(settings.pane_width_or("left", 236.0, 160.0, 460.0));
+        ui.set_right_pane_width(settings.pane_width_or("right", 272.0, 200.0, 480.0));
+        ui.set_sql_pane_height(settings.pane_width_or("sql", 118.0, 80.0, 360.0));
 
         ui.set_grid_rows(ModelRc::from(lazy_model.clone()));
         ui.set_schema_tables(ModelRc::from(schema_model.clone()));
@@ -88,6 +103,7 @@ impl DataStudioController {
         ui.set_histogram_bars(ModelRc::from(histogram_model.clone()));
         ui.set_query_history(ModelRc::from(history_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
+        ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
 
         let mut logger = services.logger;
@@ -96,6 +112,7 @@ impl DataStudioController {
         let initial_lang = settings.language.clone();
         let initial_theme = settings.theme;
         let commands = build_command_registry();
+        sync_shortcut_items(&commands, &shortcut_model);
 
         let state = Rc::new(RefCell::new(ControllerState {
             settings,
@@ -112,8 +129,11 @@ impl DataStudioController {
             history_model,
             history: Vec::new(),
             command_model,
+            shortcut_model,
             toast_model,
             toasts: ToastManager::new(),
+            toast_timer: Timer::default(),
+            force_close: false,
             commands,
             command_ids: Vec::new(),
             clipboard: services.clipboard,
@@ -143,6 +163,65 @@ impl DataStudioController {
     pub fn select_table_direct(&self, ui: &DataStudioWindow, name: &str) {
         load_table_by_name(ui, &self.state, name);
     }
+
+    pub fn restore_window_size(&self, ui: &DataStudioWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        let st = self.state.borrow();
+        st.table.borrow().dirty_count() > 0
+    }
+
+    pub fn request_close(&self, ui: &DataStudioWindow) -> CloseRequestResponse {
+        let should_prompt = !self.state.borrow().force_close && self.has_unsaved_changes();
+        if should_prompt {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
+    }
+}
+
+fn sync_shortcut_items(commands: &CommandRegistry, model: &Rc<VecModel<ShortcutRowItem>>) {
+    let mut rows = Vec::new();
+    for (cat, entries) in commands.grouped_shortcuts() {
+        for e in entries {
+            rows.push(ShortcutRowItem {
+                category: cat.clone().into(),
+                title: e.title.into(),
+                shortcut: e.shortcut.into(),
+            });
+        }
+    }
+    model.set_vec(rows);
+}
+
+fn persist_layout_settings(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let sf = ui.window().scale_factor().max(0.5);
+    let phys = ui.window().size();
+    let mut st = state.borrow_mut();
+    st.settings
+        .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+    st.settings
+        .set_pane_width("left", ui.get_left_pane_width(), 160.0, 460.0);
+    st.settings
+        .set_pane_width("right", ui.get_right_pane_width(), 200.0, 480.0);
+    st.settings
+        .set_pane_width("sql", ui.get_sql_pane_height(), 80.0, 360.0);
+    let _ = save_settings_atomic(&st.settings_path, &st.settings);
+}
+
+fn build_async_dialog(ui: &DataStudioWindow, title: &str) -> rfd::AsyncFileDialog {
+    let handle = ui.window().window_handle();
+    rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_parent(&handle)
 }
 
 type PendingSqlResult = (u64, String, Result<QueryExecutionResult, String>);
@@ -244,46 +323,24 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_open_sqlite_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let picked = rfd::FileDialog::new()
-                .add_filter("SQLite DB", &["sqlite", "sqlite3", "db"])
-                .pick_file();
-            if let Some(path) = picked {
-                match Connection::open(&path) {
-                    Ok(conn) => {
-                        let ih = get_interrupt_handle(&conn);
-                        {
-                            let mut st = state.borrow_mut();
-                            st.query_gen.fetch_add(1, Ordering::SeqCst);
-                            st.conn = Arc::new(Mutex::new(conn));
-                            st.interrupt_handle = Some(ih);
-                            st.active_table_name = None;
-                        }
-                        ui.set_query_running(false);
-                        let label = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("sqlite.db");
-                        ui.set_db_label(format!("SQLite: {label}").into());
-                        sync_schema(&ui, &state);
-                        let first_name = {
-                            let st = state.borrow();
-                            let guard = st.conn.lock().unwrap();
-                            introspect_schema(&guard)
-                                .ok()
-                                .and_then(|v| v.first().map(|t| t.name.clone()))
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let dialog = build_async_dialog(&ui, "Open SQLite Database")
+                .add_filter("SQLite DB", &["sqlite", "sqlite3", "db"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.pick_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade())) else {
+                            return;
                         };
-                        if let Some(name) = first_name {
-                            load_table_by_name(&ui, &state, &name);
-                        } else {
-                            clear_grid_state(&ui, &state);
-                        }
-                    }
-                    Err(e) => {
-                        let mut st = state.borrow_mut();
-                        push_toast(&mut st, ToastSeverity::Error, "Open SQLite Error", e.to_string());
-                    }
+                        open_sqlite_path(&ui, &st_rc, &path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -294,49 +351,24 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             if guard_query_running(&ui, &state) {
                 return;
             }
-            let picked = rfd::FileDialog::new()
-                .add_filter("CSV / JSON", &["csv", "json"])
-                .pick_file();
-            if let Some(path) = picked {
-                let table_name = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("imported")
-                    .replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let res = {
-                    let st = state.borrow();
-                    let guard = st.conn.lock().unwrap();
-                    if ext == "json" {
-                        import_json_into_sqlite(&guard, &path, &table_name)
-                    } else {
-                        import_csv_into_sqlite(&guard, &path, &table_name)
-                    }
-                };
-                match res {
-                    Ok(n) => {
-                        {
-                            let mut st = state.borrow_mut();
-                            push_toast(
-                                &mut st,
-                                ToastSeverity::Success,
-                                "Import Complete",
-                                format!("Imported {n} rows into table `{table_name}`"),
-                            );
-                        }
-                        sync_schema(&ui, &state);
-                        load_table_by_name(&ui, &state, &table_name);
-                    }
-                    Err(err) => {
-                        let mut st = state.borrow_mut();
-                        push_toast(&mut st, ToastSeverity::Error, "Import Error", err);
-                    }
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let dialog = build_async_dialog(&ui, "Import CSV / JSON")
+                .add_filter("CSV / JSON", &["csv", "json"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.pick_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade())) else {
+                            return;
+                        };
+                        import_data_path(&ui, &st_rc, &path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -344,22 +376,25 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_export_csv_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let picked = rfd::FileDialog::new()
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let dialog = build_async_dialog(&ui, "Export CSV")
                 .set_file_name("export.csv")
-                .add_filter("CSV", &["csv"])
-                .save_file();
-            if let Some(path) = picked {
-                let mut st = state.borrow_mut();
-                let res = export_table_to_csv(&st.table.borrow(), &path);
-                match res {
-                    Ok(n) => {
-                        let msg = format!("Exported {n} rows -> {}", path.display());
-                        push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
-                        ui.set_status_text(msg.into());
-                    }
-                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
+                .add_filter("CSV", &["csv"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.save_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade())) else {
+                            return;
+                        };
+                        export_csv_path(&ui, &st_rc, &path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -367,22 +402,25 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_export_json_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let picked = rfd::FileDialog::new()
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let dialog = build_async_dialog(&ui, "Export JSON")
                 .set_file_name("export.json")
-                .add_filter("JSON", &["json"])
-                .save_file();
-            if let Some(path) = picked {
-                let mut st = state.borrow_mut();
-                let res = export_table_to_json(&st.table.borrow(), &path);
-                match res {
-                    Ok(n) => {
-                        let msg = format!("Exported {n} rows -> {}", path.display());
-                        push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
-                        ui.set_status_text(msg.into());
-                    }
-                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
+                .add_filter("JSON", &["json"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.save_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade())) else {
+                            return;
+                        };
+                        export_json_path(&ui, &st_rc, &path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -729,12 +767,63 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     }
     {
         let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_shortcuts(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                sync_shortcut_items(&st.commands, &st.shortcut_model);
+            }
+            ui.set_command_palette_open(false);
+            ui.set_about_open(false);
+            ui.set_shortcut_overlay_open(true);
+            ui.invoke_focus_shortcut_overlay();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
         ui.on_dismiss_overlays(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
+                ui.set_shortcut_overlay_open(false);
+                ui.set_close_confirm_open(false);
                 ui.set_about_open(false);
                 ui.invoke_focus_root();
             }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_close_confirm_discard(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_close_confirm_open(false);
+            state.borrow_mut().force_close = true;
+            persist_layout_settings(&ui, &state);
+            let _ = ui.hide();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_confirm_cancel(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_close_confirm_open(false);
+                ui.invoke_focus_root();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_pane_layout_changed(move |key, width_px| {
+            let mut st = state.borrow_mut();
+            let (min_px, max_px) = match key.as_str() {
+                "left" => (160.0, 460.0),
+                "right" => (200.0, 480.0),
+                "sql" => (80.0, 360.0),
+                _ => (100.0, 600.0),
+            };
+            st.settings.set_pane_width(key.as_str(), width_px, min_px, max_px);
+            let _ = save_settings_atomic(&st.settings_path, &st.settings);
         });
     }
     {
@@ -743,6 +832,9 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&st);
+            if !st.toasts.has_active() {
+                st.toast_timer.stop();
+            }
         });
     }
     {
@@ -751,7 +843,125 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&st);
+            if !st.toasts.has_active() {
+                st.toast_timer.stop();
+            }
         });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_hover_changed(move |paused| {
+            state.borrow_mut().toasts.set_paused(paused);
+        });
+    }
+}
+
+fn open_sqlite_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
+    match Connection::open(path) {
+        Ok(conn) => {
+            let ih = get_interrupt_handle(&conn);
+            {
+                let mut st = state.borrow_mut();
+                st.query_gen.fetch_add(1, Ordering::SeqCst);
+                st.conn = Arc::new(Mutex::new(conn));
+                st.interrupt_handle = Some(ih);
+                st.active_table_name = None;
+                st.settings.record_recent_file(&path.display().to_string());
+                let _ = save_settings_atomic(&st.settings_path, &st.settings);
+            }
+            ui.set_query_running(false);
+            let label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("sqlite.db");
+            ui.set_db_label(format!("SQLite: {label}").into());
+            sync_schema(ui, state);
+            let first_name = {
+                let st = state.borrow();
+                let guard = st.conn.lock().unwrap();
+                introspect_schema(&guard)
+                    .ok()
+                    .and_then(|v| v.first().map(|t| t.name.clone()))
+            };
+            if let Some(name) = first_name {
+                load_table_by_name(ui, state, &name);
+            } else {
+                clear_grid_state(ui, state);
+            }
+        }
+        Err(e) => {
+            let mut st = state.borrow_mut();
+            push_toast(&mut st, ToastSeverity::Error, "Open SQLite Error", e.to_string());
+        }
+    }
+}
+
+fn import_data_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
+    let table_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imported")
+        .replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let res = {
+        let st = state.borrow();
+        let guard = st.conn.lock().unwrap();
+        if ext == "json" {
+            import_json_into_sqlite(&guard, path, &table_name)
+        } else {
+            import_csv_into_sqlite(&guard, path, &table_name)
+        }
+    };
+    match res {
+        Ok(n) => {
+            {
+                let mut st = state.borrow_mut();
+                st.settings.record_recent_file(&path.display().to_string());
+                let _ = save_settings_atomic(&st.settings_path, &st.settings);
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Success,
+                    "Import Complete",
+                    format!("Imported {n} rows into table `{table_name}`"),
+                );
+            }
+            sync_schema(ui, state);
+            load_table_by_name(ui, state, &table_name);
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            push_toast(&mut st, ToastSeverity::Error, "Import Error", err);
+        }
+    }
+}
+
+fn export_csv_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
+    let mut st = state.borrow_mut();
+    let res = export_table_to_csv(&st.table.borrow(), path);
+    match res {
+        Ok(n) => {
+            let msg = format!("Exported {n} rows -> {}", path.display());
+            push_toast(&mut st, ToastSeverity::Success, "CSV Export", msg.clone());
+            ui.set_status_text(msg.into());
+        }
+        Err(e) => push_toast(&mut st, ToastSeverity::Error, "CSV Export Error", e),
+    }
+}
+
+fn export_json_path(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, path: &Path) {
+    let mut st = state.borrow_mut();
+    let res = export_table_to_json(&st.table.borrow(), path);
+    match res {
+        Ok(n) => {
+            let msg = format!("Exported {n} rows -> {}", path.display());
+            push_toast(&mut st, ToastSeverity::Success, "JSON Export", msg.clone());
+            ui.set_status_text(msg.into());
+        }
+        Err(e) => push_toast(&mut st, ToastSeverity::Error, "JSON Export Error", e),
     }
 }
 
@@ -1134,6 +1344,23 @@ fn push_toast(
 ) {
     st.toasts.push(severity, title, message, "", "");
     sync_toasts(st);
+    if !st.toast_timer.running() {
+        st.toast_timer
+            .start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                let Some(st_rc) =
+                    ACTIVE_DS_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                let mut st = st_rc.borrow_mut();
+                if st.toasts.tick(500) {
+                    sync_toasts(&st);
+                }
+                if !st.toasts.has_active() {
+                    st.toast_timer.stop();
+                }
+            });
+    }
 }
 
 fn sync_toasts(st: &ControllerState) {

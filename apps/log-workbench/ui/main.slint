@@ -2,16 +2,22 @@ import { AboutSlint, Button, LineEdit, ListView, Palette, ScrollView } from "std
 import {
     CommandPalette,
     CommandPaletteItem,
+    ConfirmDialog,
     InfoBar,
     MultiTabBar,
     PlotLegendItem,
     RealtimePlotCanvas,
+    ShortcutOverlay,
+    ShortcutRowItem,
     StatusBar,
     TabBarItem,
     ToastItemData,
     ToastOverlay,
     UiTokens,
+    VerticalSplitHandle,
 } from "@ui-kit";
+
+export { UiTokens }
 
 export struct LogRowView {
     seq: int,
@@ -110,11 +116,17 @@ export component LogWorkbenchWindow inherits Window {
     in property <string> plot-fps-text: "Live";
     in property <string> plot-hover-readout: "";
 
+    // Resizable pane dimensions
+    in-out property <length> right-pane-width: 360px;
+
     // Overlays
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-query: "";
     in property <[CommandPaletteItem]> command-results;
     in-out property <int> command-selected-index: 0;
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items;
+    in-out property <bool> close-confirm-open: false;
     in-out property <bool> about-open: false;
     in property <[ToastItemData]> active-toasts;
 
@@ -147,11 +159,16 @@ export component LogWorkbenchWindow inherits Window {
     callback plot-hover-changed(float);
 
     callback open-command-palette();
+    callback open-shortcuts();
     callback command-query-changed(string);
     callback execute-command(int);
     callback dismiss-overlays();
     callback toast-dismissed(int);
     callback toast-action-clicked(int, string);
+    callback toast-hover-changed(bool);
+    callback pane-layout-changed(string, length);
+    callback close-confirm-discard();
+    callback close-confirm-cancel();
 
     public function apply-color-scheme(mode: string) {
         if mode == "dark" {
@@ -173,6 +190,14 @@ export component LogWorkbenchWindow inherits Window {
 
     public function focus-command-palette() {
         cmd-palette.focus-input();
+    }
+
+    public function focus-shortcut-overlay() {
+        shortcut-overlay.focus-overlay();
+    }
+
+    public function focus-close-confirm() {
+        close-confirm-dialog.focus-dialog();
     }
 
     public function scroll-to-bottom() {
@@ -203,11 +228,11 @@ export component LogWorkbenchWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
+            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open) {
                 root.dismiss-overlays();
                 return accept;
             }
-            if !root.command-palette-open && !root.about-open {
+            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if ev.modifiers.control && (ev.text == "f" || ev.text == "F") {
                     root.focus-search();
                     return accept;
@@ -220,6 +245,14 @@ export component LogWorkbenchWindow inherits Window {
                     root.copy-raw-clicked();
                     return accept;
                 }
+            }
+            return reject;
+        }
+
+        key-pressed(ev) => {
+            if ev.text == "?" && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.open-shortcuts();
+                return accept;
             }
             return reject;
         }
@@ -564,9 +597,16 @@ export component LogWorkbenchWindow inherits Window {
                     }
                 }
 
+                if root.show-inspector: VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.right-pane-width = clamp(root.right-pane-width - delta, 240px, 640px);
+                        root.pane-layout-changed("right", root.right-pane-width);
+                    }
+                }
+
                 // Right Line Inspector Panel (full unwrapped line + structured JSON fields)
                 if root.show-inspector: Rectangle {
-                    width: 360px;
+                    width: root.right-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border;
@@ -679,7 +719,7 @@ export component LogWorkbenchWindow inherits Window {
                 show-sync-button: false;
                 show-notifications-button: false;
                 open-command-palette => { root.open-command-palette(); }
-                open-shortcuts => { root.open-command-palette(); }
+                open-shortcuts => { root.open-shortcuts(); }
                 cycle-theme => {
                     if root.theme-label == "System" {
                         root.set-theme("light");
@@ -774,6 +814,28 @@ export component LogWorkbenchWindow inherits Window {
             }
         }
 
+        // Shortcut Overlay (?)
+        shortcut-overlay := ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => { root.dismiss-overlays(); }
+        }
+
+        // Unsaved Session Close Confirmation Dialog
+        close-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.close-confirm-open;
+            title: "作業中のセッションを終了しますか？";
+            message: "ブックマークまたはライブ監視が有効です。終了してもよろしいですか？";
+            confirm-label: "終了する";
+            cancel-label: "キャンセル";
+            confirmed => { root.close-confirm-discard(); }
+            cancelled => { root.close-confirm-cancel(); }
+        }
+
         // Toast Overlay
         ToastOverlay {
             x: root.width - self.width - 16px;
@@ -781,6 +843,7 @@ export component LogWorkbenchWindow inherits Window {
             toasts: root.active-toasts;
             dismissed(id) => { root.toast-dismissed(id); }
             action-clicked(id, key) => { root.toast-action-clicked(id, key); }
+            hover-changed(paused) => { root.toast-hover-changed(paused); }
         }
     }
 }

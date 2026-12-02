@@ -16,7 +16,7 @@ desktop-integration = { path = "../../crates/desktop-integration" }
 png = { workspace = true }
 pulldown-cmark = { workspace = true }
 rfd = { workspace = true }
-slint = { workspace = true }
+slint = { workspace = true, features = ["raw-window-handle-06"] }
 tokio = { workspace = true }
 ui-kit = { path = "../../crates/ui-kit" }
 

@@ -14,6 +14,7 @@ export component ToastOverlay inherits Rectangle {
     in property <[ToastItemData]> toasts;
     callback action-clicked(int, string);
     callback dismissed(int);
+    callback hover-changed(bool);
 
     width: 344px;
     height: root.toasts.length > 0 ? self.preferred-height : 0px;
@@ -33,8 +34,10 @@ export component ToastOverlay inherits Rectangle {
             drop-shadow-offset-y: 4px;
             drop-shadow-color: #00000033;
 
-            // Absorb clicks on toast body so they do not pass through to controls behind
-            TouchArea { }
+            // Absorb clicks on toast body and pause TTL countdown on hover
+            body-ta := TouchArea {
+                changed has-hover => { root.hover-changed(self.has-hover); }
+            }
 
             HorizontalLayout {
                 padding: UiTokens.space-sm;

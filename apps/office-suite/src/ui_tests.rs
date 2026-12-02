@@ -50,6 +50,7 @@ fn setup_ui(tag: &str) -> (OfficeSuiteWindow, Rc<OfficeSuiteController>, PathBuf
         OfficeSuiteServices {
             settings_path: dir.join("settings.toml"),
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 16),
+            tokio_handle: None,
         },
     );
     ui.show().expect("show OfficeSuiteWindow");
@@ -314,6 +315,43 @@ fn ui_f5_presentation_mode_mru_palette_and_about_modal() {
     assert!(ui.get_about_open(), "clicking inside About card must not close it");
     send_key(&ui, Key::Escape);
     assert!(!ui.get_about_open());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_wave1_shortcut_overlay_close_guard_and_split_persistence() {
+    let (ui, ctrl, dir) = setup_ui("wave1_office");
+
+    // 1. `?` key opens ShortcutOverlay and Escape closes it
+    send_key(&ui, "?");
+    assert!(ui.get_shortcut_overlay_open(), "`?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. Unsaved Calc edit triggers ConfirmDialog via request_close()
+    assert!(!ctrl.has_unsaved_changes());
+    ui.invoke_set_mode("calc".into());
+    tick();
+    ui.invoke_calc_select_cell(1, 1);
+    ui.invoke_calc_commit_formula("999".into());
+    tick();
+    assert!(ctrl.has_unsaved_changes());
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::KeepWindowShown);
+    assert!(ui.get_close_confirm_open());
+    ui.invoke_close_confirm_cancel();
+    tick();
+    assert!(!ui.get_close_confirm_open());
+    ui.invoke_close_confirm_discard();
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+
+    // 3. Pane width persistence
+    ui.invoke_pane_layout_changed("calc-chart".into(), 360.0);
+    tick();
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("settings.toml"));
+    assert_eq!(loaded.pane_width_or("calc-chart", 310.0, 200.0, 520.0), 360.0);
 
     let _ = std::fs::remove_dir_all(dir);
 }

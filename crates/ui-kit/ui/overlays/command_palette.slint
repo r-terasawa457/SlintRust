@@ -15,6 +15,11 @@ export component CommandPalette inherits Rectangle {
     in property <[CommandPaletteItem]> items;
     in-out property <int> selected-index: 0;
     in-out property <length> list-content-y: 0px;
+    in property <string> placeholder-text: "コマンドを検索（日本語・英語キーワード対応）...";
+    in property <string> empty-title: "一致するコマンドが見つかりません";
+    in property <string> empty-subtitle: "別のキーワードを入力するか、検索欄をクリアしてください";
+    in property <string> footer-hint: "↑↓ 移動   Enter 実行   Esc 閉じる";
+    in property <string> count-suffix: " 件";
 
     callback query-changed(string);
     callback execute-selected(int);
@@ -29,7 +34,7 @@ export component CommandPalette inherits Rectangle {
     function ensure-selected-visible() {
         let item-top = root.selected-index * 46px;
         let item-bottom = item-top + 46px;
-        let view-h = 310px;
+        let view-h = max(46px, results-host.height);
         let cur-top = -root.list-content-y;
         if item-top < cur-top {
             root.list-content-y = -item-top;
@@ -84,13 +89,6 @@ export component CommandPalette inherits Rectangle {
                     }
                     return accept;
                 }
-                if event.text == Key.Return {
-                    if root.items.length > 0 {
-                        let clamped = clamp(root.selected-index, 0, root.items.length - 1);
-                        root.execute-selected(clamped);
-                    }
-                    return accept;
-                }
                 return reject;
             }
 
@@ -115,7 +113,7 @@ export component CommandPalette inherits Rectangle {
 
                     search-input := LineEdit {
                         horizontal-stretch: 1;
-                        placeholder-text: "コマンドを検索（日本語・英語キーワード対応）...";
+                        placeholder-text: root.placeholder-text;
                         text <=> root.query;
                         edited(text) => {
                             root.selected-index = 0;
@@ -123,7 +121,8 @@ export component CommandPalette inherits Rectangle {
                         }
                         accepted => {
                             if root.items.length > 0 {
-                                root.execute-selected(root.selected-index);
+                                let clamped = clamp(root.selected-index, 0, root.items.length - 1);
+                                root.execute-selected(clamped);
                             }
                         }
                     }
@@ -134,31 +133,37 @@ export component CommandPalette inherits Rectangle {
                     background: UiTokens.border-subtle;
                 }
 
-                // Results list
-                if root.items.length == 0: Rectangle {
+                // Results list host (exposes real dynamic viewport height for keyboard scroll tracking)
+                results-host := Rectangle {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 4px;
-                        Text {
-                            text: "一致するコマンドが見つかりません";
-                            font-size: UiTokens.font-md;
-                            font-weight: 600;
-                            color: UiTokens.text-secondary;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "別のキーワードを入力するか、検索欄をクリアしてください";
-                            font-size: UiTokens.font-xs;
-                            color: UiTokens.text-muted;
-                            horizontal-alignment: center;
+                    background: transparent;
+
+                    if root.items.length == 0: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: root.empty-title;
+                                font-size: UiTokens.font-md;
+                                font-weight: 600;
+                                color: UiTokens.text-secondary;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: root.empty-subtitle;
+                                font-size: UiTokens.font-xs;
+                                color: UiTokens.text-muted;
+                                horizontal-alignment: center;
+                            }
                         }
                     }
-                }
 
-                if root.items.length > 0: ListView {
-                    vertical-stretch: 1;
-                    content-y <=> root.list-content-y;
+                    if root.items.length > 0: ListView {
+                        width: 100%;
+                        height: 100%;
+                        content-y <=> root.list-content-y;
 
                     for item[idx] in root.items: Rectangle {
                         height: 46px;
@@ -245,6 +250,7 @@ export component CommandPalette inherits Rectangle {
                                 }
                             }
                         }
+                        }
                     }
                 }
 
@@ -261,14 +267,14 @@ export component CommandPalette inherits Rectangle {
                     alignment: space-between;
 
                     Text {
-                        text: "↑↓ 移動   Enter 実行   Esc 閉じる";
+                        text: root.footer-hint;
                         font-size: UiTokens.font-xs;
                         color: UiTokens.text-muted;
                         vertical-alignment: center;
                     }
 
                     Text {
-                        text: root.items.length + " 件";
+                        text: root.items.length + root.count-suffix;
                         font-size: UiTokens.font-xs;
                         color: UiTokens.text-muted;
                         vertical-alignment: center;

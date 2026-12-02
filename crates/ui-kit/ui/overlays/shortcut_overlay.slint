@@ -10,7 +10,14 @@ export struct ShortcutRowItem {
 export component ShortcutOverlay inherits Rectangle {
     in property <bool> open: false;
     in property <[ShortcutRowItem]> items;
+    in property <string> title: "キーボードショートカット一覧";
+    in property <string> subtitle: "CommandRegistry から自動生成された操作ガイド（Esc で閉じる）";
+    in property <string> close-label: "閉じる";
     callback dismissed();
+
+    public function focus-overlay() {
+        shortcut-scope.focus();
+    }
 
     visible: root.open;
     background: UiTokens.scrim;
@@ -35,36 +42,45 @@ export component ShortcutOverlay inherits Rectangle {
 
         TouchArea { }
 
-        VerticalLayout {
-            padding: UiTokens.space-md;
-            spacing: UiTokens.space-sm;
-
-            HorizontalLayout {
-                alignment: space-between;
-
-                VerticalLayout {
-                    spacing: 2px;
-                    Text {
-                        text: "キーボードショートカット一覧";
-                        font-size: UiTokens.font-lg;
-                        font-weight: 700;
-                        color: UiTokens.text-primary;
-                    }
-                    Text {
-                        text: "CommandRegistry から自動生成された操作ガイド（Esc で閉じる）";
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-muted;
-                    }
+        shortcut-scope := FocusScope {
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.dismissed();
+                    return accept;
                 }
-
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "閉じる";
-                        clicked => { root.dismissed(); }
-                    }
-                }
+                return reject;
             }
+
+            VerticalLayout {
+                padding: UiTokens.space-md;
+                spacing: UiTokens.space-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: root.title;
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+                        Text {
+                            text: root.subtitle;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-muted;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: root.close-label;
+                            clicked => { root.dismissed(); }
+                        }
+                    }
+                }
 
             Rectangle {
                 height: 1px;
@@ -132,4 +148,5 @@ export component ShortcutOverlay inherits Rectangle {
             }
         }
     }
+}
 }

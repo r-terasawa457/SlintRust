@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,6 +7,22 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG_PATH_ENV: &str = "SLINTRUST_CONFIG_PATH";
+
+/// Returns a sensible platform default monospace font family for code/SQL/log editors.
+pub fn default_monospace_font_family() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "monospace"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -54,6 +71,7 @@ pub struct AppSettings {
     pub window_height: f32,
     pub language: String,
     pub minimize_to_tray: bool,
+    pub pane_widths: BTreeMap<String, f32>,
 }
 
 impl Default for AppSettings {
@@ -68,6 +86,7 @@ impl Default for AppSettings {
             window_height: 700.0,
             language: "ja".to_string(),
             minimize_to_tray: true,
+            pane_widths: BTreeMap::new(),
         }
     }
 }
@@ -94,6 +113,24 @@ impl AppSettings {
         if width.is_finite() && height.is_finite() && width > 100.0 && height > 100.0 {
             self.window_width = width.round().clamp(820.0, 3840.0);
             self.window_height = height.round().clamp(540.0, 2160.0);
+        }
+    }
+
+    pub fn pane_width_or(&self, key: &str, default_px: f32, min_px: f32, max_px: f32) -> f32 {
+        let lo = min_px.min(max_px);
+        let hi = min_px.max(max_px);
+        match self.pane_widths.get(key).copied() {
+            Some(v) if v.is_finite() => v.round().clamp(lo, hi),
+            _ => default_px.round().clamp(lo, hi),
+        }
+    }
+
+    pub fn set_pane_width(&mut self, key: impl Into<String>, width_px: f32, min_px: f32, max_px: f32) {
+        if width_px.is_finite() {
+            let lo = min_px.min(max_px);
+            let hi = min_px.max(max_px);
+            self.pane_widths
+                .insert(key.into(), width_px.round().clamp(lo, hi));
         }
     }
 }

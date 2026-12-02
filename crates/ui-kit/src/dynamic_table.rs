@@ -332,6 +332,10 @@ impl DynamicTableState {
         self.dirty_cells.contains(&(raw_row, col_index))
     }
 
+    pub fn dirty_count(&self) -> usize {
+        self.dirty_cells.len()
+    }
+
     pub fn resize_column(&mut self, col_index: usize, delta_px: f32) -> bool {
         let Some(col) = self.columns.get_mut(col_index) else {
             return false;

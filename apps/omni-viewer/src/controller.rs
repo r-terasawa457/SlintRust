@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
-    TimerMode, VecModel,
+    CloseRequestResponse, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc, Rgba8Pixel,
+    SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::timeline_state::format_timecode;
@@ -20,7 +22,7 @@ use crate::media_engine::{
 use crate::pdf_backend::RgbaFrame;
 use crate::{
     BarChartItem, CommandPaletteItem, MarkdownBlockItem, MediaListItem, OmniViewerWindow,
-    ThumbnailItem,
+    ShortcutRowItem, ThumbnailItem, UiTokens,
 };
 
 pub struct OmniViewerServices {
@@ -110,6 +112,11 @@ impl OmniViewerController {
         let thumbs_model = Rc::new(VecModel::default());
         ui.set_thumbnail_items(ModelRc::from(thumbs_model.clone()));
 
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_left_pane_width(settings.pane_width_or("left", 248.0, 160.0, 440.0));
+        ui.set_right_pane_width(settings.pane_width_or("right", 296.0, 200.0, 520.0));
+        Self::sync_shortcut_items(ui, &commands);
+
         let state = Rc::new(RefCell::new(ViewerState {
             engine,
             settings,
@@ -156,6 +163,54 @@ impl OmniViewerController {
         }
         ui.set_dark_mode(dark);
         ui.invoke_apply_color_scheme(dark);
+    }
+
+    pub fn restore_window_size(&self, ui: &OmniViewerWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        false
+    }
+
+    pub fn request_close(&self, ui: &OmniViewerWindow) -> CloseRequestResponse {
+        if self.has_unsaved_changes() {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            Self::persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
+    }
+
+    fn sync_shortcut_items(ui: &OmniViewerWindow, commands: &CommandRegistry) {
+        let mut rows = Vec::new();
+        for (cat, entries) in commands.grouped_shortcuts() {
+            for e in entries {
+                rows.push(ShortcutRowItem {
+                    category: cat.clone().into(),
+                    title: e.title.into(),
+                    shortcut: e.shortcut.into(),
+                });
+            }
+        }
+        ui.set_shortcut_items(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn persist_layout_settings(ui: &OmniViewerWindow, state: &Rc<RefCell<ViewerState>>) {
+        let sf = ui.window().scale_factor().max(0.5);
+        let phys = ui.window().size();
+        let mut st = state.borrow_mut();
+        st.settings
+            .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+        st.settings
+            .set_pane_width("left", ui.get_left_pane_width(), 160.0, 440.0);
+        st.settings
+            .set_pane_width("right", ui.get_right_pane_width(), 200.0, 520.0);
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
     }
 
     fn reset_viewport_for_switch(ui: &OmniViewerWindow, state: &Rc<RefCell<ViewerState>>) {
@@ -253,29 +308,94 @@ impl OmniViewerController {
             let ui_w = ui.as_weak();
             ui.on_open_file_dialog(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Open Document or Media")
+                    .set_parent(&parent)
                     .add_filter(
                         "Documents & Media",
                         &["pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "md", "txt"],
-                    )
-                    .pick_file()
-                {
-                    let res = st.borrow_mut().engine.open_local_file(&path);
-                    match res {
-                        Ok(idx) => {
-                            {
-                                let mut s = st.borrow_mut();
-                                s.active_entry = idx;
-                                s.logger.record("INFO", "open", &format!("Opened {}", path.display()));
+                    );
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.pick_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VIEWER_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let res = st_rc.borrow_mut().engine.open_local_file(&path);
+                            match res {
+                                Ok(idx) => {
+                                    {
+                                        let mut s = st_rc.borrow_mut();
+                                        s.active_entry = idx;
+                                        s.settings.record_recent_file(&path.display().to_string());
+                                        let _ = save_settings_atomic(&s.settings_path, &s.settings);
+                                        s.logger
+                                            .record("INFO", "open", &format!("Opened {}", path.display()));
+                                    }
+                                    Self::reset_viewport_for_switch(&ui, &st_rc);
+                                    Self::refresh_media_list(&ui, &st_rc);
+                                    Self::render_current(&ui, &st_rc, true);
+                                }
+                                Err(err) => {
+                                    ui.set_status_text(format!("Open error: {err}").into());
+                                }
                             }
-                            Self::reset_viewport_for_switch(&ui, &st);
-                            Self::refresh_media_list(&ui, &st);
-                            Self::render_current(&ui, &st, true);
-                        }
-                        Err(err) => {
-                            ui.set_status_text(format!("Open error: {err}").into());
-                        }
+                        });
                     }
+                });
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_open_shortcuts(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                Self::sync_shortcut_items(&ui, &st.borrow().commands);
+                ui.set_command_palette_open(false);
+                ui.set_about_open(false);
+                ui.set_shortcut_overlay_open(true);
+                ui.invoke_focus_shortcut_overlay();
+            });
+        }
+        {
+            let st = state.clone();
+            ui.on_pane_layout_changed(move |key, width_px| {
+                let mut s = st.borrow_mut();
+                let (min_px, max_px) = match key.as_str() {
+                    "left" => (160.0, 440.0),
+                    "right" => (200.0, 520.0),
+                    _ => (160.0, 520.0),
+                };
+                s.settings
+                    .set_pane_width(key.as_str(), width_px, min_px, max_px);
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_discard(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                ui.set_close_confirm_open(false);
+                Self::persist_layout_settings(&ui, &st);
+                let _ = ui.hide();
+            });
+        }
+        {
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_cancel(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_close_confirm_open(false);
+                    ui.invoke_focus_root();
                 }
             });
         }
@@ -380,7 +500,7 @@ impl OmniViewerController {
             let ui_w = ui.as_weak();
             ui.on_set_zoom(move |z| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let clamped = z.clamp(0.25, 4.0);
+                let clamped = z.clamp(0.25, 8.0);
                 st.borrow_mut().zoom_scale = clamped;
                 ui.set_zoom_scale(clamped);
                 // Re-rasterize PDFs sharply when zoom changes; images scale smoothly on GPU.

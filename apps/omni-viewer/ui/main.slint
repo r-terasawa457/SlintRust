@@ -5,11 +5,15 @@ import {
     MediaTransportBar,
     CommandPalette,
     CommandPaletteItem,
+    ConfirmDialog,
+    ShortcutOverlay,
+    ShortcutRowItem,
+    VerticalSplitHandle,
     MiniBarChart,
     BarChartItem,
 } from "@ui-kit";
 
-export { Palette }
+export { Palette, UiTokens }
 
 export struct MediaListItem {
     entry-index: int,
@@ -54,6 +58,14 @@ export component OmniViewerWindow inherits Window {
     public function close-palette() {
         root.command-palette-open = false;
         root-scope.focus();
+    }
+
+    public function focus-shortcut-overlay() {
+        shortcut-overlay.focus-overlay();
+    }
+
+    public function focus-close-confirm() {
+        close-confirm-dialog.focus-dialog();
     }
 
     in-out property <bool> dark-mode: false;
@@ -104,10 +116,17 @@ export component OmniViewerWindow inherits Window {
     in-out property <string> ffmpeg-status-text: "";
     in-out property <string> status-text: "Ready";
 
+    // Resizable pane dimensions
+    in-out property <length> left-pane-width: 248px;
+    in-out property <length> right-pane-width: 296px;
+
     // Overlays
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-query: "";
     in property <[CommandPaletteItem]> command-items: [];
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items: [];
+    in-out property <bool> close-confirm-open: false;
     in-out property <bool> about-open: false;
 
     callback toggle-theme();
@@ -133,6 +152,10 @@ export component OmniViewerWindow inherits Window {
     callback update-command-query(string);
     callback execute-command-index(int);
     callback execute-command(string);
+    callback open-shortcuts();
+    callback pane-layout-changed(string, length);
+    callback close-confirm-discard();
+    callback close-confirm-cancel();
 
     root-scope := FocusScope {
         width: 100%;
@@ -147,13 +170,22 @@ export component OmniViewerWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.modifiers.control && (ev.text == "o" || ev.text == "O") && !root.command-palette-open && !root.about-open {
+            if ev.modifiers.control && (ev.text == "o" || ev.text == "O") && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 root.open-file-dialog();
                 return accept;
             }
             if ev.text == Key.Escape {
                 if root.command-palette-open {
                     root.close-palette();
+                    return accept;
+                }
+                if root.shortcut-overlay-open {
+                    root.shortcut-overlay-open = false;
+                    root-scope.focus();
+                    return accept;
+                }
+                if root.close-confirm-open {
+                    root.close-confirm-cancel();
                     return accept;
                 }
                 if root.about-open {
@@ -166,7 +198,11 @@ export component OmniViewerWindow inherits Window {
         }
 
         key-pressed(ev) => {
-            if !root.command-palette-open && !root.about-open {
+            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                if ev.text == "?" {
+                    root.open-shortcuts();
+                    return accept;
+                }
                 if ev.text == Key.LeftArrow {
                     if root.active-mode == "video" { root.video-step-back(); } else { root.prev-page(); }
                     return accept;
@@ -279,6 +315,14 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     Rectangle {
+                        width: 28px; height: 28px; y: 10px; border-radius: 6px;
+                        background: help-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "?"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        help-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-shortcuts(); } }
+                    }
+
+                    Rectangle {
                         width: 44px; height: 28px; y: 10px; border-radius: 6px;
                         background: loc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
@@ -311,7 +355,7 @@ export component OmniViewerWindow inherits Window {
 
                 // Left Sidebar: Library + Thumbnails
                 Rectangle {
-                    width: 248px;
+                    width: root.left-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -421,6 +465,13 @@ export component OmniViewerWindow inherits Window {
                     }
                 }
 
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.left-pane-width = clamp(root.left-pane-width + delta, 160px, 440px);
+                        root.pane-layout-changed("left", root.left-pane-width);
+                    }
+                }
+
                 // Center Viewport
                 Rectangle {
                     horizontal-stretch: 1;
@@ -513,9 +564,16 @@ export component OmniViewerWindow inherits Window {
                     }
                 }
 
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.right-pane-width = clamp(root.right-pane-width - delta, 200px, 520px);
+                        root.pane-layout-changed("right", root.right-pane-width);
+                    }
+                }
+
                 // Right Inspector Panel
                 Rectangle {
-                    width: 296px;
+                    width: root.right-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -624,6 +682,28 @@ export component OmniViewerWindow inherits Window {
                 root.execute-command-index(idx);
             }
             dismissed => { root.close-palette(); }
+        }
+        shortcut-overlay := ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => {
+                root.shortcut-overlay-open = false;
+                root-scope.focus();
+            }
+        }
+
+        close-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.close-confirm-open;
+            title: "終了確認";
+            message: "ウィンドウを閉じてもよろしいですか？";
+            confirm-label: "終了する";
+            cancel-label: "キャンセル";
+            confirmed => { root.close-confirm-discard(); }
+            cancelled => { root.close-confirm-cancel(); }
         }
     }
 

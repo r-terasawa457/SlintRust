@@ -245,4 +245,27 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn pane_widths_roundtrip_clamp_and_legacy_toml_compat() {
+        let path = unique_temp_path("pane_widths.toml");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.pane_width_or("left", 240.0, 160.0, 440.0), 240.0);
+
+        settings.set_pane_width("left", 999.0, 160.0, 440.0);
+        settings.set_pane_width("right", 285.4, 200.0, 500.0);
+        settings.set_pane_width("ignored", f32::NAN, 100.0, 400.0);
+        assert_eq!(settings.pane_width_or("left", 240.0, 160.0, 440.0), 440.0);
+        assert_eq!(settings.pane_width_or("right", 260.0, 200.0, 500.0), 285.0);
+        assert!(!settings.pane_widths.contains_key("ignored"));
+
+        save_settings_atomic(&path, &settings).expect("save should succeed");
+        let (loaded, warn) = load_settings(&path);
+        assert!(warn.is_none());
+        assert_eq!(loaded.pane_width_or("left", 240.0, 160.0, 440.0), 440.0);
+        assert_eq!(loaded.pane_width_or("right", 260.0, 200.0, 500.0), 285.0);
+        assert!(!crate::settings::default_monospace_font_family().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

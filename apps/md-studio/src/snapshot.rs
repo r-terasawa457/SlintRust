@@ -75,6 +75,7 @@ pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             settings_path: out_dir.join("snapshot-settings.toml"),
             logger: DiagnosticLogger::new(out_dir.join("diag.log"), 4096, 32),
             initial_vault_dir: None,
+            tokio_handle: None,
         },
     );
     ui.show()?;

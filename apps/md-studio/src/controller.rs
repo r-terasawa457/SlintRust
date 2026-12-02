@@ -5,10 +5,16 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::diagnostics::DiagnosticLogger;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString,
+    Timer, TimerMode, VecModel,
+};
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
@@ -16,13 +22,18 @@ use crate::markdown::{PreviewBlockKind, toggle_task_checkbox_in_source};
 use crate::vault::VaultState;
 use crate::{
     BacklinkItemView, CommandPaletteItem, MdStudioWindow, NoteListItem, OutlineItemView,
-    PreviewBlockView, ToastItemData,
+    PreviewBlockView, ShortcutRowItem, ToastItemData, UiTokens,
 };
+
+thread_local! {
+    static ACTIVE_MD_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
+}
 
 pub struct StudioServices {
     pub settings_path: PathBuf,
     pub logger: DiagnosticLogger,
     pub initial_vault_dir: Option<PathBuf>,
+    pub tokio_handle: Option<tokio::runtime::Handle>,
 }
 
 struct ControllerState {
@@ -40,11 +51,15 @@ struct ControllerState {
     backlink_model: Rc<VecModel<BacklinkItemView>>,
     tags_model: Rc<VecModel<SharedString>>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
+    shortcut_model: Rc<VecModel<ShortcutRowItem>>,
     toast_model: Rc<VecModel<ToastItemData>>,
     toasts: ToastManager,
+    toast_timer: Timer,
+    force_close: bool,
     commands: CommandRegistry,
     command_ids: Vec<String>,
     logger: DiagnosticLogger,
+    tokio_handle: Option<tokio::runtime::Handle>,
 }
 
 pub struct StudioController {
@@ -65,7 +80,12 @@ impl StudioController {
         let backlink_model = Rc::new(VecModel::default());
         let tags_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
+        let shortcut_model = Rc::new(VecModel::default());
         let toast_model = Rc::new(VecModel::default());
+
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_left_pane_width(settings.pane_width_or("left", 248.0, 160.0, 440.0));
+        ui.set_right_pane_width(settings.pane_width_or("right", 244.0, 180.0, 480.0));
 
         ui.set_note_items(ModelRc::from(note_model.clone()));
         ui.set_preview_blocks(ModelRc::from(preview_model.clone()));
@@ -73,6 +93,7 @@ impl StudioController {
         ui.set_backlink_items(ModelRc::from(backlink_model.clone()));
         ui.set_active_tags(ModelRc::from(tags_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
+        ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
 
         let mut logger = services.logger;
@@ -82,6 +103,7 @@ impl StudioController {
         let initial_theme = settings.theme;
         let initial_auto_save = settings.auto_save_on_change;
         let commands = build_command_registry(&vault);
+        sync_shortcut_items(&commands, &shortcut_model);
 
         let state = Rc::new(RefCell::new(ControllerState {
             settings,
@@ -96,12 +118,20 @@ impl StudioController {
             backlink_model,
             tags_model,
             command_model,
+            shortcut_model,
             toast_model,
             toasts: ToastManager::new(),
+            toast_timer: Timer::default(),
+            force_close: false,
             commands,
             command_ids: Vec::new(),
             logger,
+            tokio_handle: services.tokio_handle,
         }));
+
+        ACTIVE_MD_STATE.with(|c| {
+            *c.borrow_mut() = Some(Rc::downgrade(&state));
+        });
 
         ui.set_auto_save_enabled(initial_auto_save);
         apply_language(ui, &state, &initial_lang, false);
@@ -112,6 +142,28 @@ impl StudioController {
 
         wire_callbacks(ui, &state);
         Self { state }
+    }
+
+    pub fn restore_window_size(&self, ui: &MdStudioWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.state.borrow().vault.notes.iter().any(|n| n.is_dirty())
+    }
+
+    pub fn request_close(&self, ui: &MdStudioWindow) -> CloseRequestResponse {
+        let should_prompt = !self.state.borrow().force_close && self.has_unsaved_changes();
+        if should_prompt {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
     }
 
     pub fn poll_external_changes(&self, ui: &MdStudioWindow) {
@@ -258,27 +310,28 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_open_vault_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                match VaultState::load_directory(dir) {
-                    Ok(vault) => {
-                        {
-                            let mut st = state.borrow_mut();
-                            st.commands = build_command_registry(&vault);
-                            st.vault = vault;
-                            st.highlighted_block = None;
-                            st.search_query.clear();
-                        }
-                        ui.set_vault_search_query("".into());
-                        sync_vault_list(&ui, &state);
-                        sync_active_note(&ui, &state, true);
-                        refresh_command_results(&state, "");
-                    }
-                    Err(err) => {
-                        let mut st = state.borrow_mut();
-                        push_toast(&mut st, ToastSeverity::Warning, "Open Vault", err, "", "");
-                    }
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let parent = ui.window().window_handle();
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Open Markdown Vault Folder")
+                .set_parent(&parent);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(dir) = dialog.pick_folder().await {
+                    let path = dir.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_MD_STATE
+                            .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                        else {
+                            return;
+                        };
+                        open_vault_dir(&ui, &st_rc, path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -694,12 +747,63 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     }
     {
         let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_shortcuts(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                sync_shortcut_items(&st.commands, &st.shortcut_model);
+            }
+            ui.set_command_palette_open(false);
+            ui.set_about_open(false);
+            ui.set_shortcut_overlay_open(true);
+            ui.invoke_focus_shortcut_overlay();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
         ui.on_dismiss_overlays(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
+                ui.set_shortcut_overlay_open(false);
+                ui.set_close_confirm_open(false);
                 ui.set_about_open(false);
                 ui.invoke_focus_root();
             }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_close_confirm_discard(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_close_confirm_open(false);
+            state.borrow_mut().force_close = true;
+            persist_layout_settings(&ui, &state);
+            let _ = ui.hide();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_confirm_cancel(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_close_confirm_open(false);
+                ui.invoke_focus_root();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_pane_layout_changed(move |key, width_px| {
+            let mut st = state.borrow_mut();
+            let (min_px, max_px) = match key.as_str() {
+                "left" => (160.0, 440.0),
+                "right" => (180.0, 480.0),
+                _ => (160.0, 480.0),
+            };
+            st.settings
+                .set_pane_width(key.as_str(), width_px, min_px, max_px);
+            let _ = save_settings_atomic(&st.settings_path, &st.settings);
         });
     }
     {
@@ -708,6 +812,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&st);
+            if !st.toasts.has_active() {
+                st.toast_timer.stop();
+            }
         });
     }
     {
@@ -719,6 +826,9 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 let mut st = state.borrow_mut();
                 st.toasts.dismiss_active(id as u64);
                 sync_toasts(&st);
+                if !st.toasts.has_active() {
+                    st.toast_timer.stop();
+                }
                 if token.as_str() == "restore-note" {
                     let ok = st.vault.restore_deleted_note();
                     if ok {
@@ -737,6 +847,64 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 refresh_command_results(&state, "");
             }
         });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_hover_changed(move |paused| {
+            state.borrow_mut().toasts.set_paused(paused);
+        });
+    }
+}
+
+fn sync_shortcut_items(commands: &CommandRegistry, model: &Rc<VecModel<ShortcutRowItem>>) {
+    let mut rows = Vec::new();
+    for (cat, entries) in commands.grouped_shortcuts() {
+        for e in entries {
+            rows.push(ShortcutRowItem {
+                category: cat.clone().into(),
+                title: e.title.into(),
+                shortcut: e.shortcut.into(),
+            });
+        }
+    }
+    model.set_vec(rows);
+}
+
+fn persist_layout_settings(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let sf = ui.window().scale_factor().max(0.5);
+    let phys = ui.window().size();
+    let mut st = state.borrow_mut();
+    st.settings
+        .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+    st.settings
+        .set_pane_width("left", ui.get_left_pane_width(), 160.0, 440.0);
+    st.settings
+        .set_pane_width("right", ui.get_right_pane_width(), 180.0, 480.0);
+    let _ = save_settings_atomic(&st.settings_path, &st.settings);
+}
+
+fn open_vault_dir(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>, dir: PathBuf) {
+    let dir_str = dir.display().to_string();
+    match VaultState::load_directory(dir) {
+        Ok(vault) => {
+            {
+                let mut st = state.borrow_mut();
+                st.commands = build_command_registry(&vault);
+                st.vault = vault;
+                st.highlighted_block = None;
+                st.search_query.clear();
+                st.settings.record_recent_file(&dir_str);
+                let _ = save_settings_atomic(&st.settings_path, &st.settings);
+            }
+            ui.set_vault_search_query("".into());
+            sync_vault_list(ui, state);
+            sync_active_note(ui, state, true);
+            refresh_command_results(state, "");
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            push_toast(&mut st, ToastSeverity::Warning, "Open Vault", err, "", "");
+        }
     }
 }
 
@@ -968,6 +1136,23 @@ fn push_toast(
     st.toasts
         .push(severity, title, message, action_label, undo_token);
     sync_toasts(st);
+    if !st.toast_timer.running() {
+        st.toast_timer
+            .start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                let Some(st_rc) =
+                    ACTIVE_MD_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                let mut st = st_rc.borrow_mut();
+                if st.toasts.tick(500) {
+                    sync_toasts(&st);
+                }
+                if !st.toasts.has_active() {
+                    st.toast_timer.stop();
+                }
+            });
+    }
 }
 
 fn sync_toasts(st: &ControllerState) {

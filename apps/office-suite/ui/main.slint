@@ -3,11 +3,15 @@ import {
     UiTokens,
     CommandPalette,
     CommandPaletteItem,
+    ConfirmDialog,
+    ShortcutOverlay,
+    ShortcutRowItem,
+    VerticalSplitHandle,
     MiniBarChart,
     BarChartItem,
 } from "@ui-kit";
 
-export { Palette }
+export { Palette, UiTokens }
 
 export struct WriterBlockItem {
     block-index: int,
@@ -256,11 +260,28 @@ export component OfficeSuiteWindow inherits Window {
     in property <[SlideThumbItem]> slide-thumbs: [];
     in property <[SlideElementItem]> slide-elements: [];
 
+    // Resizable pane dimensions
+    in-out property <length> writer-inspector-width: 320px;
+    in-out property <length> calc-chart-width: 310px;
+    in-out property <length> slides-thumbs-width: 210px;
+    in-out property <length> slides-inspector-width: 268px;
+
     // Overlays
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-query: "";
     in property <[CommandPaletteItem]> command-items: [];
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items: [];
+    in-out property <bool> close-confirm-open: false;
     in-out property <bool> about-open: false;
+
+    public function focus-shortcut-overlay() {
+        shortcut-overlay.focus-overlay();
+    }
+
+    public function focus-close-confirm() {
+        close-confirm-dialog.focus-dialog();
+    }
 
     // Global callbacks
     callback set-mode(string);
@@ -271,6 +292,10 @@ export component OfficeSuiteWindow inherits Window {
     callback update-command-query(string);
     callback execute-command-index(int);
     callback execute-command(string);
+    callback open-shortcuts();
+    callback pane-layout-changed(string, length);
+    callback close-confirm-discard();
+    callback close-confirm-cancel();
 
     // Writer callbacks
     callback writer-select-block(int);
@@ -325,7 +350,7 @@ export component OfficeSuiteWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.text == Key.F5 && !root.command-palette-open && !root.about-open {
+            if ev.text == Key.F5 && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if !root.presenting {
                     if root.active-mode != "slides" {
                         root.set-mode("slides");
@@ -344,13 +369,22 @@ export component OfficeSuiteWindow inherits Window {
                     root.close-palette();
                     return accept;
                 }
+                if root.shortcut-overlay-open {
+                    root.shortcut-overlay-open = false;
+                    root-scope.focus();
+                    return accept;
+                }
+                if root.close-confirm-open {
+                    root.close-confirm-cancel();
+                    return accept;
+                }
                 if root.about-open {
                     root.about-open = false;
                     root-scope.focus();
                     return accept;
                 }
             }
-            if !root.presenting && !root.command-palette-open && !root.about-open {
+            if !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
                     root.redo();
                     return accept;
@@ -363,6 +397,14 @@ export component OfficeSuiteWindow inherits Window {
                     root.redo();
                     return accept;
                 }
+            }
+            reject
+        }
+
+        key-pressed(ev) => {
+            if ev.text == "?" && !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.open-shortcuts();
+                return accept;
             }
             reject
         }
@@ -524,6 +566,13 @@ export component OfficeSuiteWindow inherits Window {
                         cmd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                     }
                     Rectangle {
+                        width: 28px; height: 28px; y: 12px; border-radius: 6px;
+                        background: help-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "?"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        help-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-shortcuts(); } }
+                    }
+                    Rectangle {
                         width: 42px; height: 28px; y: 12px; border-radius: 6px;
                         background: loc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
@@ -662,9 +711,16 @@ export component OfficeSuiteWindow inherits Window {
                     }
                 }
 
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.writer-inspector-width = clamp(root.writer-inspector-width - delta, 220px, 520px);
+                        root.pane-layout-changed("writer-inspector", root.writer-inspector-width);
+                    }
+                }
+
                 // Right Block Editor & Document Stats
                 Rectangle {
-                    width: 320px;
+                    width: root.writer-inspector-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -920,9 +976,16 @@ export component OfficeSuiteWindow inherits Window {
                         }
                     }
 
+                    VerticalSplitHandle {
+                        dragged(delta) => {
+                            root.calc-chart-width = clamp(root.calc-chart-width - delta, 200px, 520px);
+                            root.pane-layout-changed("calc-chart", root.calc-chart-width);
+                        }
+                    }
+
                     // Live Linked Chart Panel
                     Rectangle {
-                        width: 310px;
+                        width: root.calc-chart-width;
                         background: UiTokens.bg-surface;
                         border-radius: 6px;
                         border-width: 1px;
@@ -970,7 +1033,7 @@ export component OfficeSuiteWindow inherits Window {
 
                 // Left Slide Sorter
                 Rectangle {
-                    width: 210px;
+                    width: root.slides-thumbs-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -1039,6 +1102,13 @@ export component OfficeSuiteWindow inherits Window {
                                 TouchArea { clicked => { root.slide-select(th.slide-index); } }
                             }
                         }
+                    }
+                }
+
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.slides-thumbs-width = clamp(root.slides-thumbs-width + delta, 150px, 360px);
+                        root.pane-layout-changed("slides-thumbs", root.slides-thumbs-width);
                     }
                 }
 
@@ -1174,9 +1244,16 @@ export component OfficeSuiteWindow inherits Window {
                     }
                 }
 
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.slides-inspector-width = clamp(root.slides-inspector-width - delta, 200px, 460px);
+                        root.pane-layout-changed("slides-inspector", root.slides-inspector-width);
+                    }
+                }
+
                 // Right Element Property Inspector
                 Rectangle {
-                    width: 268px;
+                    width: root.slides-inspector-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -1247,6 +1324,29 @@ export component OfficeSuiteWindow inherits Window {
                 root.execute-command-index(idx);
             }
             dismissed => { root.close-palette(); }
+        }
+
+        shortcut-overlay := ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => {
+                root.shortcut-overlay-open = false;
+                root-scope.focus();
+            }
+        }
+
+        close-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.close-confirm-open;
+            title: "未保存の編集があります";
+            message: "Writer / Calc / Slides に未保存の変更があります。保存せずに終了してもよろしいですか？";
+            confirm-label: "保存せず終了";
+            cancel-label: "キャンセル";
+            confirmed => { root.close-confirm-discard(); }
+            cancelled => { root.close-confirm-cancel(); }
         }
     }
 
