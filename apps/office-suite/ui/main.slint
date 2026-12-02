@@ -1,4 +1,4 @@
-import { AboutSlint, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { AboutSlint, LineEdit, ListView, Palette, TextEdit } from "std-widgets.slint";
 import {
     UiTokens,
     CommandPalette,
@@ -64,6 +64,124 @@ export struct SlideElementItem {
     selected: bool,
 }
 
+component PresentationOverlay inherits Rectangle {
+    in property <color> slide-bg-color;
+    in property <[SlideElementItem]> slide-elements;
+    in property <int> active-index;
+    in property <int> total-count;
+    callback prev-slide();
+    callback next-slide();
+    callback exit-presenting();
+
+    property <float> pres-scale: Math.clamp(
+        Math.min((self.width - 48px) / 960px, (self.height - 96px) / 540px),
+        0.35,
+        1.0
+    );
+
+    width: 100%;
+    height: 100%;
+    background: #020617;
+
+    // Absorb all clicks on backdrop so nothing passes through to hidden editor
+    TouchArea {
+        clicked => { pres-scope.focus(); }
+    }
+
+    pres-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        init => {
+            pres-scope.focus();
+        }
+
+        capture-key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.exit-presenting();
+                return accept;
+            }
+            if ev.text == Key.RightArrow || ev.text == " " {
+                root.next-slide();
+                return accept;
+            }
+            if ev.text == Key.LeftArrow {
+                root.prev-slide();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: 960px * root.pres-scale;
+            height: 540px * root.pres-scale;
+            x: (parent.width - self.width) / 2;
+            y: Math.max(16px, (parent.height - 64px - self.height) / 2);
+            background: root.slide-bg-color;
+            border-radius: 8px;
+            clip: true;
+
+            for el in root.slide-elements: Rectangle {
+                x: el.x-px * root.pres-scale;
+                y: el.y-px * root.pres-scale;
+                width: el.w-px * root.pres-scale;
+                height: el.h-px * root.pres-scale;
+                background: el.fill-color;
+                border-radius: el.kind == "circle" ? (self.height / 2) : (el.kind == "card" ? 12px : 6px);
+                border-width: 1px;
+                border-color: el.border-color;
+                Text {
+                    x: 10px * root.pres-scale; y: 8px * root.pres-scale;
+                    width: parent.width - 20px * root.pres-scale; height: parent.height - 16px * root.pres-scale;
+                    text: el.text;
+                    color: el.text-color;
+                    font-size: el.font-size-px * root.pres-scale;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    horizontal-alignment: el.kind == "circle" ? center : left;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Bottom presentation controls
+        Rectangle {
+            width: 320px; height: 36px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 48px;
+            border-radius: 18px;
+            background: #1e293bee;
+            border-width: 1px;
+            border-color: #475569;
+
+            TouchArea { }
+
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
+                Rectangle {
+                    width: 48px; height: 24px; border-radius: 4px; background: #334155;
+                    Text { text: "Prev"; color: #f8fafc; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.prev-slide(); } }
+                }
+                Text {
+                    text: (root.active-index + 1) + " / " + root.total-count;
+                    color: #f8fafc; font-size: 12px; font-weight: 700; vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 48px; height: 24px; border-radius: 4px; background: #334155;
+                    Text { text: "Next"; color: #f8fafc; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.next-slide(); } }
+                }
+                Rectangle {
+                    width: 58px; height: 24px; border-radius: 4px; background: #ef4444;
+                    Text { text: "Exit"; color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.exit-presenting(); } }
+                }
+            }
+        }
+    }
+}
+
 export component OfficeSuiteWindow inherits Window {
     title: @tr("SlintRust Office Suite");
     preferred-width: 1380px;
@@ -71,6 +189,23 @@ export component OfficeSuiteWindow inherits Window {
     min-width: 980px;
     min-height: 640px;
     background: UiTokens.bg-app;
+    forward-focus: root-scope;
+
+    public function focus-root() {
+        root-scope.focus();
+    }
+
+    public function open-palette() {
+        root.command-query = "";
+        root.update-command-query("");
+        root.command-palette-open = true;
+        cmd-palette.focus-input();
+    }
+
+    public function close-palette() {
+        root.command-palette-open = false;
+        root-scope.focus();
+    }
 
     in-out property <bool> dark-mode: false;
     public function apply-color-scheme(dark: bool) {
@@ -165,6 +300,9 @@ export component OfficeSuiteWindow inherits Window {
     callback slide-select-element(int);
     callback slide-move-element(int, float, float);
     callback slide-resize-element(int, float, float);
+    callback slide-stage-pointer-down(float, float);
+    callback slide-stage-pointer-move(float, float);
+    callback slide-stage-pointer-up();
     callback slide-update-elem-text(string);
     callback slide-bring-forward();
     callback slide-delete-element();
@@ -172,44 +310,57 @@ export component OfficeSuiteWindow inherits Window {
     callback slide-prev();
     callback slide-next();
 
-    FocusScope {
+    root-scope := FocusScope {
         width: 100%;
         height: 100%;
 
-        key-pressed(ev) => {
+        capture-key-pressed(ev) => {
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.command-palette-open = !root.command-palette-open;
+                if !root.presenting {
+                    if root.command-palette-open {
+                        root.close-palette();
+                    } else {
+                        root.open-palette();
+                    }
+                }
                 return accept;
             }
-            if ev.modifiers.control && (ev.text == "z" || ev.text == "Z") {
-                root.undo();
-                return accept;
-            }
-            if ev.modifiers.control && (ev.text == "y" || ev.text == "Y") {
-                root.redo();
+            if ev.text == Key.F5 && !root.command-palette-open && !root.about-open {
+                if !root.presenting {
+                    if root.active-mode != "slides" {
+                        root.set-mode("slides");
+                    }
+                    root.presenting = true;
+                }
                 return accept;
             }
             if ev.text == Key.Escape {
                 if root.presenting {
                     root.presenting = false;
+                    root-scope.focus();
                     return accept;
                 }
                 if root.command-palette-open {
-                    root.command-palette-open = false;
+                    root.close-palette();
                     return accept;
                 }
                 if root.about-open {
                     root.about-open = false;
+                    root-scope.focus();
                     return accept;
                 }
             }
-            if root.presenting {
-                if ev.text == Key.RightArrow || ev.text == " " {
-                    root.slide-next();
+            if !root.presenting && !root.command-palette-open && !root.about-open {
+                if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
+                    root.redo();
                     return accept;
                 }
-                if ev.text == Key.LeftArrow {
-                    root.slide-prev();
+                if ev.modifiers.control && (ev.text == "z" || ev.text == "Z") {
+                    root.undo();
+                    return accept;
+                }
+                if ev.modifiers.control && (ev.text == "y" || ev.text == "Y") {
+                    root.redo();
                     return accept;
                 }
             }
@@ -370,7 +521,7 @@ export component OfficeSuiteWindow inherits Window {
                         background: cmd-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        cmd-ta := TouchArea { clicked => { root.command-palette-open = true; } }
+                        cmd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                     }
                     Rectangle {
                         width: 42px; height: 28px; y: 12px; border-radius: 6px;
@@ -630,7 +781,11 @@ export component OfficeSuiteWindow inherits Window {
                     spacing: 10px;
 
                     // Virtualized 2D Grid
-                    Rectangle {
+                    calc-grid-box := Rectangle {
+                        property <length> calc-max-scroll-x: Math.max(
+                            0px,
+                            root.calc-headers.length * 108px - Math.max(1px, self.width - 44px)
+                        );
                         horizontal-stretch: 1;
                         background: UiTokens.bg-elevated;
                         border-radius: 6px;
@@ -641,7 +796,7 @@ export component OfficeSuiteWindow inherits Window {
                         VerticalLayout {
                             spacing: 0px;
 
-                            // Sticky Column Header Row (A..L)
+                            // Sticky Column Header Row (frozen '#' gutter + scrollable A..N)
                             Rectangle {
                                 height: 28px;
                                 background: UiTokens.bg-surface-alt;
@@ -650,27 +805,37 @@ export component OfficeSuiteWindow inherits Window {
                                 clip: true;
 
                                 HorizontalLayout {
-                                    x: -root.calc-scroll-x;
                                     spacing: 0px;
 
                                     Rectangle {
                                         width: 44px;
+                                        background: UiTokens.bg-surface-alt;
                                         border-width: 1px;
                                         border-color: UiTokens.border-subtle;
                                         Text { text: "#"; color: UiTokens.text-muted; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                                     }
 
-                                    for hdr in root.calc-headers: Rectangle {
-                                        width: hdr.width-px;
-                                        border-width: 1px;
-                                        border-color: UiTokens.border-subtle;
-                                        background: hdr.col-idx == root.calc-selected-col ? UiTokens.bg-selected : transparent;
-                                        Text { text: hdr.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        clip: true;
+
+                                        HorizontalLayout {
+                                            x: -Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x);
+                                            spacing: 0px;
+
+                                            for hdr in root.calc-headers: Rectangle {
+                                                width: hdr.width-px;
+                                                border-width: 1px;
+                                                border-color: UiTokens.border-subtle;
+                                                background: hdr.col-idx == root.calc-selected-col ? UiTokens.bg-selected : transparent;
+                                                Text { text: hdr.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // Virtualized Rows
+                            // Virtualized Rows (frozen row-number gutter + scrollable cells)
                             ListView {
                                 vertical-stretch: 1;
                                 for row in root.calc-rows: Rectangle {
@@ -678,7 +843,6 @@ export component OfficeSuiteWindow inherits Window {
                                     clip: true;
 
                                     HorizontalLayout {
-                                        x: -root.calc-scroll-x;
                                         spacing: 0px;
 
                                         Rectangle {
@@ -689,26 +853,36 @@ export component OfficeSuiteWindow inherits Window {
                                             Text { text: row.row-label; color: UiTokens.text-muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                                         }
 
-                                        for cell in row.cells: Rectangle {
-                                            width: 108px;
-                                            background: cell.selected ? UiTokens.bg-selected : (cell.is-error ? UiTokens.badge-error-bg : (row.row-idx == 0 ? UiTokens.bg-surface : transparent));
-                                            border-width: cell.selected ? 2px : 1px;
-                                            border-color: cell.selected ? UiTokens.accent : UiTokens.border-subtle;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            clip: true;
 
-                                            Text {
-                                                x: 6px;
-                                                width: parent.width - 12px;
-                                                height: parent.height;
-                                                text: cell.text;
-                                                color: cell.is-error ? UiTokens.badge-error-fg : (cell.is-formula ? UiTokens.accent : UiTokens.text-primary);
-                                                font-size: 11px;
-                                                font-weight: cell.bold ? 700 : 400;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
+                                            HorizontalLayout {
+                                                x: -Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x);
+                                                spacing: 0px;
 
-                                            TouchArea {
-                                                clicked => { root.calc-select-cell(row.row-idx, cell.col-idx); }
+                                                for cell in row.cells: Rectangle {
+                                                    width: 108px;
+                                                    background: cell.selected ? UiTokens.bg-selected : (cell.is-error ? UiTokens.badge-error-bg : (row.row-idx == 0 ? UiTokens.bg-surface : transparent));
+                                                    border-width: cell.selected ? 2px : 1px;
+                                                    border-color: cell.selected ? UiTokens.accent : UiTokens.border-subtle;
+
+                                                    Text {
+                                                        x: 6px;
+                                                        width: parent.width - 12px;
+                                                        height: parent.height;
+                                                        text: cell.text;
+                                                        color: cell.is-error ? UiTokens.badge-error-fg : (cell.is-formula ? UiTokens.accent : UiTokens.text-primary);
+                                                        font-size: 11px;
+                                                        font-weight: cell.bold ? 700 : 400;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+
+                                                    TouchArea {
+                                                        clicked => { root.calc-select-cell(row.row-idx, cell.col-idx); }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -732,13 +906,13 @@ export component OfficeSuiteWindow inherits Window {
                                         width: 56px; height: 18px; y: 3px; border-radius: 3px;
                                         background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
                                         Text { text: "< Scroll"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { clicked => { root.calc-scroll-x = Math.max(0px, root.calc-scroll-x - 160px); } }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-scroll-x = Math.max(0px, Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x) - 160px); } }
                                     }
                                     Rectangle {
                                         width: 56px; height: 18px; y: 3px; border-radius: 3px;
                                         background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
                                         Text { text: "Scroll >"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { clicked => { root.calc-scroll-x = Math.min(640px, root.calc-scroll-x + 160px); } }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-scroll-x = Math.min(calc-grid-box.calc-max-scroll-x, Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x) + 160px); } }
                                     }
                                     Text { text: "Sheet: " + root.calc-sheet-name; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
                                 }
@@ -902,14 +1076,20 @@ export component OfficeSuiteWindow inherits Window {
                             }
                         }
 
-                        // Centered 16:9 Slide Stage (scaled 0.78x of 960x540 => 748x421)
-                        Rectangle {
+                        // Centered 16:9 Slide Stage (dynamically scaled to fit available pane without overflowing sidebars)
+                        stage-host := Rectangle {
+                            property <float> stage-scale: Math.clamp(
+                                Math.min((self.width - 16px) / 960px, (self.height - 16px) / 540px),
+                                0.35,
+                                0.779
+                            );
                             vertical-stretch: 1;
                             background: transparent;
+                            clip: true;
 
                             stage := Rectangle {
-                                width: 748px;
-                                height: 421px;
+                                width: 960px * stage-host.stage-scale;
+                                height: 540px * stage-host.stage-scale;
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 background: root.slide-bg-color;
@@ -919,71 +1099,31 @@ export component OfficeSuiteWindow inherits Window {
                                 clip: true;
 
                                 for el in root.slide-elements: Rectangle {
-                                    property <bool> dragging: false;
-                                    property <length> drag-start-mx: 0px;
-                                    property <length> drag-start-my: 0px;
-                                    property <length> orig-x: 0px;
-                                    property <length> orig-y: 0px;
-
-                                    x: el.x-px * 0.779;
-                                    y: el.y-px * 0.779;
-                                    width: el.w-px * 0.779;
-                                    height: el.h-px * 0.779;
+                                    x: el.x-px * stage-host.stage-scale;
+                                    y: el.y-px * stage-host.stage-scale;
+                                    width: el.w-px * stage-host.stage-scale;
+                                    height: el.h-px * stage-host.stage-scale;
                                     background: el.fill-color;
                                     border-radius: el.kind == "circle" ? (self.height / 2) : (el.kind == "card" ? 10px : 4px);
                                     border-width: el.selected ? 2px : 1px;
                                     border-color: el.selected ? #38bdf8 : el.border-color;
 
                                     Text {
-                                        x: 8px;
-                                        y: 6px;
-                                        width: parent.width - 16px;
-                                        height: parent.height - 12px;
+                                        x: 8px * stage-host.stage-scale;
+                                        y: 6px * stage-host.stage-scale;
+                                        width: parent.width - 16px * stage-host.stage-scale;
+                                        height: parent.height - 12px * stage-host.stage-scale;
                                         text: el.text;
                                         color: el.text-color;
-                                        font-size: el.font-size-px * 0.78;
+                                        font-size: el.font-size-px * stage-host.stage-scale;
                                         font-weight: 600;
                                         wrap: word-wrap;
                                         horizontal-alignment: el.kind == "circle" ? center : left;
                                         vertical-alignment: center;
                                     }
 
-                                    // Anchor-delta drag move TouchArea
-                                    TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: parent.dragging ? grabbing : pointer;
-                                        pointer-event(ev) => {
-                                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                                root.slide-select-element(el.elem-id);
-                                                parent.dragging = true;
-                                                parent.drag-start-mx = self.mouse-x;
-                                                parent.drag-start-my = self.mouse-y;
-                                                parent.orig-x = el.x-px;
-                                                parent.orig-y = el.y-px;
-                                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                                parent.dragging = false;
-                                            }
-                                        }
-                                        moved => {
-                                            if parent.dragging {
-                                                root.slide-move-element(
-                                                    el.elem-id,
-                                                    (parent.orig-x + (self.mouse-x - parent.drag-start-mx) / 0.779) / 1px,
-                                                    (parent.orig-y + (self.mouse-y - parent.drag-start-my) / 0.779) / 1px,
-                                                );
-                                            }
-                                        }
-                                    }
-
-                                    // Bottom-right resize handle (visible when selected)
+                                    // Visual bottom-right resize handle (hit-tested by stationary stage TouchArea)
                                     if el.selected: Rectangle {
-                                        property <bool> resizing: false;
-                                        property <length> r-start-mx: 0px;
-                                        property <length> r-start-my: 0px;
-                                        property <length> orig-w: 0px;
-                                        property <length> orig-h: 0px;
-
                                         x: parent.width - 10px;
                                         y: parent.height - 10px;
                                         width: 12px;
@@ -992,29 +1132,40 @@ export component OfficeSuiteWindow inherits Window {
                                         background: #38bdf8;
                                         border-width: 1px;
                                         border-color: #ffffff;
+                                    }
+                                }
 
-                                        TouchArea {
-                                            mouse-cursor: nwse-resize;
-                                            pointer-event(ev) => {
-                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                                    parent.resizing = true;
-                                                    parent.r-start-mx = self.mouse-x;
-                                                    parent.r-start-my = self.mouse-y;
-                                                    parent.orig-w = el.w-px;
-                                                    parent.orig-h = el.h-px;
-                                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                                    parent.resizing = false;
-                                                }
-                                            }
-                                            moved => {
-                                                if parent.resizing {
-                                                    root.slide-resize-element(
-                                                        el.elem-id,
-                                                        (parent.orig-w + (self.mouse-x - parent.r-start-mx) / 0.779) / 1px,
-                                                        (parent.orig-h + (self.mouse-y - parent.r-start-my) / 0.779) / 1px,
-                                                    );
-                                                }
-                                            }
+                                // Stationary stage-level TouchArea: immune to element model updates & local-coord oscillation
+                                stage-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: self.pressed ? grabbing : pointer;
+                                    accessible-role: groupbox;
+                                    accessible-label: "Slide Canvas Stage";
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                            root-scope.focus();
+                                            root.slide-stage-pointer-down(
+                                                (self.mouse-x / 1px) / stage-host.stage-scale,
+                                                (self.mouse-y / 1px) / stage-host.stage-scale,
+                                            );
+                                        } else if ev.kind == PointerEventKind.move && self.pressed {
+                                            root.slide-stage-pointer-move(
+                                                (self.mouse-x / 1px) / stage-host.stage-scale,
+                                                (self.mouse-y / 1px) / stage-host.stage-scale,
+                                            );
+                                        } else if ev.kind == PointerEventKind.cancel
+                                            || (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left)
+                                        {
+                                            root.slide-stage-pointer-up();
+                                        }
+                                    }
+                                    moved => {
+                                        if self.pressed {
+                                            root.slide-stage-pointer-move(
+                                                (self.mouse-x / 1px) / stage-host.stage-scale,
+                                                (self.mouse-y / 1px) / stage-host.stage-scale,
+                                            );
                                         }
                                     }
                                 }
@@ -1083,98 +1234,41 @@ export component OfficeSuiteWindow inherits Window {
                 }
             }
         }
-    }
 
-    // Full-window Presentation Mode Overlay
-    if root.presenting: Rectangle {
-        width: 100%;
-        height: 100%;
-        background: #020617;
-
-        Rectangle {
-            width: 960px;
-            height: 540px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            background: root.slide-bg-color;
-            border-radius: 8px;
-            clip: true;
-
-            for el in root.slide-elements: Rectangle {
-                x: el.x-px;
-                y: el.y-px;
-                width: el.w-px;
-                height: el.h-px;
-                background: el.fill-color;
-                border-radius: el.kind == "circle" ? (self.height / 2) : (el.kind == "card" ? 12px : 6px);
-                border-width: 1px;
-                border-color: el.border-color;
-                Text {
-                    x: 10px; y: 8px;
-                    width: parent.width - 20px; height: parent.height - 16px;
-                    text: el.text;
-                    color: el.text-color;
-                    font-size: el.font-size-px;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                    horizontal-alignment: el.kind == "circle" ? center : left;
-                    vertical-alignment: center;
-                }
+        cmd-palette := CommandPalette {
+            width: 100%;
+            height: 100%;
+            open: root.command-palette-open;
+            query <=> root.command-query;
+            items: root.command-items;
+            query-changed(q) => { root.update-command-query(q); }
+            execute-selected(idx) => {
+                root.close-palette();
+                root.execute-command-index(idx);
             }
-        }
-
-        // Bottom presentation controls
-        Rectangle {
-            width: 320px; height: 36px;
-            x: (parent.width - self.width) / 2;
-            y: parent.height - 56px;
-            border-radius: 18px;
-            background: #1e293bee;
-            border-width: 1px;
-            border-color: #475569;
-
-            HorizontalLayout {
-                padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                Rectangle {
-                    width: 48px; height: 24px; border-radius: 4px; background: #334155;
-                    Text { text: "Prev"; color: #f8fafc; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.slide-prev(); } }
-                }
-                Text {
-                    text: (root.slide-active-index + 1) + " / " + root.slide-total-count;
-                    color: #f8fafc; font-size: 12px; font-weight: 700; vertical-alignment: center;
-                }
-                Rectangle {
-                    width: 48px; height: 24px; border-radius: 4px; background: #334155;
-                    Text { text: "Next"; color: #f8fafc; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.slide-next(); } }
-                }
-                Rectangle {
-                    width: 58px; height: 24px; border-radius: 4px; background: #ef4444;
-                    Text { text: "Exit"; color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.presenting = false; } }
-                }
-            }
+            dismissed => { root.close-palette(); }
         }
     }
 
-    if root.command-palette-open: CommandPalette {
-        open: root.command-palette-open;
-        query <=> root.command-query;
-        items: root.command-items;
-        query-changed(q) => { root.update-command-query(q); }
-        execute-selected(idx) => {
-            root.command-palette-open = false;
-            root.execute-command-index(idx);
+    // Full-window Presentation Mode Overlay (dedicated FocusScope + full backdrop click absorb)
+    if root.presenting: PresentationOverlay {
+        slide-bg-color: root.slide-bg-color;
+        slide-elements: root.slide-elements;
+        active-index: root.slide-active-index;
+        total-count: root.slide-total-count;
+        prev-slide => { root.slide-prev(); }
+        next-slide => { root.slide-next(); }
+        exit-presenting => {
+            root.presenting = false;
+            root-scope.focus();
         }
-        dismissed => { root.command-palette-open = false; }
     }
 
     if root.about-open: Rectangle {
         width: 100%;
         height: 100%;
         background: UiTokens.scrim;
-        TouchArea { clicked => { root.about-open = false; } }
+        TouchArea { clicked => { root.about-open = false; root-scope.focus(); } }
 
         Rectangle {
             width: 450px;
@@ -1185,6 +1279,9 @@ export component OfficeSuiteWindow inherits Window {
             border-radius: UiTokens.radius-lg;
             border-width: 1px;
             border-color: UiTokens.border;
+
+            // Absorb clicks inside modal card so scrim TouchArea does not dismiss
+            TouchArea { }
 
             VerticalLayout {
                 padding: 20px;
@@ -1203,7 +1300,7 @@ export component OfficeSuiteWindow inherits Window {
                         width: 84px; height: 30px; border-radius: 6px;
                         background: UiTokens.accent;
                         Text { text: "Close"; color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.about-open = false; } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.about-open = false; root-scope.focus(); } }
                     }
                 }
             }

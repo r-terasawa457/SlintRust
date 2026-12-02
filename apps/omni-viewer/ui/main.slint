@@ -38,11 +38,32 @@ export component OmniViewerWindow inherits Window {
     min-width: 960px;
     min-height: 620px;
     background: UiTokens.bg-app;
+    forward-focus: root-scope;
+
+    public function focus-root() {
+        root-scope.focus();
+    }
+
+    public function open-palette() {
+        root.command-query = "";
+        root.update-command-query("");
+        root.command-palette-open = true;
+        cmd-palette.focus-input();
+    }
+
+    public function close-palette() {
+        root.command-palette-open = false;
+        root-scope.focus();
+    }
 
     in-out property <bool> dark-mode: false;
     public function apply-color-scheme(dark: bool) {
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
     }
+    public function apply-system-color-scheme() {
+        Palette.color-scheme = ColorScheme.unknown;
+    }
+    in-out property <length> md-scroll-y: 0px;
     in-out property <string> locale-code: "ja";
     in-out property <string> active-filter: "ALL";
     in-out property <string> active-mode: "pdf"; // "pdf" | "image" | "markdown" | "video"
@@ -113,25 +134,38 @@ export component OmniViewerWindow inherits Window {
     callback execute-command-index(int);
     callback execute-command(string);
 
-    FocusScope {
+    root-scope := FocusScope {
         width: 100%;
         height: 100%;
 
-        key-pressed(ev) => {
+        capture-key-pressed(ev) => {
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.command-palette-open = !root.command-palette-open;
+                if root.command-palette-open {
+                    root.close-palette();
+                } else {
+                    root.open-palette();
+                }
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "o" || ev.text == "O") && !root.command-palette-open && !root.about-open {
+                root.open-file-dialog();
                 return accept;
             }
             if ev.text == Key.Escape {
                 if root.command-palette-open {
-                    root.command-palette-open = false;
+                    root.close-palette();
                     return accept;
                 }
                 if root.about-open {
                     root.about-open = false;
+                    root-scope.focus();
                     return accept;
                 }
             }
+            reject
+        }
+
+        key-pressed(ev) => {
             if !root.command-palette-open && !root.about-open {
                 if ev.text == Key.LeftArrow {
                     if root.active-mode == "video" { root.video-step-back(); } else { root.prev-page(); }
@@ -143,6 +177,14 @@ export component OmniViewerWindow inherits Window {
                 }
                 if ev.text == " " && root.active-mode == "video" {
                     root.video-toggle-play();
+                    return accept;
+                }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "r" || ev.text == "R") && root.active-mode != "markdown" {
+                    root.rotate-cw();
+                    return accept;
+                }
+                if !ev.modifiers.control && !ev.modifiers.alt && ev.text == "0" && root.active-mode != "markdown" {
+                    root.fit-width();
                     return accept;
                 }
             }
@@ -233,7 +275,7 @@ export component OmniViewerWindow inherits Window {
                         background: cmd-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        cmd-ta := TouchArea { clicked => { root.command-palette-open = true; } }
+                        cmd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                     }
 
                     Rectangle {
@@ -448,6 +490,7 @@ export component OmniViewerWindow inherits Window {
                             ListView {
                                 width: 100%;
                                 height: 100%;
+                                content-y <=> root.md-scroll-y;
                                 for blk in root.markdown-blocks: Rectangle {
                                     background: blk.kind == "code" ? UiTokens.bg-surface-alt : (blk.kind == "quote" ? UiTokens.bg-selected : transparent);
                                     border-radius: 4px;
@@ -568,18 +611,20 @@ export component OmniViewerWindow inherits Window {
                 }
             }
         }
-    }
 
-    if root.command-palette-open: CommandPalette {
-        open: root.command-palette-open;
-        query <=> root.command-query;
-        items: root.command-items;
-        query-changed(q) => { root.update-command-query(q); }
-        execute-selected(idx) => {
-            root.command-palette-open = false;
-            root.execute-command-index(idx);
+        cmd-palette := CommandPalette {
+            width: 100%;
+            height: 100%;
+            open: root.command-palette-open;
+            query <=> root.command-query;
+            items: root.command-items;
+            query-changed(q) => { root.update-command-query(q); }
+            execute-selected(idx) => {
+                root.close-palette();
+                root.execute-command-index(idx);
+            }
+            dismissed => { root.close-palette(); }
         }
-        dismissed => { root.command-palette-open = false; }
     }
 
     if root.about-open: Rectangle {
@@ -587,7 +632,7 @@ export component OmniViewerWindow inherits Window {
         height: 100%;
         background: UiTokens.scrim;
 
-        TouchArea { clicked => { root.about-open = false; } }
+        TouchArea { clicked => { root.about-open = false; root-scope.focus(); } }
 
         Rectangle {
             width: 440px;
@@ -598,6 +643,9 @@ export component OmniViewerWindow inherits Window {
             border-radius: UiTokens.radius-lg;
             border-width: 1px;
             border-color: UiTokens.border;
+
+            // Absorb clicks inside modal card so scrim TouchArea does not dismiss
+            TouchArea { }
 
             VerticalLayout {
                 padding: 20px;
@@ -616,7 +664,7 @@ export component OmniViewerWindow inherits Window {
                         width: 84px; height: 30px; border-radius: 6px;
                         background: UiTokens.accent;
                         Text { text: "Close"; color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.about-open = false; } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.about-open = false; root-scope.focus(); } }
                     }
                 }
             }

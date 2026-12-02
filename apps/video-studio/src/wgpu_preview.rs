@@ -137,9 +137,7 @@ pub fn attach_wgpu_preview(
     let ui_weak = ui.as_weak();
     let mut gpu_state: Option<GpuPreviewState> = None;
 
-    ui.set_wgpu_active(true);
-
-    ui.window().set_rendering_notifier(move |state, graphics_api| {
+    let res = ui.window().set_rendering_notifier(move |state, graphics_api| {
         let Some(ui) = ui_weak.upgrade() else {
             return;
         };
@@ -289,5 +287,9 @@ pub fn attach_wgpu_preview(
             }
             _ => {}
         }
-    })
+    });
+    if res.is_ok() {
+        ui.set_wgpu_active(true);
+    }
+    res
 }

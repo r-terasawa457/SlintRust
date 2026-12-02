@@ -7,6 +7,10 @@ export component StatusBar inherits Rectangle {
     in property <string> viewport-label: "Wide";
     in property <int> unread-notifications: 0;
     in property <string> sync-state: "saved";
+    in property <bool> show-sync-button: true;
+    in property <bool> show-notifications-button: true;
+    in property <bool> show-shortcuts-button: true;
+    in property <bool> show-command-palette-button: true;
 
     callback open-command-palette();
     callback open-shortcuts();
@@ -64,7 +68,7 @@ export component StatusBar inherits Rectangle {
         HorizontalLayout {
             spacing: 6px;
 
-            Rectangle {
+            if root.show-sync-button: Rectangle {
                 height: 20px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 4px;
@@ -90,7 +94,7 @@ export component StatusBar inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if root.show-notifications-button: Rectangle {
                 height: 20px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 4px;
@@ -131,7 +135,7 @@ export component StatusBar inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if root.show-command-palette-button: Rectangle {
                 height: 20px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 4px;
@@ -156,7 +160,7 @@ export component StatusBar inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if root.show-shortcuts-button: Rectangle {
                 height: 20px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 4px;

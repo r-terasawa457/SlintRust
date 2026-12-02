@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, PhysicalSize};
 
 use crate::MdStudioWindow;
@@ -163,6 +164,134 @@ fn md_03_view_modes_command_palette_i18n_and_about_slint() {
             .next()
             .is_some(),
         "AboutSlint must be rendered in About modal"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn send_ctrl_chord(ui: &MdStudioWindow, key: &str) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: key.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: key.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    tick();
+}
+
+#[test]
+fn md_04_preview_mode_shortcuts_outline_scroll_and_vault_integrity() {
+    let (ui, _ctrl, dir) = setup_studio("e2e_interactions");
+
+    // 1. Real Ctrl+3 enters Preview-only mode (unmounting TextEdit); shortcuts must still work!
+    send_ctrl_chord(&ui, "3");
+    assert_eq!(ui.get_view_mode(), 2, "Ctrl+3 must switch to Preview mode");
+    send_ctrl_chord(&ui, "2");
+    assert_eq!(
+        ui.get_view_mode(),
+        1,
+        "Ctrl+2 must still work after TextEdit unmounted in Preview mode"
+    );
+
+    // 2. Command Palette open: Ctrl+S must be ignored behind modal; Ctrl+K toggles it closed.
+    ui.invoke_task_checkbox_toggled(2);
+    tick();
+    assert!(ui.get_active_note_dirty());
+    send_ctrl_chord(&ui, "k");
+    assert!(ui.get_command_palette_open(), "Ctrl+K must open Command Palette");
+    send_ctrl_chord(&ui, "s");
+    assert!(
+        ui.get_active_note_dirty(),
+        "Ctrl+S must be ignored while Command Palette is open"
+    );
+    send_ctrl_chord(&ui, "k");
+    assert!(
+        !ui.get_command_palette_open(),
+        "Second Ctrl+K must toggle Command Palette closed"
+    );
+
+    // 3. Delete + Edit other note + Restore + Undo must NOT corrupt restored note
+    let deleted_title = ui.get_active_note_title().to_string();
+    let deleted_body = ui.get_editor_text().to_string();
+    ui.invoke_delete_note_clicked();
+    tick();
+    assert_ne!(ui.get_active_note_title().as_str(), deleted_title.as_str());
+    let other_body = ui.get_editor_text().to_string();
+    ui.invoke_editor_text_changed(format!("{other_body}\nEdited on other note").into());
+    tick();
+    assert!(ui.get_can_undo());
+
+    let restore_toast = ui.get_active_toasts().row_data(0).expect("restore toast");
+    ui.invoke_toast_action_clicked(restore_toast.id, restore_toast.undo_token);
+    tick();
+    assert_eq!(ui.get_active_note_title().as_str(), deleted_title.as_str());
+    assert!(
+        !ui.get_can_undo(),
+        "Restoring a deleted note must reset Undo stack so other note edits cannot corrupt it"
+    );
+    ui.invoke_undo_clicked();
+    tick();
+    assert_eq!(ui.get_editor_text().as_str(), deleted_body.as_str());
+
+    // 4. Delete + Create new notes must never collide on note IDs
+    ui.invoke_new_note_clicked();
+    tick();
+    let first_created_title = ui.get_active_note_title().to_string();
+    ui.invoke_delete_note_clicked();
+    tick();
+    ui.invoke_new_note_clicked();
+    tick();
+    let second_created_title = ui.get_active_note_title().to_string();
+    assert_ne!(
+        first_created_title, second_created_title,
+        "Monotonic next_note_seq must prevent title/ID collisions after Delete + Create"
+    );
+
+    // 5. Outline click in Edit-only mode switches to Split, highlights block, scrolls, and note switch resets scroll
+    ui.invoke_note_selected("welcome".into());
+    tick();
+    let mut tall_md = String::from("# Top Heading\n\n");
+    for i in 0..30 {
+        tall_md.push_str(&format!("Paragraph line {i} with enough content to overflow viewport.\n\n"));
+    }
+    tall_md.push_str("## Bottom Target Heading\n\nFinal paragraph.\n");
+    ui.invoke_editor_text_changed(tall_md.into());
+    tick();
+    ui.set_view_mode(0);
+    tick();
+    let outline_count = ui.get_outline_items().row_count();
+    assert!(outline_count >= 2);
+    let last_heading = ui.get_outline_items().row_data(outline_count - 1).unwrap();
+    ui.invoke_outline_clicked(last_heading.target_block);
+    tick();
+    assert_eq!(
+        ui.get_view_mode(),
+        1,
+        "Clicking Outline in Edit-only mode must reveal Preview (Split mode)"
+    );
+    let target_row = ui
+        .get_preview_blocks()
+        .row_data(last_heading.target_block as usize)
+        .unwrap();
+    assert!(target_row.highlighted, "Target preview block must be highlighted");
+    assert!(
+        ui.get_preview_scroll_y() < 0.0,
+        "Outline click must scroll preview to target heading, got {}",
+        ui.get_preview_scroll_y()
+    );
+
+    ui.invoke_note_selected("slint-walls".into());
+    tick();
+    assert_eq!(
+        ui.get_preview_scroll_y(),
+        0.0,
+        "Switching notes must reset preview scroll position to 0"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

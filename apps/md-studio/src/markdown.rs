@@ -303,21 +303,42 @@ pub fn parse_markdown_document(src: &str) -> ParsedMarkdown {
 }
 
 /// Toggle the `task_ordinal`-th GFM task checkbox (`- [ ]` <-> `- [x]`) directly in Markdown source.
+/// Skips fenced code blocks (``` / ~~~) and empty task lines so ordinals match `parse_markdown_document`.
 pub fn toggle_task_checkbox_in_source(src: &str, task_ordinal: usize) -> Option<String> {
     let mut current = 0usize;
     let mut lines: Vec<String> = src.lines().map(ToString::to_string).collect();
     let had_trailing_newline = src.ends_with('\n');
+    let mut active_fence: Option<(char, usize)> = None;
 
     for line in &mut lines {
         let trimmed = line.trim_start();
+        if let Some((fence_ch, fence_len)) = active_fence {
+            let run_len = trimmed.chars().take_while(|&c| c == fence_ch).count();
+            if run_len >= fence_len && trimmed[run_len..].trim().is_empty() {
+                active_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fence_ch = trimmed.chars().next().unwrap_or('`');
+            let run_len = trimmed.chars().take_while(|&c| c == fence_ch).count();
+            if run_len >= 3 {
+                active_fence = Some((fence_ch, run_len));
+                continue;
+            }
+        }
+
         let indent_len = line.len() - trimmed.len();
         let bullet_ok = trimmed.starts_with("- [ ] ")
             || trimmed.starts_with("- [x] ")
             || trimmed.starts_with("- [X] ")
             || trimmed.starts_with("* [ ] ")
             || trimmed.starts_with("* [x] ")
-            || trimmed.starts_with("* [X] ");
-        if bullet_ok {
+            || trimmed.starts_with("* [X] ")
+            || trimmed.starts_with("+ [ ] ")
+            || trimmed.starts_with("+ [x] ")
+            || trimmed.starts_with("+ [X] ");
+        if bullet_ok && !trimmed[6..].trim().is_empty() {
             if current == task_ordinal {
                 let bullet = &trimmed[0..1];
                 let rest = &trimmed[6..];
@@ -463,5 +484,40 @@ fn main() {}
         assert!(toggled0.starts_with("- [x] First\n"));
         let toggled1 = toggle_task_checkbox_in_source(&toggled0, 1).unwrap();
         assert!(toggled1.contains("- [ ] Second"));
+    }
+
+    #[test]
+    fn task_checkbox_toggle_ignores_fenced_code_and_supports_plus_bullet() {
+        let src = "\
+```markdown
+- [ ] Fake inside backtick fence
+```
+
+~~~
+- [ ] Fake inside tilde fence
+~~~
+
+- [ ] 
+- [ ] Real dash task
++ [ ] Real plus task
+";
+        let parsed = parse_markdown_document(src);
+        let tasks: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter(|b| b.kind == PreviewBlockKind::TaskItem)
+            .collect();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].task_ordinal, 0);
+        assert_eq!(tasks[1].task_ordinal, 1);
+
+        let after0 = toggle_task_checkbox_in_source(src, 0).unwrap();
+        assert!(after0.contains("- [ ] Fake inside backtick fence"));
+        assert!(after0.contains("- [ ] Fake inside tilde fence"));
+        assert!(after0.contains("- [x] Real dash task"));
+        assert!(after0.contains("+ [ ] Real plus task"));
+
+        let after1 = toggle_task_checkbox_in_source(&after0, 1).unwrap();
+        assert!(after1.contains("+ [x] Real plus task"));
     }
 }

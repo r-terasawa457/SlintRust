@@ -1,10 +1,32 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use desktop_integration::diagnostics::DiagnosticLogger;
+use i_slint_backend_testing::ElementHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::OmniViewerWindow;
 use crate::controller::{OmniViewerController, OmniViewerServices};
+
+fn ensure_test_platform() {
+    thread_local! {
+        static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    }
+    INITIALIZED.with(|init| {
+        if !init.get() {
+            i_slint_backend_testing::init_no_event_loop();
+            init.set(true);
+        }
+    });
+}
+
+fn tick() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+}
 
 fn unique_test_dir(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -20,7 +42,7 @@ fn unique_test_dir(tag: &str) -> PathBuf {
 }
 
 fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, PathBuf) {
-    i_slint_backend_testing::init_no_event_loop();
+    ensure_test_platform();
     let dir = unique_test_dir(tag);
     let ui = OmniViewerWindow::new().expect("window creation");
     let ctrl = OmniViewerController::attach(
@@ -31,7 +53,68 @@ fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, Path
             tokio_handle: None,
         },
     );
+    ui.show().expect("show OmniViewerWindow");
+    ui.window().set_size(PhysicalSize::new(1360, 860));
+    tick();
+    ui.invoke_focus_root();
+    tick();
     (ui, ctrl, dir)
+}
+
+fn drag_line(ui: &OmniViewerWindow, from: LogicalPosition, to: LogicalPosition, steps: usize) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: from });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let p = LogicalPosition::new(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+        );
+        win.dispatch_event(WindowEvent::PointerMoved { position: p });
+        tick();
+    }
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn click_at(ui: &OmniViewerWindow, pos: LogicalPosition) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: pos });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn send_key(ui: &OmniViewerWindow, text: impl Into<SharedString>) {
+    let t = text.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+    tick();
+}
+
+fn send_chord(ui: &OmniViewerWindow, modifier: Key, key: &str) {
+    let win = ui.window();
+    let m: SharedString = modifier.into();
+    let k: SharedString = key.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    win.dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: k });
+    win.dispatch_event(WindowEvent::KeyReleased { text: m });
+    tick();
 }
 
 #[test]
@@ -94,6 +177,121 @@ fn ui_toggles_theme_locale_and_command_palette() {
 
     ui.invoke_execute_command("about".into());
     assert!(ui.get_about_open());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_viewport_pan_toolbar_absorb_pdf_zoom_continuity_and_switch_reset() {
+    let (ui, _ctrl, dir) = setup_test_ui("viewport_pan");
+
+    // 1. PDF zoom continuity: base_img_height must NOT shrink when zoom drops to 0.5
+    let base_h_1x = ui.get_base_img_height();
+    ui.invoke_set_zoom(0.5);
+    tick();
+    let base_h_half = ui.get_base_img_height();
+    assert!(
+        (base_h_half - base_h_1x).abs() < 4.0,
+        "PDF base height must stay continuous at 0.5x (1.0x={}, 0.5x={})",
+        base_h_1x,
+        base_h_half
+    );
+
+    // 2. Real pointer drag on ZoomableViewport pans pan-x / pan-y
+    let vp = ElementHandle::find_by_element_type_name(&ui, "ZoomableViewport")
+        .next()
+        .expect("ZoomableViewport should exist");
+    let vpos = vp.absolute_position();
+    let vsz = vp.size();
+    let center = LogicalPosition::new(vpos.x + vsz.width * 0.5, vpos.y + vsz.height * 0.5);
+    drag_line(&ui, center, LogicalPosition::new(center.x + 60.0, center.y + 40.0), 5);
+    assert!((ui.get_pan_x() - 60.0).abs() < 4.0);
+    assert!((ui.get_pan_y() - 40.0).abs() < 4.0);
+
+    // 3. Dragging on floating zoom toolbar padding must NOT leak pan to viewport
+    let pan_before = ui.get_pan_x();
+    let tb_pad = LogicalPosition::new(vpos.x + vsz.width - 14.0, vpos.y + vsz.height - 14.0);
+    drag_line(&ui, tb_pad, LogicalPosition::new(tb_pad.x - 40.0, tb_pad.y), 4);
+    assert!(
+        (ui.get_pan_x() - pan_before).abs() < 1.0,
+        "floating zoom toolbar must absorb pointer drags"
+    );
+
+    // 4. Switching media resets zoom=1.0, pan=0, video_playing=false
+    ui.invoke_select_media(1);
+    tick();
+    assert!((ui.get_zoom_scale() - 1.0).abs() < 1e-3);
+    assert!(ui.get_pan_x().abs() < 1e-3);
+    assert!(ui.get_pan_y().abs() < 1e-3);
+
+    // Switching to Markdown clears histogram-bars
+    ui.invoke_select_media(2);
+    tick();
+    assert_eq!(ui.get_histogram_bars().row_count(), 0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_shortcuts_mru_palette_about_modal_and_non_looping_video_restart() {
+    let (ui, _ctrl, dir) = setup_test_ui("shortcuts_video");
+
+    // Keyboard RightArrow/LeftArrow navigate PDF pages
+    assert_eq!(ui.get_current_page(), 0);
+    send_key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_current_page(), 1);
+    send_key(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_current_page(), 0);
+
+    // 'R' rotates 90 deg, '0' resets zoom/pan
+    send_key(&ui, "r");
+    assert_eq!(ui.get_rotation_deg(), 90);
+    ui.invoke_set_zoom(2.0);
+    tick();
+    send_key(&ui, "0");
+    assert!((ui.get_zoom_scale() - 1.0).abs() < 1e-3);
+
+    // Ctrl+K CommandPalette MRU sync & all 11 commands visible
+    send_chord(&ui, Key::Control, "k");
+    assert!(ui.get_command_palette_open());
+    assert!(ui.get_command_items().row_count() >= 11);
+    let loc_idx = (0..ui.get_command_items().row_count())
+        .find(|&i| ui.get_command_items().row_data(i).unwrap().id.as_str() == "toggle-locale")
+        .expect("toggle-locale should exist");
+    ui.invoke_execute_command_index(loc_idx as i32);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "en");
+    send_chord(&ui, Key::Control, "k");
+    assert_eq!(
+        ui.get_command_items().row_data(0).unwrap().id.as_str(),
+        "toggle-locale"
+    );
+    ui.invoke_execute_command_index(0);
+    tick();
+    assert_eq!(ui.get_locale_code().as_str(), "ja");
+
+    // About modal interior click does NOT dismiss
+    ui.set_about_open(true);
+    tick();
+    click_at(&ui, LogicalPosition::new(680.0, 430.0));
+    assert!(ui.get_about_open());
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_about_open());
+
+    // Non-looping video at last frame restarts from frame 0 when Play is toggled
+    ui.invoke_select_media(3);
+    tick();
+    ui.invoke_video_toggle_loop(); // looping = false
+    ui.invoke_video_jump_end();
+    tick();
+    assert_eq!(ui.get_current_page(), ui.get_total_pages() - 1);
+    ui.invoke_video_toggle_play();
+    assert!(ui.get_video_playing());
+    assert_eq!(ui.get_current_page(), 0, "should rewind to frame 0 on Play from end");
+    tick();
+    assert!(ui.get_video_playing());
+    assert!(ui.get_current_page() >= 1, "playback timer should advance from frame 0");
+    ui.invoke_video_toggle_play(); // stop timer cleanly
 
     let _ = std::fs::remove_dir_all(dir);
 }

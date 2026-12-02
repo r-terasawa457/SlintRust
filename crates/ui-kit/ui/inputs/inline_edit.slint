@@ -1,6 +1,40 @@
 import { LineEdit } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
 
+component InlineEditInput inherits FocusScope {
+    in-out property <string> text;
+    callback accepted(string);
+    callback cancelled();
+
+    init => {
+        edit-le.focus();
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.cancelled();
+            return accept;
+        }
+        return reject;
+    }
+
+    HorizontalLayout {
+        spacing: 4px;
+        edit-le := LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.text;
+            accepted(val) => {
+                root.accepted(val);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.cancelled();
+                }
+            }
+        }
+    }
+}
+
 export component InlineEdit inherits Rectangle {
     in-out property <string> value: "";
     in property <string> placeholder: "クリックして編集...";
@@ -8,6 +42,12 @@ export component InlineEdit inherits Rectangle {
     property <string> draft: "";
 
     callback committed(string);
+
+    changed editing => {
+        if root.editing {
+            root.draft = root.value;
+        }
+    }
 
     height: 34px;
     background: transparent;
@@ -52,29 +92,17 @@ export component InlineEdit inherits Rectangle {
         }
     }
 
-    if root.editing: FocusScope {
+    if root.editing: InlineEditInput {
         width: 100%;
         height: 100%;
-
-        capture-key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.editing = false;
-                return accept;
-            }
-            return reject;
+        text <=> root.draft;
+        accepted(val) => {
+            root.value = val;
+            root.editing = false;
+            root.committed(val);
         }
-
-        HorizontalLayout {
-            spacing: 4px;
-            LineEdit {
-                horizontal-stretch: 1;
-                text <=> root.draft;
-                accepted(val) => {
-                    root.value = val;
-                    root.editing = false;
-                    root.committed(val);
-                }
-            }
+        cancelled => {
+            root.editing = false;
         }
     }
 }

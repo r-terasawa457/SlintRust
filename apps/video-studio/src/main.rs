@@ -123,7 +123,7 @@ fn run_headless_bench() -> Result<(), Box<dyn std::error::Error>> {
 
     let wav_tmp = std::env::temp_dir().join(format!("slintrust_vs_bench_{}.wav", std::process::id()));
     let t_wav = Instant::now();
-    let wav_samples = export_wav_mixdown(&short_tl, &wav_tmp, 44_100)?;
+    let wav_samples = export_wav_mixdown(&short_tl, &wav_tmp, 44_100, &cancel)?;
     let wav_ms = t_wav.elapsed().as_secs_f64() * 1000.0;
     let _ = std::fs::remove_file(&wav_tmp);
 

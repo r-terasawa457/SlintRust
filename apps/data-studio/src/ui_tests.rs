@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
-use slint::{ComponentHandle, Model, PhysicalSize};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::DataStudioWindow;
 use crate::controller::{DataStudioController, DataStudioServices};
@@ -62,7 +63,76 @@ fn setup_data_studio(
     ui.show().expect("show DataStudioWindow");
     ui.window().set_size(PhysicalSize::new(1340, 850));
     tick();
+    ui.invoke_focus_root();
+    tick();
     (ui, ctrl, clipboard, dir)
+}
+
+fn send_key(ui: &DataStudioWindow, text: impl Into<SharedString>) {
+    let t = text.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+    tick();
+}
+
+fn send_chord(ui: &DataStudioWindow, modifier: Key, key: &str) {
+    let win = ui.window();
+    let m: SharedString = modifier.into();
+    let k: SharedString = key.into();
+    win.dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    win.dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: k });
+    win.dispatch_event(WindowEvent::KeyReleased { text: m });
+    tick();
+}
+
+fn double_click_pos(ui: &DataStudioWindow, pos: LogicalPosition) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: pos });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(15));
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(25));
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(15));
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    tick();
+}
+
+fn drag_line(ui: &DataStudioWindow, from: LogicalPosition, to: LogicalPosition, steps: usize) {
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: from });
+    win.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let p = LogicalPosition::new(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+        );
+        win.dispatch_event(WindowEvent::PointerMoved { position: p });
+        tick();
+    }
+    win.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
+    tick();
 }
 
 #[test]
@@ -213,6 +283,77 @@ fn ds_03_command_palette_i18n_and_about_slint() {
             .is_some(),
         "AboutSlint must be rendered in About modal"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ds_04_real_mouse_double_click_edit_column_resize_drag_and_shortcuts() {
+    let (ui, _ctrl, _cb, dir) = setup_data_studio("real_pointer");
+
+    // 1. Real mouse double-click on an UNSELECTED row cell opens auto-focused LineEdit & commits on Enter
+    let grid = ElementHandle::find_by_element_type_name(&ui, "DynamicDataGrid")
+        .next()
+        .expect("DynamicDataGrid should exist");
+    let gpos = grid.absolute_position();
+    // Row 1 (y = header 34 + row0 30 + half row1 15 = 79), Col 1 (x = gutter 56 + col0_w + 30)
+    let col0_w = ui.get_grid_columns().row_data(0).unwrap().width;
+    let cell_pt = LogicalPosition::new(gpos.x + 56.0 + col0_w + 30.0, gpos.y + 34.0 + 30.0 + 15.0);
+    double_click_pos(&ui, cell_pt);
+    assert_eq!(ui.get_grid_editing_row(), 1, "double-click must enter edit mode on unselected row");
+    assert_eq!(ui.get_grid_editing_col(), 1);
+
+    // LineEdit is auto-focused: Ctrl+A, Backspace, type new value, Enter commits
+    send_chord(&ui, Key::Control, "a");
+    send_key(&ui, Key::Backspace);
+    for ch in "RealEdit".chars() {
+        send_key(&ui, ch.to_string());
+    }
+    send_key(&ui, Key::Return);
+    assert_eq!(ui.get_grid_editing_row(), -1, "Enter should close inline editor");
+    assert_eq!(
+        ui.get_grid_rows()
+            .row_data(1)
+            .unwrap()
+            .cells
+            .row_data(1)
+            .unwrap()
+            .text
+            .as_str(),
+        "RealEdit"
+    );
+
+    // 2. Real mouse drag on column 0 resize handle smoothly increases column 0 width across multiple steps
+    let w0_before = ui.get_grid_columns().row_data(0).unwrap().width;
+    let handle_pt = LogicalPosition::new(gpos.x + 56.0 + w0_before - 2.0, gpos.y + 17.0);
+    drag_line(
+        &ui,
+        handle_pt,
+        LogicalPosition::new(handle_pt.x + 60.0, handle_pt.y),
+        6,
+    );
+    let w0_after = ui.get_grid_columns().row_data(0).unwrap().width;
+    assert!(
+        w0_after > w0_before + 40.0,
+        "column resize drag must survive multi-step move (before={}, after={})",
+        w0_before,
+        w0_after
+    );
+
+    // 3. Startup Ctrl+K opens & toggles CommandPalette; Ctrl+Enter is ignored while palette is open
+    ui.invoke_focus_root();
+    tick();
+    send_chord(&ui, Key::Control, "k");
+    assert!(ui.get_command_palette_open());
+    let hist_before = ui.get_query_history().row_count();
+    send_chord(&ui, Key::Control, &SharedString::from(Key::Return));
+    assert_eq!(
+        ui.get_query_history().row_count(),
+        hist_before,
+        "Ctrl+Enter must not run SQL behind open CommandPalette"
+    );
+    send_chord(&ui, Key::Control, "k");
+    assert!(!ui.get_command_palette_open(), "Ctrl+K should toggle CommandPalette closed");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

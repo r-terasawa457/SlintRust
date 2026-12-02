@@ -10,7 +10,7 @@ use app_core::lru_cache::ByteBudgetLruCache;
 use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
+    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
     VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
@@ -42,8 +42,17 @@ pub struct VideoStudioServices {
     pub gpu_params: Option<Arc<std::sync::Mutex<GpuPreviewParams>>>,
 }
 
+struct ClipDragSession {
+    clip_id: u64,
+    drag_offset_px: f32,
+    before: TimelineState,
+    moved_any: bool,
+}
+
 struct NleState {
     timeline: TimelineState,
+    tracks_model: Rc<VecModel<TimelineTrackItem>>,
+    active_drag: Option<ClipDragSession>,
     imported: HashMap<String, ImageSource>,
     frame_cache: ByteBudgetLruCache<u64, ComposedFrame>,
     cache_epoch: u64,
@@ -146,8 +155,13 @@ impl VideoStudioController {
         ];
         ui.set_media_bin(ModelRc::new(VecModel::from(bin_items)));
 
+        let tracks_model = Rc::new(VecModel::default());
+        ui.set_tracks(ModelRc::from(tracks_model.clone()));
+
         let state = Rc::new(RefCell::new(NleState {
             timeline: build_sample_timeline(),
+            tracks_model,
+            active_drag: None,
             imported: HashMap::new(),
             frame_cache: ByteBudgetLruCache::new(32 * 1024 * 1024, 48),
             cache_epoch: 1,
@@ -223,7 +237,15 @@ impl VideoStudioController {
                 if let Some(r) = rec {
                     {
                         let mut s = st.borrow_mut();
+                        let ph = s.timeline.playhead_sec;
+                        let zoom = s.timeline.px_per_sec;
+                        let scroll = s.timeline.scroll_x_sec;
+                        let snap = s.timeline.snap_enabled;
                         s.timeline = r.before;
+                        s.timeline.px_per_sec = zoom;
+                        s.timeline.scroll_x_sec = scroll;
+                        s.timeline.snap_enabled = snap;
+                        s.timeline.set_playhead(ph);
                         s.cache_epoch += 1;
                         s.frame_cache.clear();
                     }
@@ -240,7 +262,15 @@ impl VideoStudioController {
                 if let Some(r) = rec {
                     {
                         let mut s = st.borrow_mut();
+                        let ph = s.timeline.playhead_sec;
+                        let zoom = s.timeline.px_per_sec;
+                        let scroll = s.timeline.scroll_x_sec;
+                        let snap = s.timeline.snap_enabled;
                         s.timeline = r.after;
+                        s.timeline.px_per_sec = zoom;
+                        s.timeline.scroll_x_sec = scroll;
+                        s.timeline.snap_enabled = snap;
+                        s.timeline.set_playhead(ph);
                         s.cache_epoch += 1;
                         s.frame_cache.clear();
                     }
@@ -280,6 +310,10 @@ impl VideoStudioController {
                                         rgba: rgba.into_raw(),
                                     },
                                 );
+                                if s.timeline.tracks.get(1).is_some_and(|t| t.locked) {
+                                    ui.set_status_text("Track V1 is locked — unlock (L) to import".into());
+                                    return;
+                                }
                                 let start = s.timeline.total_duration_sec();
                                 let before = s.timeline.clone();
                                 let cid = s.timeline.add_clip(TimelineClip {
@@ -320,13 +354,17 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
-                    let before = s.timeline.clone();
                     let (track_id, dur, color, peaks, overlay_text) = match kind.as_str() {
                         "Overlay" => (0, 4.0, "#7c3aed", Vec::new(), String::new()),
                         "Title" => (2, 3.0, "#0891b2", Vec::new(), "NEW LOWER-THIRD TITLE".into()),
                         "Audio" => (3, 5.0, "#16a34a", generate_waveform_peaks(src_id.as_str(), 24), String::new()),
                         _ => (1, 4.0, "#2563eb", Vec::new(), String::new()),
                     };
+                    if s.timeline.tracks.get(track_id).is_some_and(|t| t.locked) {
+                        ui.set_status_text("Target track is locked — unlock (L) to add clips".into());
+                        return;
+                    }
+                    let before = s.timeline.clone();
                     let start = s
                         .timeline
                         .tracks
@@ -367,12 +405,24 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_toggle_play(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let now_playing = {
+                let (now_playing, rewound) = {
                     let mut s = st.borrow_mut();
                     s.playing = !s.playing;
-                    s.playing
+                    let mut rewound = false;
+                    if s.playing {
+                        let dur = s.timeline.total_duration_sec().max(1.0);
+                        let half_frame = 0.5 / s.timeline.fps.max(1.0);
+                        if s.timeline.playhead_sec >= dur - half_frame {
+                            s.timeline.set_playhead(0.0);
+                            rewound = true;
+                        }
+                    }
+                    (s.playing, rewound)
                 };
                 ui.set_playing(now_playing);
+                if rewound {
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
                 if now_playing {
                     Self::start_playback_timer(&ui, &st);
                 } else {
@@ -488,7 +538,12 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_set_zoom(move |z| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                st.borrow_mut().timeline.set_zoom(z);
+                let ph_x = {
+                    let mut s = st.borrow_mut();
+                    s.timeline.set_zoom(z);
+                    ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32) * s.timeline.px_per_sec
+                };
+                ui.set_playhead_x(ph_x);
                 Self::sync_timeline_ui(&ui, &st);
             });
         }
@@ -513,6 +568,126 @@ impl VideoStudioController {
                 st.borrow_mut().timeline.selected_clip_id = if id >= 0 { Some(id as u64) } else { None };
                 Self::sync_timeline_ui(&ui, &st);
                 Self::sync_inspector(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_timeline_lane_pointer_down(move |track_id, mouse_x| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if track_id < 0 {
+                    return;
+                }
+                let mut locked_msg = false;
+                {
+                    let mut s = st.borrow_mut();
+                    s.active_drag = None;
+                    let scroll_x = s.timeline.scroll_x_sec;
+                    let px_per_sec = s.timeline.px_per_sec;
+                    let hit = s.timeline.tracks.get(track_id as usize).and_then(|tr| {
+                        let locked = tr.locked;
+                        tr.clips.iter().rev().find_map(|c| {
+                            let cx = ((c.start_sec - scroll_x) as f32) * px_per_sec;
+                            let cw = ((c.duration_sec as f32) * px_per_sec).max(24.0);
+                            if mouse_x >= cx && mouse_x <= cx + cw {
+                                Some((c.id, cx, locked))
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    if let Some((cid, cx, locked)) = hit {
+                        s.timeline.selected_clip_id = Some(cid);
+                        if locked {
+                            locked_msg = true;
+                        } else {
+                            let before = s.timeline.clone();
+                            s.active_drag = Some(ClipDragSession {
+                                clip_id: cid,
+                                drag_offset_px: mouse_x - cx,
+                                before,
+                                moved_any: false,
+                            });
+                        }
+                    } else {
+                        s.timeline.selected_clip_id = None;
+                    }
+                }
+                Self::sync_timeline_ui(&ui, &st);
+                Self::sync_inspector(&ui, &st);
+                if locked_msg {
+                    ui.set_status_text("Track is locked — unlock (L) to move clips".into());
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_timeline_lane_pointer_move(move |mouse_x| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let changed = {
+                    let mut s = st.borrow_mut();
+                    let Some(drag_info) = s
+                        .active_drag
+                        .as_ref()
+                        .map(|d| (d.clip_id, d.drag_offset_px))
+                    else {
+                        return;
+                    };
+                    let target_x = (mouse_x - drag_info.1).max(0.0);
+                    let sec = (target_x / s.timeline.px_per_sec.max(1.0)) as f64
+                        + s.timeline.scroll_x_sec;
+                    let prev_start = s.timeline.find_clip(drag_info.0).map(|c| c.start_sec);
+                    if s.timeline.move_clip(drag_info.0, sec) {
+                        let new_start = s.timeline.find_clip(drag_info.0).map(|c| c.start_sec);
+                        let actually_moved = match (prev_start, new_start) {
+                            (Some(a), Some(b)) => (a - b).abs() > 1e-6,
+                            _ => false,
+                        };
+                        if actually_moved {
+                            if let Some(d) = s.active_drag.as_mut() {
+                                d.moved_any = true;
+                            }
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    Self::sync_timeline_ui(&ui, &st);
+                    Self::sync_inspector(&ui, &st);
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_timeline_lane_pointer_up(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let pushed = {
+                    let mut s = st.borrow_mut();
+                    if let Some(drag) = s.active_drag.take()
+                        && drag.moved_any
+                    {
+                        let after = s.timeline.clone();
+                        s.undo.push("Move clip", drag.before, after);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if pushed {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    ui.set_status_text("Moved clip on timeline".into());
+                }
             });
         }
         {
@@ -574,24 +749,37 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_split_at_playhead(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let ok = {
+                let outcome = {
                     let mut s = st.borrow_mut();
-                    let before = s.timeline.clone();
-                    if s.timeline.split_selected_at_playhead().is_some() {
-                        let after = s.timeline.clone();
-                        s.undo.push("Split clip", before, after);
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
-                        true
+                    let locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline
+                            .tracks
+                            .get(c.track_id)
+                            .is_some_and(|t| t.locked)
+                    });
+                    if locked {
+                        Err("Selected clip's track is locked")
                     } else {
-                        false
+                        let before = s.timeline.clone();
+                        if s.timeline.split_selected_at_playhead().is_some() {
+                            let after = s.timeline.clone();
+                            s.undo.push("Split clip", before, after);
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            Ok(())
+                        } else {
+                            Err("Move playhead inside the selected clip to split")
+                        }
                     }
                 };
-                if ok {
-                    Self::sync_all(&ui, &st);
-                    ui.set_status_text("Split selected clip at playhead".into());
-                } else {
-                    ui.set_status_text("Move playhead inside the selected clip to split".into());
+                match outcome {
+                    Ok(()) => {
+                        Self::sync_all(&ui, &st);
+                        ui.set_status_text("Split selected clip at playhead".into());
+                    }
+                    Err(msg) => {
+                        ui.set_status_text(msg.into());
+                    }
                 }
             });
         }
@@ -668,20 +856,35 @@ impl VideoStudioController {
             ui.on_set_transition(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if idx < 0 { return; }
-                {
+                let locked = {
                     let mut s = st.borrow_mut();
-                    if let Some(cid) = s.timeline.selected_clip_id
-                        && let Some(clip) = s.timeline.find_clip_mut(cid)
-                    {
-                        clip.transition_in = TransitionKind::from_index(idx as usize);
-                        if clip.transition_in != TransitionKind::None && clip.transition_dur_sec < 0.2 {
-                            clip.transition_dur_sec = 0.8;
+                    let is_locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline.tracks.get(c.track_id).is_some_and(|t| t.locked)
+                    });
+                    if is_locked {
+                        true
+                    } else {
+                        let before = s.timeline.clone();
+                        if let Some(cid) = s.timeline.selected_clip_id
+                            && let Some(clip) = s.timeline.find_clip_mut(cid)
+                        {
+                            clip.transition_in = TransitionKind::from_index(idx as usize);
+                            if clip.transition_in != TransitionKind::None && clip.transition_dur_sec < 0.2 {
+                                clip.transition_dur_sec = 0.8;
+                            }
+                            let after = s.timeline.clone();
+                            s.undo.push("Set transition", before, after);
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
                         }
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
+                        false
                     }
+                };
+                if locked {
+                    ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
+                } else {
+                    Self::sync_all(&ui, &st);
                 }
-                Self::sync_all(&ui, &st);
             });
         }
         {
@@ -690,17 +893,32 @@ impl VideoStudioController {
             ui.on_set_grade_preset(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if idx < 0 { return; }
-                {
+                let locked = {
                     let mut s = st.borrow_mut();
-                    if let Some(cid) = s.timeline.selected_clip_id
-                        && let Some(clip) = s.timeline.find_clip_mut(cid)
-                    {
-                        clip.grade = ColorGrade::from_preset(GradePreset::from_index(idx as usize));
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
+                    let is_locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline.tracks.get(c.track_id).is_some_and(|t| t.locked)
+                    });
+                    if is_locked {
+                        true
+                    } else {
+                        let before = s.timeline.clone();
+                        if let Some(cid) = s.timeline.selected_clip_id
+                            && let Some(clip) = s.timeline.find_clip_mut(cid)
+                        {
+                            clip.grade = ColorGrade::from_preset(GradePreset::from_index(idx as usize));
+                            let after = s.timeline.clone();
+                            s.undo.push("Set color grade", before, after);
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                        }
+                        false
                     }
+                };
+                if locked {
+                    ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
+                } else {
+                    Self::sync_all(&ui, &st);
                 }
-                Self::sync_all(&ui, &st);
             });
         }
         {
@@ -708,24 +926,37 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_update_grade(move |br, ct, sat, temp, vig| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                {
+                let locked = {
                     let mut s = st.borrow_mut();
                     if s.suppress_inspector_sync {
                         return;
                     }
-                    if let Some(cid) = s.timeline.selected_clip_id
-                        && let Some(clip) = s.timeline.find_clip_mut(cid)
-                    {
-                        clip.grade.brightness = br;
-                        clip.grade.contrast = ct;
-                        clip.grade.saturation = sat;
-                        clip.grade.temperature = temp;
-                        clip.grade.vignette = vig;
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
+                    let is_locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline.tracks.get(c.track_id).is_some_and(|t| t.locked)
+                    });
+                    if is_locked {
+                        true
+                    } else {
+                        if let Some(cid) = s.timeline.selected_clip_id
+                            && let Some(clip) = s.timeline.find_clip_mut(cid)
+                        {
+                            clip.grade.brightness = br;
+                            clip.grade.contrast = ct;
+                            clip.grade.saturation = sat;
+                            clip.grade.temperature = temp;
+                            clip.grade.vignette = vig;
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                        }
+                        false
                     }
+                };
+                if locked {
+                    Self::sync_inspector(&ui, &st);
+                    ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
+                } else {
+                    Self::sync_playhead_and_preview(&ui, &st);
                 }
-                Self::sync_playhead_and_preview(&ui, &st);
             });
         }
         {
@@ -733,20 +964,33 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_update_overlay_text(move |txt| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                {
+                let locked = {
                     let mut s = st.borrow_mut();
                     if s.suppress_inspector_sync {
                         return;
                     }
-                    if let Some(cid) = s.timeline.selected_clip_id
-                        && let Some(clip) = s.timeline.find_clip_mut(cid)
-                    {
-                        clip.overlay_text = txt.to_string();
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
+                    let is_locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline.tracks.get(c.track_id).is_some_and(|t| t.locked)
+                    });
+                    if is_locked {
+                        true
+                    } else {
+                        if let Some(cid) = s.timeline.selected_clip_id
+                            && let Some(clip) = s.timeline.find_clip_mut(cid)
+                        {
+                            clip.overlay_text = txt.to_string();
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                        }
+                        false
                     }
+                };
+                if locked {
+                    Self::sync_inspector(&ui, &st);
+                    ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
+                } else {
+                    Self::sync_playhead_and_preview(&ui, &st);
                 }
-                Self::sync_playhead_and_preview(&ui, &st);
             });
         }
 
@@ -809,14 +1053,13 @@ impl VideoStudioController {
             });
         }
         {
-            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_execute_command_index(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if idx < 0 { return; }
-                let matches = st.borrow().commands.search(ui.get_command_query().as_str());
-                if let Some(found) = matches.get(idx as usize) {
-                    ui.invoke_execute_command(found.id.clone().into());
+                let items = ui.get_command_items();
+                if let Some(found) = items.row_data(idx as usize) {
+                    ui.invoke_execute_command(found.id);
                 }
             });
         }
@@ -826,6 +1069,7 @@ impl VideoStudioController {
             ui.on_execute_command(move |id| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 st.borrow_mut().commands.record_used(id.as_str());
+                Self::refresh_commands(&ui, &st, ui.get_command_query().as_str());
                 match id.as_str() {
                     "play-pause" => ui.invoke_toggle_play(),
                     "split" => ui.invoke_split_at_playhead(),
@@ -869,6 +1113,7 @@ impl VideoStudioController {
                         s.timeline.set_playhead(0.0);
                         false
                     } else {
+                        s.timeline.set_playhead(dur);
                         s.playing = false;
                         true
                     }
@@ -876,6 +1121,7 @@ impl VideoStudioController {
                 if stop_now {
                     ui.set_playing(false);
                     st.borrow_mut().playback_timer.stop();
+                    Self::sync_playhead_and_preview(&ui, &st);
                 } else {
                     Self::sync_playhead_and_preview(&ui, &st);
                 }
@@ -888,6 +1134,10 @@ impl VideoStudioController {
         state: &Rc<RefCell<NleState>>,
         job: RenderJobKind,
     ) {
+        if ui.get_rendering() {
+            ui.set_status_text("Export already in progress".into());
+            return;
+        }
         let (tl, imported, handle_opt, cancel) = {
             let s = state.borrow();
             s.render_cancel.store(false, Ordering::SeqCst);
@@ -956,7 +1206,7 @@ impl VideoStudioController {
                     },
                 )
                 .map(|n| format!("Exported {n} PNG frames to {}", dir.display())),
-                RenderJobKind::Wav(path) => export_wav_mixdown(&tl, &path, 44_100)
+                RenderJobKind::Wav(path) => export_wav_mixdown(&tl, &path, 44_100, &cancel)
                     .map(|samples| format!("Exported {samples} stereo samples to {}", path.display())),
             };
 
@@ -985,7 +1235,7 @@ impl VideoStudioController {
             .commands
             .search(query)
             .into_iter()
-            .take(10)
+            .take(20)
             .map(|c| CommandPaletteItem {
                 id: c.id.into(),
                 title: c.title.into(),
@@ -1013,7 +1263,7 @@ impl VideoStudioController {
         ui.set_snap_enabled(tl.snap_enabled);
 
         let ticks: Vec<RulerTickItem> = tl
-            .ruler_ticks(1200.0)
+            .ruler_ticks(2400.0)
             .into_iter()
             .map(|tk| RulerTickItem {
                 x_px: tk.x_px,
@@ -1063,7 +1313,13 @@ impl VideoStudioController {
                 }
             })
             .collect();
-        ui.set_tracks(ModelRc::new(VecModel::from(track_items)));
+        if s.tracks_model.row_count() == track_items.len() {
+            for (i, item) in track_items.into_iter().enumerate() {
+                s.tracks_model.set_row_data(i, item);
+            }
+        } else {
+            s.tracks_model.set_vec(track_items);
+        }
     }
 
     fn sync_inspector(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
@@ -1091,6 +1347,14 @@ impl VideoStudioController {
             ui.set_selected_clip_id(-1);
             ui.set_sel_clip_label("No clip selected".into());
             ui.set_sel_clip_timing("Click any clip on the timeline".into());
+            ui.set_sel_transition_idx(0);
+            ui.set_sel_grade_preset_idx(0);
+            ui.set_sel_brightness(0.0);
+            ui.set_sel_contrast(1.0);
+            ui.set_sel_saturation(1.0);
+            ui.set_sel_temperature(0.0);
+            ui.set_sel_vignette(0.0);
+            ui.set_sel_clip_overlay_text("".into());
         }
         state.borrow_mut().suppress_inspector_sync = false;
     }
@@ -1122,6 +1386,13 @@ impl VideoStudioController {
                         "scene_aurora" => 2.0,
                         _ => 0.0,
                     };
+                } else {
+                    gp.brightness = 0.0;
+                    gp.contrast = 1.0;
+                    gp.saturation = 1.0;
+                    gp.temperature = 0.0;
+                    gp.vignette = 0.0;
+                    gp.transition_progress = 0.0;
                 }
             }
 
@@ -1154,6 +1425,7 @@ impl VideoStudioController {
             );
         } else {
             ui.set_preview_hud_text("640x360 | WGPU 30 WGSL Zero-Copy Shader".into());
+            ui.window().request_redraw();
         }
     }
 }

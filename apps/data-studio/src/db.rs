@@ -289,11 +289,18 @@ pub fn query_table_with_rowid(
         }
     }
 
-    let sql = format!("SELECT rowid, * FROM {safe} LIMIT {limit}");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let sql_with_rowid = format!("SELECT rowid, * FROM {safe} LIMIT {limit}");
+    let (mut stmt, has_rowid) = match conn.prepare(&sql_with_rowid) {
+        Ok(s) => (s, true),
+        Err(_) => {
+            let fallback_sql = format!("SELECT * FROM {safe} LIMIT {limit}");
+            (conn.prepare(&fallback_sql).map_err(|e| e.to_string())?, false)
+        }
+    };
     let col_count = stmt.column_count();
-    let mut columns = Vec::with_capacity(col_count.saturating_sub(1));
-    for i in 1..col_count {
+    let start_col = if has_rowid { 1 } else { 0 };
+    let mut columns = Vec::with_capacity(col_count.saturating_sub(start_col));
+    for i in start_col..col_count {
         let name = stmt.column_name(i).unwrap_or("col").to_string();
         let tag = col_types
             .iter()
@@ -308,9 +315,9 @@ pub fn query_table_with_rowid(
     let mut rowids = Vec::new();
     let mut query_rows = stmt.query([]).map_err(|e| e.to_string())?;
     while let Some(r) = query_rows.next().map_err(|e| e.to_string())? {
-        let rowid = r.get::<_, i64>(0).ok();
+        let rowid = if has_rowid { r.get::<_, i64>(0).ok() } else { None };
         let mut cells = Vec::with_capacity(columns.len());
-        for i in 1..col_count {
+        for i in start_col..col_count {
             cells.push(value_ref_to_cell(r.get_ref(i).map_err(|e| e.to_string())?));
         }
         rowids.push(rowid);
@@ -701,6 +708,16 @@ mod tests {
 
         let imported_csv = import_csv_into_sqlite(&conn, &csv_path, "imported_csv").unwrap();
         assert_eq!(imported_csv, 25);
+
+        // SQLite VIEW (no rowid column) must load cleanly without error
+        conn.execute_batch(
+            "CREATE VIEW orders_summary_view AS SELECT category, COUNT(*) AS cnt FROM orders GROUP BY category;",
+        )
+        .unwrap();
+        let view_res = query_table_with_rowid(&conn, "orders_summary_view", 50).unwrap();
+        assert_eq!(view_res.columns.len(), 2);
+        assert_eq!(view_res.rows.len(), 4);
+        assert!(view_res.rowids.iter().all(|r| r.is_none()));
         let imported_json = import_json_into_sqlite(&conn, &json_path, "imported_json").unwrap();
         assert_eq!(imported_json, 25);
 
