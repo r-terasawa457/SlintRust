@@ -41,12 +41,13 @@ export component MultiTabBar inherits Rectangle {
             horizontal-stretch: 1;
             height: 35px;
             interactive: false;
-            content-width: max(self.width, tabs-row.preferred-width);
+            content-width: max(self.width, tabs-row.min-width);
             content-height: 35px;
 
             tabs-row := HorizontalLayout {
                 x: 0px;
                 y: 0px;
+                width: tabs-flick.content-width;
                 height: 35px;
                 spacing: 2px;
                 alignment: start;
