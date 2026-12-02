@@ -1,6 +1,7 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ListView, Palette, TextEdit } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
 import {
     BarChartItem,
+    CodeTextEdit,
     CommandPalette,
     CommandPaletteItem,
     ConfirmDialog,
@@ -11,9 +12,11 @@ import {
     HorizontalSplitHandle,
     InfoBar,
     MiniBarChart,
+    MultiTabBar,
     ShortcutOverlay,
     ShortcutRowItem,
     StatusBar,
+    TabBarItem,
     ToastItemData,
     ToastOverlay,
     UiTokens,
@@ -56,7 +59,9 @@ export component DataStudioWindow inherits Window {
     in property <[SchemaTableItem]> schema-tables;
     in property <string> active-table-name: "";
 
-    // SQL Editor & History
+    // SQL Editor, Multi-Tabs & History
+    in property <[TabBarItem]> sql-tabs;
+    in-out property <int> active-sql-tab: 0;
     in-out property <string> sql-text: "SELECT * FROM orders LIMIT 500;";
     in property <bool> query-running: false;
     in property <string> query-error: "";
@@ -69,9 +74,23 @@ export component DataStudioWindow inherits Window {
     in property <length> total-table-width: 800px;
     in-out property <length> grid-scroll-x: 0px;
     in-out property <int> selected-row: -1;
+    in-out property <int> selected-col: 0;
     in-out property <int> grid-editing-row: -1;
     in-out property <int> grid-editing-col: -1;
     in property <bool> can-undo-edit: false;
+
+    // Table Pagination
+    in property <bool> paging-enabled: false;
+    in property <int> page-index: 0;
+    in property <int> page-count: 1;
+    in property <int> table-total-rows: 0;
+
+    // Cell Inspector (Right Sidebar)
+    in property <string> inspector-header: "No cell selected";
+    in-out property <string> inspector-text: "";
+    in property <bool> inspector-is-null: false;
+    in property <bool> inspector-is-blob: false;
+    in property <bool> inspector-can-edit: false;
 
     // Quick Column Filter
     in property <[string]> filter-column-names;
@@ -109,6 +128,10 @@ export component DataStudioWindow inherits Window {
     callback export-json-clicked();
 
     callback schema-table-selected(string);
+    callback sql-tab-selected(int);
+    callback sql-tab-closed(int);
+    callback new-sql-tab-clicked();
+    callback sql-text-edited(string);
     callback run-sql-clicked();
     callback cancel-sql-clicked();
     callback preset-sql-selected(int);
@@ -117,10 +140,16 @@ export component DataStudioWindow inherits Window {
     callback sort-column-clicked(int);
     callback column-resized(int, length);
     callback row-selected(int);
+    callback cell-selected(int, int);
+    callback copy-cell-requested(int, int);
     callback cell-edit-committed(int, int, string);
     callback cell-edit-cancelled();
     callback undo-edit-clicked();
     callback copy-selected-row-clicked();
+    callback prev-page-clicked();
+    callback next-page-clicked();
+    callback inspector-apply-clicked();
+    callback inspector-set-null-clicked();
     callback apply-filter-clicked();
     callback clear-filter-clicked();
     callback stats-column-changed(int);
@@ -161,6 +190,10 @@ export component DataStudioWindow inherits Window {
 
     public function focus-close-confirm() {
         close-confirm-dialog.focus-dialog();
+    }
+
+    public function focus-grid() {
+        data-grid.focus-grid();
     }
 
     root-scope := FocusScope {
@@ -390,47 +423,64 @@ export component DataStudioWindow inherits Window {
                     padding: UiTokens.space-xs;
                     spacing: UiTokens.space-xs;
 
-                    // SQL Query Box
+                    // SQL Query Box with Multi-Tabs + CodeTextEdit
                     Rectangle {
                         height: root.sql-pane-height;
                         border-radius: UiTokens.radius-md;
                         background: UiTokens.bg-elevated;
                         border-width: 1px;
                         border-color: UiTokens.border;
+                        clip: true;
 
                         VerticalLayout {
-                            padding: 6px;
-                            spacing: 4px;
+                            spacing: 0px;
 
-                            HorizontalLayout {
-                                alignment: space-between;
-                                spacing: 6px;
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Button {
-                                        text: @tr("Run SQL");
-                                        primary: true;
-                                        enabled: !root.query-running;
-                                        clicked => { root.run-sql-clicked(); }
-                                    }
-                                    Button {
-                                        text: @tr("Cancel Query");
-                                        enabled: root.query-running;
-                                        clicked => { root.cancel-sql-clicked(); }
-                                    }
-                                }
-                                Text {
-                                    text: root.query-meta-text;
-                                    font-size: UiTokens.font-xs;
-                                    font-weight: 700;
-                                    color: UiTokens.accent;
-                                    vertical-alignment: center;
-                                }
+                            MultiTabBar {
+                                height: 34px;
+                                tabs: root.sql-tabs;
+                                active-index: root.active-sql-tab;
+                                new-tab-tooltip: "新規 SQL タブ";
+                                tab-selected(idx) => { root.sql-tab-selected(idx); }
+                                tab-closed(idx) => { root.sql-tab-closed(idx); }
+                                new-tab-requested => { root.new-sql-tab-clicked(); }
                             }
 
-                            TextEdit {
+                            VerticalLayout {
                                 vertical-stretch: 1;
-                                text <=> root.sql-text;
+                                padding: 6px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Button {
+                                            text: @tr("Run SQL");
+                                            primary: true;
+                                            enabled: !root.query-running;
+                                            clicked => { root.run-sql-clicked(); }
+                                        }
+                                        Button {
+                                            text: @tr("Cancel Query");
+                                            enabled: root.query-running;
+                                            clicked => { root.cancel-sql-clicked(); }
+                                        }
+                                    }
+                                    Text {
+                                        text: root.query-meta-text;
+                                        font-size: UiTokens.font-xs;
+                                        font-weight: 700;
+                                        color: UiTokens.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                CodeTextEdit {
+                                    vertical-stretch: 1;
+                                    text <=> root.sql-text;
+                                    edited(t) => { root.sql-text-edited(t); }
+                                }
                             }
                         }
                     }
@@ -499,20 +549,59 @@ export component DataStudioWindow inherits Window {
                     }
 
                     // Dynamic-Column Virtualized DataGrid (arbitrary N columns!)
-                    DynamicDataGrid {
+                    data-grid := DynamicDataGrid {
                         vertical-stretch: 1;
                         columns: root.grid-columns;
                         rows: root.grid-rows;
                         total-table-width: root.total-table-width;
                         scroll-x <=> root.grid-scroll-x;
                         selected-row <=> root.selected-row;
+                        selected-col <=> root.selected-col;
                         editing-row <=> root.grid-editing-row;
                         editing-col <=> root.grid-editing-col;
                         sort-column-clicked(c) => { root.sort-column-clicked(c); }
                         column-resized(c, d) => { root.column-resized(c, d); }
                         row-selected(r) => { root.row-selected(r); }
+                        cell-selected(r, c) => { root.cell-selected(r, c); }
+                        copy-cell-requested(r, c) => { root.copy-cell-requested(r, c); }
+                        undo-requested => { root.undo-edit-clicked(); }
                         cell-edit-committed(r, c, v) => { root.cell-edit-committed(r, c, v); }
                         cell-edit-cancelled => { root.cell-edit-cancelled(); }
+                    }
+
+                    if root.paging-enabled: Rectangle {
+                        height: 30px;
+                        border-radius: UiTokens.radius-sm;
+                        background: UiTokens.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: UiTokens.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Button {
+                                text: "◀ Prev";
+                                enabled: root.page-index > 0;
+                                clicked => { root.prev-page-clicked(); }
+                            }
+
+                            Text {
+                                text: "Page " + (root.page-index + 1) + " / " + root.page-count + "  (Total " + root.table-total-rows + " rows)";
+                                font-size: UiTokens.font-xs;
+                                font-weight: 600;
+                                color: UiTokens.text-secondary;
+                                vertical-alignment: center;
+                            }
+
+                            Button {
+                                text: "Next ▶";
+                                enabled: root.page-index + 1 < root.page-count;
+                                clicked => { root.next-page-clicked(); }
+                            }
+                        }
                     }
                 }
 
@@ -523,7 +612,7 @@ export component DataStudioWindow inherits Window {
                     }
                 }
 
-                // Right Sidebar: Column Stats Histogram + Query History
+                // Right Sidebar: Cell Inspector + Column Stats Histogram + Query History
                 Rectangle {
                     width: root.right-pane-width;
                     background: UiTokens.bg-surface;
@@ -532,7 +621,62 @@ export component DataStudioWindow inherits Window {
 
                     VerticalLayout {
                         padding: UiTokens.space-sm;
-                        spacing: UiTokens.space-sm;
+                        spacing: UiTokens.space-xs;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Cell Inspector";
+                                font-size: UiTokens.font-xs;
+                                font-weight: 700;
+                                color: UiTokens.text-muted;
+                                vertical-alignment: center;
+                            }
+                            if root.inspector-is-blob: Text {
+                                text: "BLOB (Read-Only)";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: UiTokens.badge-warn-fg;
+                                vertical-alignment: center;
+                            }
+                            if !root.inspector-is-blob && root.inspector-is-null: Text {
+                                text: "NULL";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: UiTokens.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: root.inspector-header;
+                            font-size: 10px;
+                            color: UiTokens.accent;
+                            overflow: elide;
+                        }
+
+                        CodeTextEdit {
+                            height: 86px;
+                            text <=> root.inspector-text;
+                            read-only: !root.inspector-can-edit || root.inspector-is-blob;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "Apply Cell";
+                                primary: true;
+                                enabled: root.inspector-can-edit && !root.inspector-is-blob;
+                                clicked => { root.inspector-apply-clicked(); }
+                            }
+                            Button {
+                                text: "Set NULL";
+                                enabled: root.inspector-can-edit && !root.inspector-is-blob && !root.inspector-is-null;
+                                clicked => { root.inspector-set-null-clicked(); }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: UiTokens.border-subtle; }
 
                         Text {
                             text: @tr("Column Stats & Histogram");
@@ -542,7 +686,7 @@ export component DataStudioWindow inherits Window {
                         }
 
                         MiniBarChart {
-                            height: 236px;
+                            height: 176px;
                             title: root.stats-title;
                             subtitle: root.stats-summary;
                             bars: root.histogram-bars;

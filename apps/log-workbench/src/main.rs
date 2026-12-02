@@ -94,7 +94,7 @@ fn run_headless_bench() -> Result<(), Box<dyn std::error::Error>> {
     let active_gen = AtomicU64::new(1);
     let bookmarks = HashSet::new();
     let filter = LogFilterSpec {
-        level: Some(SeverityLevel::Error),
+        level_mask: SeverityLevel::Error.bit(),
         query: "タイムアウト|timeout|upstream".into(),
         use_regex: true,
         ..Default::default()
@@ -243,6 +243,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let frames_buf = probe_frames.clone();
         live_timer.start(TimerMode::Repeated, Duration::from_millis(interval_ms), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if !is_probe && !ctrl.is_live_tail_active() {
+                return;
+            }
             let t0 = Instant::now();
             ctrl.step_live_tick(&ui);
             ui.window().request_redraw();

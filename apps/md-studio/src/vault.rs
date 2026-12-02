@@ -2,7 +2,7 @@
 //! cross-vault `[[wikilink]]` backlink index, full-text search, Undo/Redo, and external file
 //! modification conflict detection (`app_core::file_watch::FileChangeDetector`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -116,6 +116,19 @@ pub struct SearchHit {
     pub folder: String,
     pub match_count: usize,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultTreeRow {
+    pub is_folder: bool,
+    pub id: String,
+    pub title: String,
+    pub folder: String,
+    pub depth: i32,
+    pub expanded: bool,
+    pub dirty: bool,
+    pub selected: bool,
+    pub meta: String,
 }
 
 pub struct VaultState {
@@ -350,6 +363,33 @@ ORDER BY avg_amount DESC;
         self.backlinks = map;
     }
 
+    /// Incrementally update backlinks sourced from a single edited note (avoids O(N) vault rescan).
+    pub fn update_backlinks_for_note(&mut self, note_id: &str) {
+        self.backlinks.retain(|_, refs| {
+            refs.retain(|r| r.source_note_id != note_id);
+            !refs.is_empty()
+        });
+        if let Some(note) = self.notes.iter().find(|n| n.id == note_id) {
+            for target in &note.parsed.wikilinks {
+                let key = target.to_lowercase();
+                let snippet = note
+                    .content
+                    .lines()
+                    .find(|l| l.contains(&format!("[[{target}")))
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect();
+                self.backlinks.entry(key).or_default().push(BacklinkRef {
+                    source_note_id: note.id.clone(),
+                    source_title: note.title.clone(),
+                    snippet,
+                });
+            }
+        }
+    }
+
     pub fn backlinks_for_active(&self) -> Vec<BacklinkRef> {
         let Some(note) = self.active_note() else {
             return Vec::new();
@@ -433,6 +473,11 @@ ORDER BY avg_amount DESC;
         }
         let idx = self.active_note_idx;
         let removed = self.notes.remove(idx);
+        if let Some(ref p) = removed.path
+            && p.exists()
+        {
+            let _ = fs::remove_file(p);
+        }
         let title = removed.title.clone();
         self.deleted_stash = Some((idx, removed));
         if self.active_note_idx >= self.notes.len() {
@@ -444,15 +489,156 @@ ORDER BY avg_amount DESC;
     }
 
     pub fn restore_deleted_note(&mut self) -> bool {
-        let Some((idx, note)) = self.deleted_stash.take() else {
+        let Some((idx, mut note)) = self.deleted_stash.take() else {
             return false;
         };
+        if let Some(ref p) = note.path {
+            if let Some(parent) = p.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(p, &note.content);
+            if let Some(det) = note.detector.as_mut() {
+                det.reset_to_current();
+            }
+        }
         let insert_at = idx.min(self.notes.len());
         self.notes.insert(insert_at, note);
         self.active_note_idx = insert_at;
         self.undo = UndoStack::new(64);
         self.rebuild_backlinks();
         true
+    }
+
+    /// Rename the active note (and its backing `.md` file on disk if present).
+    pub fn rename_active_note(&mut self, new_title: &str) -> Result<String, String> {
+        let clean = new_title.trim();
+        if clean.is_empty() || clean.contains('/') || clean.contains('\\') {
+            return Err("無効なノート名です".into());
+        }
+        let Some(note) = self.notes.get_mut(self.active_note_idx) else {
+            return Err("アクティブなノートがありません".into());
+        };
+        if note.title == clean {
+            return Ok(clean.to_string());
+        }
+        if let Some(old_path) = note.path.clone() {
+            let new_path = old_path.with_file_name(format!("{clean}.md"));
+            if new_path.exists() && new_path != old_path {
+                return Err(format!("同名のファイルが既に存在します: {clean}.md"));
+            }
+            if old_path.exists() {
+                fs::rename(&old_path, &new_path)
+                    .map_err(|e| format!("ファイル名の変更に失敗しました: {e}"))?;
+            }
+            note.detector = Some(FileChangeDetector::new(&new_path));
+            note.path = Some(new_path);
+        }
+        note.title = clean.to_string();
+        self.rebuild_backlinks();
+        Ok(clean.to_string())
+    }
+
+    /// Build a flattened nested folder tree for the sidebar (falls back to ranked flat hits during search).
+    pub fn build_folder_tree(
+        &self,
+        query: &str,
+        collapsed_folders: &HashSet<String>,
+    ) -> Vec<VaultTreeRow> {
+        let active_id = self
+            .active_note()
+            .map(|n| n.id.as_str())
+            .unwrap_or("");
+        if !query.trim().is_empty() {
+            return self
+                .search_full_text(query)
+                .into_iter()
+                .map(|h| {
+                    let dirty = self
+                        .notes
+                        .iter()
+                        .find(|n| n.id == h.note_id)
+                        .is_some_and(|n| n.is_dirty());
+                    VaultTreeRow {
+                        is_folder: false,
+                        selected: h.note_id == active_id,
+                        id: h.note_id,
+                        title: h.title,
+                        folder: h.folder,
+                        depth: 0,
+                        expanded: true,
+                        dirty,
+                        meta: if h.match_count > 0 {
+                            format!("{} hits", h.match_count)
+                        } else {
+                            h.snippet
+                        },
+                    }
+                })
+                .collect();
+        }
+
+        let mut grouped: BTreeMap<String, Vec<&VaultNote>> = BTreeMap::new();
+        for note in &self.notes {
+            let norm_folder = note.folder.replace('\\', "/");
+            grouped.entry(norm_folder).or_default().push(note);
+        }
+
+        let mut rows = Vec::new();
+        let mut emitted_folders: HashSet<String> = HashSet::new();
+        for (folder, notes) in grouped {
+            let segments: Vec<&str> = folder.split('/').filter(|s| !s.is_empty()).collect();
+            let mut prefix = String::new();
+            let mut ancestor_collapsed = false;
+            for (depth, seg) in segments.iter().enumerate() {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                let is_expanded = !collapsed_folders.contains(&prefix);
+                if !ancestor_collapsed && emitted_folders.insert(prefix.clone()) {
+                    rows.push(VaultTreeRow {
+                        is_folder: true,
+                        id: prefix.clone(),
+                        title: (*seg).to_string(),
+                        folder: prefix.clone(),
+                        depth: depth as i32,
+                        expanded: is_expanded,
+                        dirty: false,
+                        selected: false,
+                        meta: String::new(),
+                    });
+                }
+                if !is_expanded {
+                    ancestor_collapsed = true;
+                }
+            }
+            if !ancestor_collapsed {
+                let note_depth = segments.len() as i32;
+                for note in notes {
+                    let tags_meta = note
+                        .parsed
+                        .tags
+                        .iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    rows.push(VaultTreeRow {
+                        is_folder: false,
+                        id: note.id.clone(),
+                        title: note.title.clone(),
+                        folder: note.folder.clone(),
+                        depth: note_depth,
+                        expanded: true,
+                        dirty: note.is_dirty(),
+                        selected: note.id == active_id,
+                        meta: tags_meta,
+                    });
+                }
+            }
+        }
+        rows
     }
 }
 
@@ -535,5 +721,61 @@ mod tests {
         assert!(note.content.contains("Externally Updated"));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn disk_delete_restore_rename_incremental_backlinks_and_folder_tree() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "slintrust_md_vault_w2a_{}_{nanos}",
+            std::process::id()
+        ));
+        let sub = root.join("guides/sub");
+        fs::create_dir_all(&sub).unwrap();
+        let f1 = sub.join("alpha.md");
+        let f2 = root.join("beta.md");
+        fs::write(&f1, "# Alpha\n\nSee [[beta]]\n").unwrap();
+        fs::write(&f2, "# Beta\n\nBack to [[alpha]]\n").unwrap();
+
+        let mut vault = VaultState::load_directory(root.clone()).unwrap();
+        assert_eq!(vault.notes.len(), 2);
+
+        // Nested folder tree expand/collapse
+        let tree_open = vault.build_folder_tree("", &HashSet::new());
+        assert!(tree_open.iter().any(|r| r.is_folder && r.id == "guides"));
+        assert!(tree_open.iter().any(|r| r.is_folder && r.id == "guides/sub"));
+        assert!(tree_open.iter().any(|r| !r.is_folder && r.title == "alpha"));
+
+        let mut collapsed = HashSet::new();
+        collapsed.insert("guides".to_string());
+        let tree_closed = vault.build_folder_tree("", &collapsed);
+        assert!(!tree_closed.iter().any(|r| !r.is_folder && r.title == "alpha"));
+
+        // Rename alpha -> gamma on disk
+        assert!(vault.select_note_by_title("alpha"));
+        vault.rename_active_note("gamma").unwrap();
+        assert!(!f1.exists());
+        let f1_renamed = sub.join("gamma.md");
+        assert!(f1_renamed.exists());
+
+        // Incremental backlink update
+        let active_id = vault.active_note().unwrap().id.clone();
+        vault
+            .active_note_mut()
+            .unwrap()
+            .update_content("# Gamma\n\nNo links now\n".into());
+        vault.update_backlinks_for_note(&active_id);
+        assert!(!vault.backlinks.contains_key("beta"));
+
+        // Disk delete & restore
+        assert!(vault.delete_active_note().is_some());
+        assert!(!f1_renamed.exists());
+        assert!(vault.restore_deleted_note());
+        assert!(f1_renamed.exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

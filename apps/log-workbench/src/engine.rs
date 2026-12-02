@@ -2,7 +2,7 @@
 //! incremental tail append, bookmarking, and filtered export engine.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +11,8 @@ use std::time::Instant;
 
 use app_core::file_watch::{FileChangeDetector, FileChangeKind};
 use regex::{Regex, RegexBuilder};
+
+pub const ALL_LEVELS_MASK: u8 = 0b1111;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeverityLevel {
@@ -27,6 +29,15 @@ impl SeverityLevel {
             Self::Info => "INFO",
             Self::Warn => "WARN",
             Self::Error => "ERROR",
+        }
+    }
+
+    pub fn bit(self) -> u8 {
+        match self {
+            Self::Debug => 1 << 0,
+            Self::Info => 1 << 1,
+            Self::Warn => 1 << 2,
+            Self::Error => 1 << 3,
         }
     }
 
@@ -48,25 +59,30 @@ pub struct ParsedLogEntry {
     pub module: String,
     pub message: String,
     pub raw: String,
+    pub extra_lines: Vec<String>,
     pub json_fields: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogFilterSpec {
-    pub level: Option<SeverityLevel>,
+    pub level_mask: u8,
     pub module_filter: Option<String>,
     pub query: String,
+    pub exclude_query: String,
     pub use_regex: bool,
+    pub case_sensitive: bool,
     pub bookmarks_only: bool,
 }
 
 impl Default for LogFilterSpec {
     fn default() -> Self {
         Self {
-            level: None,
+            level_mask: ALL_LEVELS_MASK,
             module_filter: None,
             query: String::new(),
+            exclude_query: String::new(),
             use_regex: true,
+            case_sensitive: false,
             bookmarks_only: false,
         }
     }
@@ -140,6 +156,7 @@ pub fn parse_log_line(seq: u64, raw: &str) -> ParsedLogEntry {
             module,
             message,
             raw: raw.to_string(),
+            extra_lines: Vec::new(),
             json_fields: fields,
         };
     }
@@ -158,6 +175,7 @@ pub fn parse_log_line(seq: u64, raw: &str) -> ParsedLogEntry {
             module,
             message,
             raw: raw.to_string(),
+            extra_lines: Vec::new(),
             json_fields: Vec::new(),
         };
     }
@@ -181,24 +199,108 @@ pub fn parse_log_line(seq: u64, raw: &str) -> ParsedLogEntry {
         module: "plain".to_string(),
         message: trimmed.to_string(),
         raw: raw.to_string(),
+        extra_lines: Vec::new(),
         json_fields: Vec::new(),
     }
 }
 
-/// Evaluate whether a single entry satisfies `filter` and optional compiled regex.
+/// Detect stack trace / multi-line continuation lines (Java, Rust, Python, indented blocks).
+pub fn is_continuation_line(line: &str) -> bool {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return true;
+    }
+    let trimmed = line.trim_start();
+    trimmed.starts_with("at ")
+        || trimmed.starts_with("Caused by:")
+        || trimmed.starts_with("Traceback")
+        || trimmed.starts_with("stack backtrace:")
+        || trimmed.starts_with("File \"")
+}
+
+/// Parse a sequence of lines while bundling multi-line stack traces onto the preceding entry.
+pub fn parse_log_lines_multiline<I, S>(lines: I, start_seq: u64) -> Vec<ParsedLogEntry>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut entries: Vec<ParsedLogEntry> = Vec::new();
+    let mut next_seq = start_seq;
+    for raw_line in lines {
+        let line = raw_line.as_ref().trim_end_matches(['\r', '\n']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(last) = entries.last_mut()
+            && last.json_fields.is_empty()
+            && is_continuation_line(line)
+        {
+            last.extra_lines.push(line.to_string());
+            last.raw.push('\n');
+            last.raw.push_str(line);
+            continue;
+        }
+        entries.push(parse_log_line(next_seq, line));
+        next_seq += 1;
+    }
+    entries
+}
+
+fn read_lossy_lines<R: BufRead>(mut reader: R) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| format!("ログファイルの読み込みに失敗しました: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let s = String::from_utf8_lossy(&buf)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        lines.push(s);
+    }
+    Ok(lines)
+}
+
+fn text_matches_query(
+    entry: &ParsedLogEntry,
+    compiled_regex: Option<&Regex>,
+    query_cmp: &str,
+    case_sensitive: bool,
+) -> bool {
+    if let Some(re) = compiled_regex {
+        return re.is_match(&entry.message) || re.is_match(&entry.module) || re.is_match(&entry.raw);
+    }
+    if query_cmp.is_empty() {
+        return true;
+    }
+    if case_sensitive {
+        entry.message.contains(query_cmp)
+            || entry.module.contains(query_cmp)
+            || entry.raw.contains(query_cmp)
+    } else {
+        entry.message.to_lowercase().contains(query_cmp)
+            || entry.module.to_lowercase().contains(query_cmp)
+            || entry.raw.to_lowercase().contains(query_cmp)
+    }
+}
+
+/// Evaluate whether a single entry satisfies `filter` and optional compiled include/exclude regexes.
 pub fn entry_matches(
     entry: &ParsedLogEntry,
     filter: &LogFilterSpec,
     compiled_regex: Option<&Regex>,
-    query_lc: &str,
+    query_cmp: &str,
+    compiled_exclude: Option<&Regex>,
+    exclude_cmp: &str,
     bookmarks: &HashSet<u64>,
 ) -> bool {
     if filter.bookmarks_only && !bookmarks.contains(&entry.seq) {
         return false;
     }
-    if let Some(lvl) = filter.level
-        && entry.level != lvl
-    {
+    if (filter.level_mask & entry.level.bit()) == 0 {
         return false;
     }
     if let Some(mod_f) = &filter.module_filter
@@ -207,29 +309,74 @@ pub fn entry_matches(
     {
         return false;
     }
-    if let Some(re) = compiled_regex {
-        return re.is_match(&entry.message) || re.is_match(&entry.module) || re.is_match(&entry.raw);
+    if !text_matches_query(entry, compiled_regex, query_cmp, filter.case_sensitive) {
+        return false;
     }
-    if !query_lc.is_empty() {
-        return entry.message.to_lowercase().contains(query_lc)
-            || entry.module.to_lowercase().contains(query_lc)
-            || entry.raw.to_lowercase().contains(query_lc);
+    if (compiled_exclude.is_some() || !exclude_cmp.is_empty())
+        && text_matches_query(entry, compiled_exclude, exclude_cmp, filter.case_sensitive)
+    {
+        return false;
     }
     true
 }
 
-/// Compile filter query into optional case-insensitive regex.
-pub fn compile_filter_regex(filter: &LogFilterSpec) -> Result<Option<Regex>, String> {
-    let q = filter.query.trim();
-    if !filter.use_regex || q.is_empty() {
+/// Compile a regex pattern with case sensitivity and safety size limit.
+pub fn compile_pattern_regex(
+    pattern: &str,
+    use_regex: bool,
+    case_sensitive: bool,
+) -> Result<Option<Regex>, String> {
+    let q = pattern.trim();
+    if !use_regex || q.is_empty() {
         return Ok(None);
     }
     RegexBuilder::new(q)
-        .case_insensitive(true)
+        .case_insensitive(!case_sensitive)
         .size_limit(2 * 1024 * 1024)
         .build()
         .map(Some)
         .map_err(|e| format!("正規表現エラー: {e}"))
+}
+
+/// Compile filter query into optional regex.
+pub fn compile_filter_regex(filter: &LogFilterSpec) -> Result<Option<Regex>, String> {
+    compile_pattern_regex(&filter.query, filter.use_regex, filter.case_sensitive)
+}
+
+/// Compile exclude filter query into optional regex.
+pub fn compile_exclude_regex(filter: &LogFilterSpec) -> Result<Option<Regex>, String> {
+    compile_pattern_regex(&filter.exclude_query, filter.use_regex, filter.case_sensitive)
+}
+
+/// Find visible row indices matching a Find-in-View query without hiding non-matching rows.
+pub fn find_matching_visible_rows(
+    entries: &[ParsedLogEntry],
+    visible_indices: &[usize],
+    query: &str,
+    use_regex: bool,
+    case_sensitive: bool,
+) -> Result<Vec<usize>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let compiled = compile_pattern_regex(trimmed, use_regex, case_sensitive)?;
+    let cmp = if use_regex {
+        String::new()
+    } else if case_sensitive {
+        trimmed.to_string()
+    } else {
+        trimmed.to_lowercase()
+    };
+    let mut hits = Vec::new();
+    for (vrow, &raw_idx) in visible_indices.iter().enumerate() {
+        if let Some(entry) = entries.get(raw_idx)
+            && text_matches_query(entry, compiled.as_ref(), &cmp, case_sensitive)
+        {
+            hits.push(vrow);
+        }
+    }
+    Ok(hits)
 }
 
 /// Run filter/search across an entry slice with cooperative generation cancellation every 4,096 lines.
@@ -253,11 +400,32 @@ pub fn execute_search(
             };
         }
     };
+    let compiled_exclude = match compile_exclude_regex(filter) {
+        Ok(re) => re,
+        Err(err) => {
+            return SearchOutcome {
+                generation,
+                visible_indices: Vec::new(),
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                regex_error: Some(err),
+                cancelled: false,
+            };
+        }
+    };
 
-    let query_lc = if filter.use_regex {
+    let query_cmp = if filter.use_regex {
         String::new()
+    } else if filter.case_sensitive {
+        filter.query.trim().to_string()
     } else {
         filter.query.trim().to_lowercase()
+    };
+    let exclude_cmp = if filter.use_regex {
+        String::new()
+    } else if filter.case_sensitive {
+        filter.exclude_query.trim().to_string()
+    } else {
+        filter.exclude_query.trim().to_lowercase()
     };
 
     let mut visible = Vec::with_capacity(entries.len().min(4096));
@@ -271,7 +439,15 @@ pub fn execute_search(
                 cancelled: true,
             };
         }
-        if entry_matches(entry, filter, compiled_regex.as_ref(), &query_lc, bookmarks) {
+        if entry_matches(
+            entry,
+            filter,
+            compiled_regex.as_ref(),
+            &query_cmp,
+            compiled_exclude.as_ref(),
+            &exclude_cmp,
+            bookmarks,
+        ) {
             visible.push(idx);
         }
     }
@@ -376,14 +552,10 @@ impl LogTabSession {
     }
 
     pub fn from_file(id: impl Into<String>, path: PathBuf) -> Result<Self, String> {
-        let raw = fs::read_to_string(&path)
+        let file = File::open(&path)
             .map_err(|e| format!("ログファイルの読み込みに失敗しました: {e}"))?;
-        let mut entries = Vec::new();
-        for (i, line) in raw.lines().enumerate() {
-            if !line.trim().is_empty() {
-                entries.push(parse_log_line((i + 1) as u64, line));
-            }
-        }
+        let lines = read_lossy_lines(BufReader::new(file))?;
+        let entries = parse_log_lines_multiline(lines, 1);
         let warn_count = entries.iter().filter(|e| e.level == SeverityLevel::Warn).count();
         let error_count = entries.iter().filter(|e| e.level == SeverityLevel::Error).count();
         let visible_indices: Vec<usize> = (0..entries.len()).collect();
@@ -418,12 +590,23 @@ impl LogTabSession {
             return (self.visible_indices.len(), 0);
         }
         let regex_compile_res = compile_filter_regex(&self.filter);
-        let regex_invalid = regex_compile_res.is_err();
+        let exclude_compile_res = compile_exclude_regex(&self.filter);
+        let regex_invalid = regex_compile_res.is_err() || exclude_compile_res.is_err();
         let compiled_regex = regex_compile_res.ok().flatten();
-        let query_lc = if self.filter.use_regex {
+        let compiled_exclude = exclude_compile_res.ok().flatten();
+        let query_cmp = if self.filter.use_regex {
             String::new()
+        } else if self.filter.case_sensitive {
+            self.filter.query.trim().to_string()
         } else {
             self.filter.query.trim().to_lowercase()
+        };
+        let exclude_cmp = if self.filter.use_regex {
+            String::new()
+        } else if self.filter.case_sensitive {
+            self.filter.exclude_query.trim().to_string()
+        } else {
+            self.filter.exclude_query.trim().to_lowercase()
         };
 
         let entries_mut = Arc::make_mut(&mut self.entries);
@@ -444,7 +627,9 @@ impl LogTabSession {
                     &entry,
                     &self.filter,
                     compiled_regex.as_ref(),
-                    &query_lc,
+                    &query_cmp,
+                    compiled_exclude.as_ref(),
+                    &exclude_cmp,
                     &self.bookmarks,
                 )
             };
@@ -475,15 +660,9 @@ impl LogTabSession {
                 let mut file = File::open(&path).map_err(|e| e.to_string())?;
                 file.seek(SeekFrom::Start(old_len))
                     .map_err(|e| e.to_string())?;
-                let reader = BufReader::new(file);
-                let mut next_seq = self.entries.last().map(|e| e.seq + 1).unwrap_or(1);
-                let mut batch = Vec::new();
-                for line in reader.lines().map_while(Result::ok) {
-                    if !line.trim().is_empty() {
-                        batch.push(parse_log_line(next_seq, &line));
-                        next_seq += 1;
-                    }
-                }
+                let next_seq = self.entries.last().map(|e| e.seq + 1).unwrap_or(1);
+                let lines = read_lossy_lines(BufReader::new(file))?;
+                let batch = parse_log_lines_multiline(lines, next_seq);
                 let raw_total = batch.len();
                 let raw_warn = batch.iter().filter(|e| e.level == SeverityLevel::Warn).count();
                 let raw_err = batch.iter().filter(|e| e.level == SeverityLevel::Error).count();
@@ -632,7 +811,7 @@ mod tests {
         let active_gen = AtomicU64::new(5);
 
         let filter = LogFilterSpec {
-            level: Some(SeverityLevel::Error),
+            level_mask: SeverityLevel::Error.bit(),
             query: "タイムアウト|timeout".into(),
             use_regex: true,
             ..Default::default()
@@ -657,16 +836,55 @@ mod tests {
     }
 
     #[test]
+    fn multiline_stacktrace_lossy_utf8_level_mask_exclude_and_find() {
+        let path = temp_log_path("multiline_lossy");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"12:00:01.000 [ERROR] worker: Panic occurred\n");
+        bytes.extend_from_slice(b"    at worker::run (src/worker.rs:42)\n");
+        bytes.extend_from_slice(b"Caused by: invalid byte \xff\xfe in payload\n");
+        bytes.extend_from_slice(b"12:00:02.000 [WARN] worker: Retrying job\n");
+        bytes.extend_from_slice(b"12:00:03.000 [INFO] health: HealthCheck OK\n");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let tab = LogTabSession::from_file("ml", path.clone()).unwrap();
+        assert_eq!(tab.entries.len(), 3, "stack trace lines must bundle into entry #1");
+        assert_eq!(tab.entries[0].extra_lines.len(), 2);
+        assert!(tab.entries[0].raw.contains("Caused by:"));
+
+        // Multi-level mask (WARN | ERROR) + exclude "Retrying"
+        let active_gen = AtomicU64::new(1);
+        let filter = LogFilterSpec {
+            level_mask: SeverityLevel::Warn.bit() | SeverityLevel::Error.bit(),
+            exclude_query: "Retrying".into(),
+            use_regex: false,
+            ..Default::default()
+        };
+        let out = execute_search(&tab.entries, &filter, &HashSet::new(), 1, &active_gen);
+        assert_eq!(out.visible_indices, vec![0]);
+
+        // Case-sensitive Find-in-View
+        let vis = vec![0, 1, 2];
+        let cs_hits =
+            find_matching_visible_rows(&tab.entries, &vis, "HealthCheck", false, true).unwrap();
+        assert_eq!(cs_hits, vec![2]);
+        let cs_miss =
+            find_matching_visible_rows(&tab.entries, &vis, "healthcheck", false, true).unwrap();
+        assert!(cs_miss.is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn incremental_tail_append_bookmarks_and_export() {
         let path = temp_log_path("tail");
-        fs::write(&path, "10:00:00.001 [INFO] app: boot\n").unwrap();
+        std::fs::write(&path, "10:00:00.001 [INFO] app: boot\n").unwrap();
 
         let mut tab = LogTabSession::from_file("t1", path.clone()).unwrap();
         assert_eq!(tab.entries.len(), 1);
 
         // Append two lines externally
         {
-            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
             writeln!(f, "10:00:01.000 [ERROR] db: connection lost").unwrap();
             writeln!(f, "10:00:02.000 [INFO] db: recovered").unwrap();
         }
@@ -685,10 +903,10 @@ mod tests {
         let csv_path = temp_log_path("export");
         let count = tab.export_filtered(&csv_path, ExportFormat::Csv).unwrap();
         assert_eq!(count, 3);
-        let csv_body = fs::read_to_string(&csv_path).unwrap();
+        let csv_body = std::fs::read_to_string(&csv_path).unwrap();
         assert!(csv_body.contains("connection lost"));
 
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_file(&csv_path);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&csv_path);
     }
 }

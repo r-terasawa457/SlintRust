@@ -4,6 +4,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +25,8 @@ use ui_kit::realtime_plot::{PlotSeriesConfig, RealtimePlotEngine};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
 use crate::engine::{
-    ExportFormat, LogTabSession, SeverityLevel, execute_search, generate_synthetic_logs,
+    ALL_LEVELS_MASK, ExportFormat, LogTabSession, SeverityLevel, execute_search,
+    find_matching_visible_rows, generate_synthetic_logs,
 };
 use crate::{
     CommandPaletteItem, InspectorFieldItem, LogRowView, LogWorkbenchWindow, PlotLegendItem,
@@ -52,14 +54,20 @@ pub struct WorkbenchServices {
 pub struct LazyLogModel {
     tabs: Rc<RefCell<Vec<LogTabSession>>>,
     active_tab: Rc<RefCell<usize>>,
+    find_hit_set: Rc<RefCell<HashSet<usize>>>,
     notify: ModelNotify,
 }
 
 impl LazyLogModel {
-    fn new(tabs: Rc<RefCell<Vec<LogTabSession>>>, active_tab: Rc<RefCell<usize>>) -> Self {
+    fn new(
+        tabs: Rc<RefCell<Vec<LogTabSession>>>,
+        active_tab: Rc<RefCell<usize>>,
+        find_hit_set: Rc<RefCell<HashSet<usize>>>,
+    ) -> Self {
         Self {
             tabs,
             active_tab,
+            find_hit_set,
             notify: ModelNotify::default(),
         }
     }
@@ -100,6 +108,8 @@ impl Model for LazyLogModel {
             level: entry.level.as_str().into(),
             module: entry.module.clone().into(),
             message: entry.message.clone().into(),
+            extra_lines_count: entry.extra_lines.len() as i32,
+            find_matched: self.find_hit_set.borrow().contains(&row),
             bookmarked: tab.bookmarks.contains(&entry.seq),
             selected: tab.selected_visible_row == Some(row),
         })
@@ -136,6 +146,12 @@ struct ControllerState {
     hover_ratio: Option<f32>,
     live_tail_active: bool,
     auto_follow: bool,
+    find_mode: bool,
+    find_query: String,
+    find_hits: Vec<usize>,
+    find_hit_set: Rc<RefCell<HashSet<usize>>>,
+    find_cursor: usize,
+    inspector_tab: i32,
     search_gen: Arc<AtomicU64>,
     clipboard: Arc<dyn ClipboardBackend>,
     logger: DiagnosticLogger,
@@ -161,7 +177,12 @@ impl WorkbenchController {
             LogTabSession::from_synthetic("incident-stream", "incident-sample.log", 2_000),
         ]));
         let active_tab = Rc::new(RefCell::new(0usize));
-        let log_model = Rc::new(LazyLogModel::new(tabs.clone(), active_tab.clone()));
+        let find_hit_set = Rc::new(RefCell::new(HashSet::new()));
+        let log_model = Rc::new(LazyLogModel::new(
+            tabs.clone(),
+            active_tab.clone(),
+            find_hit_set.clone(),
+        ));
         let tab_bar_model = Rc::new(VecModel::default());
         let inspector_fields_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
@@ -171,6 +192,7 @@ impl WorkbenchController {
 
         UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
         ui.set_right_pane_width(settings.pane_width_or("right", 360.0, 240.0, 640.0));
+        ui.set_plot_fps_text("Idle".into());
 
         ui.set_log_rows(ModelRc::from(log_model.clone()));
         ui.set_tabs(ModelRc::from(tab_bar_model.clone()));
@@ -180,7 +202,7 @@ impl WorkbenchController {
         ui.set_plot_legend(ModelRc::from(legend_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
 
-        let mut plot = RealtimePlotEngine::new(
+        let plot = RealtimePlotEngine::new(
             vec![
                 PlotSeriesConfig::new("Total/s", "", [59, 130, 246, 255]),
                 PlotSeriesConfig::new("WARN/s", "", [245, 158, 11, 255]),
@@ -188,14 +210,6 @@ impl WorkbenchController {
             ],
             120,
         );
-        for i in 0..32 {
-            let t = i as f32 * 0.2;
-            plot.push_frame(&[
-                180.0 + t.sin() * 45.0,
-                22.0 + t.cos() * 8.0,
-                6.0 + (t * 1.3).sin().abs() * 5.0,
-            ]);
-        }
 
         let commands = build_command_registry();
         sync_shortcut_items(&commands, &shortcut_model);
@@ -227,6 +241,12 @@ impl WorkbenchController {
             hover_ratio: None,
             live_tail_active: false,
             auto_follow: true,
+            find_mode: false,
+            find_query: String::new(),
+            find_hits: Vec::new(),
+            find_hit_set,
+            find_cursor: 0,
+            inspector_tab: 0,
             search_gen: Arc::new(AtomicU64::new(0)),
             clipboard: services.clipboard,
             logger,
@@ -275,77 +295,73 @@ impl WorkbenchController {
         }
     }
 
+    pub fn is_live_tail_active(&self) -> bool {
+        self.state.borrow().live_tail_active
+    }
+
     /// Periodic tick (live tail polling / synthetic stream + ingestion rate graph update).
+    /// When `live_tail_active` is false, does NOT synthesize fake sine-wave telemetry.
     pub fn step_live_tick(&self, ui: &LogWorkbenchWindow) {
-        let should_scroll = {
+        let (should_scroll, did_update) = {
             let mut st = self.state.borrow_mut();
-            st.tick_counter += 1;
             let live = st.live_tail_active;
+            if !live {
+                return;
+            }
+            st.tick_counter += 1;
             let mut added_total = 0usize;
             let mut added_warn = 0usize;
             let mut added_err = 0usize;
             let mut auto_scroll = false;
 
-            if live {
-                let idx = *st.active_tab.borrow();
-                let mut tabs = st.tabs.borrow_mut();
-                if let Some(tab) = tabs.get_mut(idx) {
-                    if tab.file_path.is_some() {
-                        if let Ok((old_vis, added, rotated, raw_total, raw_warn, raw_err)) =
-                            tab.poll_file_tail()
-                        {
-                            added_total = raw_total;
-                            added_warn = raw_warn;
-                            added_err = raw_err;
-                            if rotated {
-                                st.log_model.notify_reset();
-                            } else if added > 0 {
-                                st.log_model.notify_rows_added(old_vis, added);
-                                auto_scroll = st.auto_follow;
-                            }
-                        }
-                    } else {
-                        let start_seq = tab.entries.last().map(|e| e.seq + 1).unwrap_or(1);
-                        let batch = generate_synthetic_logs(24, start_seq);
-                        added_total = batch.len();
-                        added_warn = batch.iter().filter(|e| e.level == SeverityLevel::Warn).count();
-                        added_err = batch.iter().filter(|e| e.level == SeverityLevel::Error).count();
-                        let (old_vis, added_vis) = tab.append_entries(batch);
-                        if added_vis > 0 {
-                            // Wall 1 solution: incremental row_added instead of full reset!
-                            st.log_model.notify_rows_added(old_vis, added_vis);
+            let idx = *st.active_tab.borrow();
+            let mut tabs = st.tabs.borrow_mut();
+            if let Some(tab) = tabs.get_mut(idx) {
+                if tab.file_path.is_some() {
+                    if let Ok((old_vis, added, rotated, raw_total, raw_warn, raw_err)) =
+                        tab.poll_file_tail()
+                    {
+                        added_total = raw_total;
+                        added_warn = raw_warn;
+                        added_err = raw_err;
+                        if rotated {
+                            st.log_model.notify_reset();
+                        } else if added > 0 {
+                            st.log_model.notify_rows_added(old_vis, added);
                             auto_scroll = st.auto_follow;
                         }
                     }
+                } else {
+                    let start_seq = tab.entries.last().map(|e| e.seq + 1).unwrap_or(1);
+                    let batch = generate_synthetic_logs(24, start_seq);
+                    added_total = batch.len();
+                    added_warn = batch.iter().filter(|e| e.level == SeverityLevel::Warn).count();
+                    added_err = batch.iter().filter(|e| e.level == SeverityLevel::Error).count();
+                    let (old_vis, added_vis) = tab.append_entries(batch);
+                    if added_vis > 0 {
+                        // Wall 1 solution: incremental row_added instead of full reset!
+                        st.log_model.notify_rows_added(old_vis, added_vis);
+                        auto_scroll = st.auto_follow;
+                    }
                 }
             }
+            drop(tabs);
 
             if !st.plot_paused {
-                let t = st.tick_counter as f32 * 0.25;
-                let total_rate = if live {
-                    (added_total * 4) as f32
-                } else {
-                    120.0 + t.sin() * 25.0
-                };
-                let warn_rate = if live {
-                    (added_warn * 4) as f32
-                } else {
-                    14.0 + t.cos() * 4.0
-                };
-                let err_rate = if live {
-                    (added_err * 4) as f32
-                } else {
-                    3.0 + (t * 1.4).sin().abs() * 3.0
-                };
+                let total_rate = (added_total * 4) as f32;
+                let warn_rate = (added_warn * 4) as f32;
+                let err_rate = (added_err * 4) as f32;
                 st.plot.push_frame(&[total_rate, warn_rate, err_rate]);
             }
-            auto_scroll
+            (auto_scroll, true)
         };
 
-        sync_active_tab_metrics(ui, &self.state);
-        render_plot(ui, &self.state);
-        if should_scroll {
-            ui.invoke_scroll_to_bottom();
+        if did_update {
+            sync_active_tab_metrics(ui, &self.state);
+            render_plot(ui, &self.state);
+            if should_scroll {
+                ui.invoke_scroll_to_bottom();
+            }
         }
     }
 
@@ -611,16 +627,40 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
                 let st = state.borrow();
                 let idx = *st.active_tab.borrow();
                 if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
-                    tab.filter.level = match lvl.as_str() {
-                        "DEBUG" => Some(SeverityLevel::Debug),
-                        "INFO" => Some(SeverityLevel::Info),
-                        "WARN" => Some(SeverityLevel::Warn),
-                        "ERROR" => Some(SeverityLevel::Error),
-                        _ => None,
+                    tab.filter.level_mask = match lvl.as_str() {
+                        "DEBUG" => SeverityLevel::Debug.bit(),
+                        "INFO" => SeverityLevel::Info.bit(),
+                        "WARN" => SeverityLevel::Warn.bit(),
+                        "ERROR" => SeverityLevel::Error.bit(),
+                        _ => ALL_LEVELS_MASK,
                     };
                 }
             }
-            ui.set_active_level(lvl);
+            sync_filter_controls_from_tab(&ui, &state);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_level(move |lvl| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let bit = match lvl.as_str() {
+                "DEBUG" => SeverityLevel::Debug.bit(),
+                "INFO" => SeverityLevel::Info.bit(),
+                "WARN" => SeverityLevel::Warn.bit(),
+                "ERROR" => SeverityLevel::Error.bit(),
+                _ => ALL_LEVELS_MASK,
+            };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    let toggled = tab.filter.level_mask ^ bit;
+                    tab.filter.level_mask = if toggled == 0 { ALL_LEVELS_MASK } else { toggled };
+                }
+            }
+            sync_filter_controls_from_tab(&ui, &state);
             trigger_search(&ui, &state, false);
         });
     }
@@ -634,6 +674,21 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
                 let idx = *st.active_tab.borrow();
                 if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
                     tab.filter.query = query.to_string();
+                }
+            }
+            trigger_search(&ui, &state, true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_exclude_query_changed(move |query| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.filter.exclude_query = query.to_string();
                 }
             }
             trigger_search(&ui, &state, true);
@@ -657,6 +712,133 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             };
             ui.set_regex_enabled(next);
             trigger_search(&ui, &state, false);
+            recompute_find_hits(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_case_sensitive(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                if let Some(tab) = tabs.get_mut(idx) {
+                    tab.filter.case_sensitive = !tab.filter.case_sensitive;
+                    tab.filter.case_sensitive
+                } else {
+                    false
+                }
+            };
+            ui.set_case_sensitive(next);
+            trigger_search(&ui, &state, false);
+            recompute_find_hits(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_clear_module_filter(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.filter.module_filter = None;
+                }
+            }
+            ui.set_active_module_filter("".into());
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_find_mode(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next = {
+                let mut st = state.borrow_mut();
+                st.find_mode = !st.find_mode;
+                st.find_mode
+            };
+            ui.set_find_mode(next);
+            recompute_find_hits(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_find_query_changed(move |q| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            state.borrow_mut().find_query = q.to_string();
+            recompute_find_hits(&ui, &state, true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_find_step(move |forward| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            step_find_cursor(&ui, &state, forward);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_filter_by_field(move |key, val, include| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let key_s = key.as_str();
+            let val_s = val.as_str();
+            {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    if include && (key_s == "module" || key_s == "service" || key_s == "target") {
+                        tab.filter.module_filter = Some(val_s.to_string());
+                    } else if include {
+                        tab.filter.query = val_s.to_string();
+                    } else {
+                        tab.filter.exclude_query = val_s.to_string();
+                    }
+                }
+            }
+            sync_filter_controls_from_tab(&ui, &state);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_inspector_tab_selected(move |tab_idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            state.borrow_mut().inspector_tab = tab_idx;
+            ui.set_inspector_tab(tab_idx);
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_log_scrolled_up(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            if st.live_tail_active && st.auto_follow {
+                st.auto_follow = false;
+                ui.set_auto_follow(false);
+                ui.set_tail_follow_paused(true);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_resume_auto_follow(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            state.borrow_mut().auto_follow = true;
+            ui.set_auto_follow(true);
+            ui.set_tail_follow_paused(false);
+            ui.invoke_scroll_to_bottom();
         });
     }
     {
@@ -684,12 +866,23 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
         let state = state.clone();
         ui.on_toggle_live_tail(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let next = {
+            let (next, auto_follow, paused) = {
                 let mut st = state.borrow_mut();
                 st.live_tail_active = !st.live_tail_active;
-                st.live_tail_active
+                (st.live_tail_active, st.auto_follow, st.plot_paused)
             };
             ui.set_live_tail_active(next);
+            ui.set_tail_follow_paused(next && !auto_follow);
+            ui.set_plot_fps_text(
+                if !next {
+                    "Idle"
+                } else if paused {
+                    "Paused"
+                } else {
+                    "Live"
+                }
+                .into(),
+            );
             ui.set_status_text(if next { "Live tail started" } else { "Live tail paused" }.into());
         });
     }
@@ -698,12 +891,13 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
         let state = state.clone();
         ui.on_toggle_auto_follow(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let next = {
+            let (next, live) = {
                 let mut st = state.borrow_mut();
                 st.auto_follow = !st.auto_follow;
-                st.auto_follow
+                (st.auto_follow, st.live_tail_active)
             };
             ui.set_auto_follow(next);
+            ui.set_tail_follow_paused(live && !next);
         });
     }
     {
@@ -1080,13 +1274,47 @@ fn open_log_file_path(
     state: &Rc<RefCell<ControllerState>>,
     path: PathBuf,
 ) {
+    let (tokio_opt, id) = {
+        let mut st = state.borrow_mut();
+        let id = format!("file-{}", st.next_tab_seq);
+        st.next_tab_seq += 1;
+        (st.tokio_handle.clone(), id)
+    };
+    if let Some(handle) = tokio_opt {
+        let ui_weak = ui.as_weak();
+        let path_str = path.display().to_string();
+        ui.set_status_text(format!("Loading {}...", path.display()).into());
+        handle.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || LogTabSession::from_file(id, path))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Some(st_rc) =
+                    ACTIVE_LW_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                finish_open_log_file(&ui, &st_rc, &path_str, res);
+            });
+        });
+    } else {
+        let path_str = path.display().to_string();
+        let res = LogTabSession::from_file(id, path);
+        finish_open_log_file(ui, state, &path_str, res);
+    }
+}
+
+fn finish_open_log_file(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    path_str: &str,
+    res: Result<LogTabSession, String>,
+) {
     let mut st = state.borrow_mut();
-    let id = format!("file-{}", st.next_tab_seq);
-    st.next_tab_seq += 1;
-    let path_str = path.display().to_string();
-    match LogTabSession::from_file(id, path) {
+    match res {
         Ok(session) => {
-            st.settings.record_recent_file(&path_str);
+            st.settings.record_recent_file(path_str);
             let _ = save_settings_atomic(&st.settings_path, &st.settings);
             let mut tabs = st.tabs.borrow_mut();
             tabs.push(session);
@@ -1098,6 +1326,7 @@ fn open_log_file_path(
             sync_filter_controls_from_tab(ui, state);
             sync_active_tab_metrics(ui, state);
             sync_inspector(ui, state);
+            recompute_find_hits(ui, state, false);
         }
         Err(err) => {
             push_toast(&mut st, ToastSeverity::Error, "Open Failed", err);
@@ -1292,6 +1521,122 @@ fn apply_search_outcome(
     }
     sync_active_tab_metrics(ui, state);
     sync_inspector(ui, state);
+    recompute_find_hits(ui, state, false);
+}
+
+fn recompute_find_hits(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    jump_to_first: bool,
+) {
+    let (hits, err_opt) = {
+        let st = state.borrow();
+        if !st.find_mode || st.find_query.trim().is_empty() {
+            (Vec::new(), None)
+        } else {
+            let idx = *st.active_tab.borrow();
+            let tabs = st.tabs.borrow();
+            if let Some(tab) = tabs.get(idx) {
+                match find_matching_visible_rows(
+                    &tab.entries,
+                    &tab.visible_indices,
+                    &st.find_query,
+                    tab.filter.use_regex,
+                    tab.filter.case_sensitive,
+                ) {
+                    Ok(h) => (h, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                }
+            } else {
+                (Vec::new(), None)
+            }
+        }
+    };
+
+    if let Some(err) = err_opt {
+        ui.set_regex_error(err.into());
+        ui.set_find_match_text("0 / 0".into());
+        return;
+    }
+
+    let first_target = {
+        let mut st = state.borrow_mut();
+        st.find_hits = hits;
+        {
+            let mut set = st.find_hit_set.borrow_mut();
+            set.clear();
+            for &r in &st.find_hits {
+                set.insert(r);
+            }
+        }
+        st.find_cursor = 0;
+        let first = if jump_to_first {
+            st.find_hits.first().copied()
+        } else {
+            None
+        };
+        let label = if st.find_hits.is_empty() {
+            "0 / 0".to_string()
+        } else {
+            format!("1 / {}", st.find_hits.len())
+        };
+        ui.set_find_match_text(label.into());
+        st.log_model.notify_reset();
+        first
+    };
+
+    if let Some(row) = first_target {
+        select_and_scroll_row(ui, state, row);
+    }
+}
+
+fn step_find_cursor(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    forward: bool,
+) {
+    let target = {
+        let mut st = state.borrow_mut();
+        if st.find_hits.is_empty() {
+            ui.set_find_match_text("0 / 0".into());
+            None
+        } else {
+            let len = st.find_hits.len();
+            st.find_cursor = if forward {
+                (st.find_cursor + 1) % len
+            } else {
+                (st.find_cursor + len - 1) % len
+            };
+            ui.set_find_match_text(format!("{} / {}", st.find_cursor + 1, len).into());
+            Some(st.find_hits[st.find_cursor])
+        }
+    };
+    if let Some(row) = target {
+        select_and_scroll_row(ui, state, row);
+    }
+}
+
+fn select_and_scroll_row(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    vis_row: usize,
+) {
+    {
+        let st = state.borrow();
+        let idx = *st.active_tab.borrow();
+        let mut tabs = st.tabs.borrow_mut();
+        if let Some(tab) = tabs.get_mut(idx) {
+            let prev = tab.selected_visible_row;
+            tab.selected_visible_row = Some(vis_row);
+            drop(tabs);
+            if let Some(p) = prev {
+                st.log_model.notify_row_changed(p);
+            }
+            st.log_model.notify_row_changed(vis_row);
+        }
+    }
+    ui.invoke_scroll_to_row(vis_row as i32);
+    sync_inspector(ui, state);
 }
 
 fn sync_tabs_ui(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
@@ -1322,15 +1667,36 @@ fn sync_filter_controls_from_tab(ui: &LogWorkbenchWindow, state: &Rc<RefCell<Con
     let st = state.borrow();
     let idx = *st.active_tab.borrow();
     if let Some(tab) = st.tabs.borrow().get(idx) {
-        ui.set_active_level(
+        let mask = tab.filter.level_mask;
+        ui.set_level_debug((mask & SeverityLevel::Debug.bit()) != 0);
+        ui.set_level_info((mask & SeverityLevel::Info.bit()) != 0);
+        ui.set_level_warn((mask & SeverityLevel::Warn.bit()) != 0);
+        ui.set_level_error((mask & SeverityLevel::Error.bit()) != 0);
+        let active_label = if mask == ALL_LEVELS_MASK {
+            "ALL"
+        } else if mask == SeverityLevel::Debug.bit() {
+            "DEBUG"
+        } else if mask == SeverityLevel::Info.bit() {
+            "INFO"
+        } else if mask == SeverityLevel::Warn.bit() {
+            "WARN"
+        } else if mask == SeverityLevel::Error.bit() {
+            "ERROR"
+        } else {
+            "MULTI"
+        };
+        ui.set_active_level(active_label.into());
+        ui.set_search_query(tab.filter.query.clone().into());
+        ui.set_exclude_query(tab.filter.exclude_query.clone().into());
+        ui.set_regex_enabled(tab.filter.use_regex);
+        ui.set_case_sensitive(tab.filter.case_sensitive);
+        ui.set_active_module_filter(
             tab.filter
-                .level
-                .map(|l| l.as_str())
-                .unwrap_or("ALL")
+                .module_filter
+                .clone()
+                .unwrap_or_default()
                 .into(),
         );
-        ui.set_search_query(tab.filter.query.clone().into());
-        ui.set_regex_enabled(tab.filter.use_regex);
         ui.set_bookmarks_only(tab.filter.bookmarks_only);
     }
 }
@@ -1366,6 +1732,35 @@ fn sync_inspector(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             format!("#{} {} [{}]", entry.seq, entry.timestamp, entry.level.as_str()).into(),
         );
         ui.set_inspector_raw(entry.raw.clone().into());
+        ui.set_inspector_extra_count(entry.extra_lines.len() as i32);
+        let display_text = match st.inspector_tab {
+            1 => {
+                let trimmed = entry.raw.trim();
+                serde_json::from_str::<serde_json::Value>(trimmed)
+                    .ok()
+                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                    .unwrap_or_else(|| {
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "seq": entry.seq,
+                            "timestamp": entry.timestamp,
+                            "level": entry.level.as_str(),
+                            "module": entry.module,
+                            "message": entry.message,
+                            "extra_lines": entry.extra_lines,
+                        }))
+                        .unwrap_or_else(|_| entry.raw.clone())
+                    })
+            }
+            2 => {
+                if entry.extra_lines.is_empty() {
+                    "(スタックトレース / 継続行なし)".to_string()
+                } else {
+                    format!("{}\n{}", entry.message, entry.extra_lines.join("\n"))
+                }
+            }
+            _ => entry.raw.clone(),
+        };
+        ui.set_inspector_display_text(display_text.into());
         ui.set_inspector_bookmarked(tab.bookmarks.contains(&entry.seq));
         let fields: Vec<InspectorFieldItem> = entry
             .json_fields
@@ -1379,6 +1774,8 @@ fn sync_inspector(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
     } else {
         ui.set_inspector_header("No line selected".into());
         ui.set_inspector_raw("".into());
+        ui.set_inspector_display_text("".into());
+        ui.set_inspector_extra_count(0);
         ui.set_inspector_bookmarked(false);
         st.inspector_fields_model.set_vec(Vec::new());
     }

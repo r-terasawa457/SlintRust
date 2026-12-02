@@ -228,7 +228,11 @@ fn md_04_preview_mode_shortcuts_outline_scroll_and_vault_integrity() {
     tick();
     assert!(ui.get_can_undo());
 
-    let restore_toast = ui.get_active_toasts().row_data(0).expect("restore toast");
+    let toasts = ui.get_active_toasts();
+    let restore_toast = (0..toasts.row_count())
+        .filter_map(|i| toasts.row_data(i))
+        .find(|t| t.undo_token.as_str() == "restore-note")
+        .expect("restore toast");
     ui.invoke_toast_action_clicked(restore_toast.id, restore_toast.undo_token);
     tick();
     assert_eq!(ui.get_active_note_title().as_str(), deleted_title.as_str());
@@ -334,6 +338,85 @@ fn md_05_wave1_shortcut_overlay_unsaved_close_guard_and_split_persistence() {
     tick();
     let (loaded, _) = app_core::settings::load_settings(&dir.join("md-studio.toml"));
     assert_eq!(loaded.pane_width_or("left", 248.0, 160.0, 440.0), 312.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn md_06_wave2a_frontmatter_styled_wikilink_disk_delete_and_formatting() {
+    let (ui, ctrl, dir) = setup_studio("md06_wave2a");
+
+    // 1. YAML Frontmatter card + StyledText inline formatting
+    let md_with_fm = "\
+---
+title: Wave2aテスト
+status: verified
+---
+
+# 見出し
+
+これは **太字** と [[存在しないノート]] のテストです。
+";
+    ui.invoke_editor_text_changed(md_with_fm.into());
+    tick();
+    assert_eq!(ui.get_frontmatter_items().row_count(), 2);
+    let para_block = ui.get_preview_blocks().row_data(1).expect("paragraph block");
+    assert!(para_block.has_styled, "Paragraph should render with StyledText");
+
+    // 2. Wikilink click auto-creates missing note and navigates to it
+    ui.invoke_preview_link_clicked("wikilink://存在しないノート".into());
+    tick();
+    assert_eq!(ui.get_active_note_title().as_str(), "存在しないノート");
+
+    // 3. Formatting toolbar & Ctrl+B insert Markdown syntax (no longer toggles sidebar)
+    assert!(ui.get_sidebar_open());
+    send_ctrl_chord(&ui, "b");
+    assert!(ui.get_sidebar_open(), "Ctrl+B must format bold instead of toggling sidebar");
+    assert!(ui.get_editor_text().as_str().contains("**太字**"));
+
+    // 4. Nested folder tree collapse/expand
+    let rows_open = ui.get_note_items().row_count();
+    ui.invoke_toggle_folder("guides".into());
+    tick();
+    assert!(ui.get_note_items().row_count() < rows_open);
+    ui.invoke_toggle_folder("guides".into());
+    tick();
+    assert_eq!(ui.get_note_items().row_count(), rows_open);
+
+    // 5. Real disk vault: rename + delete confirmation dialog + disk delete + toast restore
+    let vault_dir = dir.join("disk_vault");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    let f1 = vault_dir.join("note_a.md");
+    let f2 = vault_dir.join("note_b.md");
+    std::fs::write(&f1, "# Note A\n").unwrap();
+    std::fs::write(&f2, "# Note B\n").unwrap();
+    ctrl.load_vault_dir_for_test(&ui, vault_dir.clone()).unwrap();
+    tick();
+
+    ui.invoke_rename_note_submitted("note_renamed".into());
+    tick();
+    let f1_renamed = vault_dir.join("note_renamed.md");
+    assert!(f1_renamed.exists() && !f1.exists());
+
+    ui.invoke_delete_note_clicked();
+    tick();
+    assert!(
+        ui.get_delete_confirm_open(),
+        "Deleting a real disk .md file must open ConfirmDialog"
+    );
+    ui.invoke_confirm_delete_note();
+    tick();
+    assert!(!ui.get_delete_confirm_open());
+    assert!(!f1_renamed.exists(), "Confirmed disk delete must remove file");
+
+    let toasts = ui.get_active_toasts();
+    let restore_toast = (0..toasts.row_count())
+        .filter_map(|i| toasts.row_data(i))
+        .find(|t| t.undo_token.as_str() == "restore-note")
+        .expect("restore toast");
+    ui.invoke_toast_action_clicked(restore_toast.id, restore_toast.undo_token);
+    tick();
+    assert!(f1_renamed.exists(), "Toast restore must recreate deleted file on disk");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
