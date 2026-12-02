@@ -182,6 +182,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _ = slint::set_xdg_app_id(APP_ID);
 
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+
     let boot_t0 = Instant::now();
     let ui = OfficeSuiteWindow::new()?;
     let controller = OfficeSuiteController::attach(
@@ -189,12 +194,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         OfficeSuiteServices {
             settings_path: resolve_app_settings_path("OfficeSuite", "office-suite.toml"),
             logger: DiagnosticLogger::new(log_dir.join("office-suite.log"), 512 * 1024, 128),
+            tokio_handle: Some(rt.handle().clone()),
         },
     );
     let startup_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
 
     if opts.perf_probe {
         controller.set_mode_direct(&ui, "calc");
+    } else {
+        controller.restore_window_size(&ui);
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl = controller.clone();
+        let perf_probe = opts.perf_probe;
+        ui.window().on_close_requested(move || {
+            if perf_probe {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ctrl.request_close(&ui)
+            } else {
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
     }
 
     let probe_timer = Timer::default();

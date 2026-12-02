@@ -4,9 +4,14 @@ import {
     MediaTransportBar,
     CommandPalette,
     CommandPaletteItem,
+    ConfirmDialog,
+    HorizontalSplitHandle,
+    ShortcutOverlay,
+    ShortcutRowItem,
+    VerticalSplitHandle,
 } from "@ui-kit";
 
-export { Palette }
+export { Palette, UiTokens }
 
 export struct MediaBinItem {
     source-id: string,
@@ -68,6 +73,14 @@ export component VideoStudioWindow inherits Window {
         root-scope.focus();
     }
 
+    public function focus-shortcut-overlay() {
+        shortcut-overlay.focus-overlay();
+    }
+
+    public function focus-close-confirm() {
+        close-confirm-dialog.focus-dialog();
+    }
+
     in-out property <bool> dark-mode: true;
     public function apply-color-scheme(dark: bool) {
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
@@ -119,10 +132,18 @@ export component VideoStudioWindow inherits Window {
     in property <[RulerTickItem]> ruler-ticks: [];
     in property <[TimelineTrackItem]> tracks: [];
 
+    // Resizable pane dimensions
+    in-out property <length> left-pane-width: 230px;
+    in-out property <length> right-pane-width: 286px;
+    in-out property <length> timeline-pane-height: 292px;
+
     // Overlays
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-query: "";
     in property <[CommandPaletteItem]> command-items: [];
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items: [];
+    in-out property <bool> close-confirm-open: false;
     in-out property <bool> about-open: false;
 
     // Callbacks
@@ -166,6 +187,10 @@ export component VideoStudioWindow inherits Window {
     callback update-command-query(string);
     callback execute-command-index(int);
     callback execute-command(string);
+    callback open-shortcuts();
+    callback pane-layout-changed(string, length);
+    callback close-confirm-discard();
+    callback close-confirm-cancel();
 
     root-scope := FocusScope {
         width: 100%;
@@ -185,13 +210,22 @@ export component VideoStudioWindow inherits Window {
                     root.close-palette();
                     return accept;
                 }
+                if root.shortcut-overlay-open {
+                    root.shortcut-overlay-open = false;
+                    root-scope.focus();
+                    return accept;
+                }
+                if root.close-confirm-open {
+                    root.close-confirm-cancel();
+                    return accept;
+                }
                 if root.about-open {
                     root.about-open = false;
                     root-scope.focus();
                     return accept;
                 }
             }
-            if !root.command-palette-open && !root.about-open {
+            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
                     root.redo();
                     return accept;
@@ -209,7 +243,8 @@ export component VideoStudioWindow inherits Window {
         }
 
         key-pressed(ev) => {
-            if !root.command-palette-open && !root.about-open {
+            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                if ev.text == "?" { root.open-shortcuts(); return accept; }
                 if ev.text == " " { root.toggle-play(); return accept; }
                 if ev.text == Key.LeftArrow { root.step-back(); return accept; }
                 if ev.text == Key.RightArrow { root.step-forward(); return accept; }
@@ -320,6 +355,12 @@ export component VideoStudioWindow inherits Window {
                         TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                     }
                     Rectangle {
+                        width: 28px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "?"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-shortcuts(); } }
+                    }
+                    Rectangle {
                         width: 42px; height: 28px; y: 10px; border-radius: 5px;
                         background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                         Text { text: root.locale-code == "ja" ? "JA" : "EN"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
@@ -347,7 +388,7 @@ export component VideoStudioWindow inherits Window {
 
                 // Left: Media Bin
                 Rectangle {
-                    width: 230px;
+                    width: root.left-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -395,6 +436,13 @@ export component VideoStudioWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.left-pane-width = clamp(root.left-pane-width + delta, 160px, 400px);
+                        root.pane-layout-changed("left", root.left-pane-width);
                     }
                 }
 
@@ -493,9 +541,16 @@ export component VideoStudioWindow inherits Window {
                     }
                 }
 
+                VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.right-pane-width = clamp(root.right-pane-width - delta, 210px, 480px);
+                        root.pane-layout-changed("right", root.right-pane-width);
+                    }
+                }
+
                 // Right: Clip Color Grading & Transition Inspector
                 Rectangle {
-                    width: 286px;
+                    width: root.right-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -616,11 +671,18 @@ export component VideoStudioWindow inherits Window {
                 }
             }
 
+            HorizontalSplitHandle {
+                dragged(delta) => {
+                    root.timeline-pane-height = clamp(root.timeline-pane-height - delta, 200px, 520px);
+                    root.pane-layout-changed("timeline", root.timeline-pane-height);
+                }
+            }
+
             // =====================================================================
             // BOTTOM: MULTI-TRACK NONLINEAR TIMELINE
             // =====================================================================
             Rectangle {
-                height: 292px;
+                height: root.timeline-pane-height;
                 background: UiTokens.bg-surface;
                 border-width: 1px;
                 border-color: UiTokens.border;
@@ -901,6 +963,29 @@ export component VideoStudioWindow inherits Window {
                 root.execute-command-index(idx);
             }
             dismissed => { root.close-palette(); }
+        }
+
+        shortcut-overlay := ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => {
+                root.shortcut-overlay-open = false;
+                root-scope.focus();
+            }
+        }
+
+        close-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.close-confirm-open;
+            title: "未保存のタイムライン編集があります";
+            message: "タイムラインの変更を保存せずに終了してもよろしいですか？";
+            confirm-label: "保存せず終了";
+            cancel-label: "キャンセル";
+            confirmed => { root.close-confirm-discard(); }
+            cancelled => { root.close-confirm-cancel(); }
         }
     }
 

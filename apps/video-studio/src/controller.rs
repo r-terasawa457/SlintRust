@@ -1,17 +1,19 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use app_core::lru_cache::ByteBudgetLruCache;
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
-    VecModel,
+    CloseRequestResponse, Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc,
+    Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::timeline_state::{
@@ -27,9 +29,13 @@ use crate::exporter::{
     FfmpegBridge, export_animated_gif, export_png_sequence, export_wav_mixdown,
 };
 use crate::{
-    CommandPaletteItem, MediaBinItem, RulerTickItem, TimelineClipItem, TimelineTrackItem,
-    VideoStudioWindow,
+    CommandPaletteItem, MediaBinItem, RulerTickItem, ShortcutRowItem, TimelineClipItem,
+    TimelineTrackItem, UiTokens, VideoStudioWindow,
 };
+
+thread_local! {
+    static ACTIVE_VS_STATE: RefCell<Option<Weak<RefCell<NleState>>>> = const { RefCell::new(None) };
+}
 
 #[cfg(feature = "wgpu-preview")]
 use crate::wgpu_preview::GpuPreviewParams;
@@ -68,6 +74,7 @@ struct NleState {
     playback_timer: Timer,
     render_cancel: Arc<AtomicBool>,
     suppress_inspector_sync: bool,
+    force_close: bool,
     #[cfg(feature = "wgpu-preview")]
     gpu_params: Option<Arc<std::sync::Mutex<GpuPreviewParams>>>,
 }
@@ -158,6 +165,12 @@ impl VideoStudioController {
         let tracks_model = Rc::new(VecModel::default());
         ui.set_tracks(ModelRc::from(tracks_model.clone()));
 
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_left_pane_width(settings.pane_width_or("left", 230.0, 160.0, 400.0));
+        ui.set_right_pane_width(settings.pane_width_or("right", 286.0, 210.0, 480.0));
+        ui.set_timeline_pane_height(settings.pane_width_or("timeline", 292.0, 200.0, 520.0));
+        Self::sync_shortcut_items(ui, &commands);
+
         let state = Rc::new(RefCell::new(NleState {
             timeline: build_sample_timeline(),
             tracks_model,
@@ -177,15 +190,71 @@ impl VideoStudioController {
             playback_timer: Timer::default(),
             render_cancel: Arc::new(AtomicBool::new(false)),
             suppress_inspector_sync: false,
+            force_close: false,
             #[cfg(feature = "wgpu-preview")]
             gpu_params: services.gpu_params,
         }));
+
+        ACTIVE_VS_STATE.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::downgrade(&state));
+        });
 
         Self::wire_callbacks(ui, &state);
         Self::refresh_commands(ui, &state, "");
         Self::sync_all(ui, &state);
 
         Rc::new(Self { state })
+    }
+
+    pub fn restore_window_size(&self, ui: &VideoStudioWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.state.borrow().undo.can_undo()
+    }
+
+    pub fn request_close(&self, ui: &VideoStudioWindow) -> CloseRequestResponse {
+        let should_prompt = !self.state.borrow().force_close && self.has_unsaved_changes();
+        if should_prompt {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            Self::persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
+    }
+
+    fn sync_shortcut_items(ui: &VideoStudioWindow, commands: &CommandRegistry) {
+        let mut rows = Vec::new();
+        for (cat, entries) in commands.grouped_shortcuts() {
+            for e in entries {
+                rows.push(ShortcutRowItem {
+                    category: cat.clone().into(),
+                    title: e.title.into(),
+                    shortcut: e.shortcut.into(),
+                });
+            }
+        }
+        ui.set_shortcut_items(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn persist_layout_settings(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
+        let sf = ui.window().scale_factor().max(0.5);
+        let phys = ui.window().size();
+        let mut st = state.borrow_mut();
+        st.settings
+            .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+        st.settings
+            .set_pane_width("left", ui.get_left_pane_width(), 160.0, 400.0);
+        st.settings
+            .set_pane_width("right", ui.get_right_pane_width(), 210.0, 480.0);
+        st.settings
+            .set_pane_width("timeline", ui.get_timeline_pane_height(), 200.0, 520.0);
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
     }
 
     pub fn set_theme_direct(&self, ui: &VideoStudioWindow, mode: ThemeMode) {
@@ -283,68 +352,88 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_import_media_file(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images (PNG/JPG/WebP)", &["png", "jpg", "jpeg", "webp", "bmp"])
-                    .pick_file()
-                {
-                    match std::fs::read(&path).and_then(|raw| {
-                        image::load_from_memory(&raw)
-                            .map_err(|e| std::io::Error::other(e.to_string()))
-                    }) {
-                        Ok(img) => {
-                            let rgba = img.to_rgba8();
-                            let (w, h) = rgba.dimensions();
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("Image")
-                                .to_string();
-                            let src_id = format!("img_{name}");
-                            {
-                                let mut s = st.borrow_mut();
-                                s.imported.insert(
-                                    src_id.clone(),
-                                    ImageSource {
-                                        width: w,
-                                        height: h,
-                                        rgba: rgba.into_raw(),
-                                    },
-                                );
-                                if s.timeline.tracks.get(1).is_some_and(|t| t.locked) {
-                                    ui.set_status_text("Track V1 is locked — unlock (L) to import".into());
-                                    return;
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Import Image Media")
+                    .set_parent(&parent)
+                    .add_filter("Images (PNG/JPG/WebP)", &["png", "jpg", "jpeg", "webp", "bmp"]);
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.pick_file().await {
+                        let path = file.path().to_path_buf();
+                        let loaded = std::fs::read(&path).and_then(|raw| {
+                            image::load_from_memory(&raw)
+                                .map_err(|e| std::io::Error::other(e.to_string()))
+                        });
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            match loaded {
+                                Ok(img) => {
+                                    let rgba = img.to_rgba8();
+                                    let (w, h) = rgba.dimensions();
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Image")
+                                        .to_string();
+                                    let src_id = format!("img_{name}");
+                                    {
+                                        let mut s = st_rc.borrow_mut();
+                                        s.imported.insert(
+                                            src_id.clone(),
+                                            ImageSource {
+                                                width: w,
+                                                height: h,
+                                                rgba: rgba.into_raw(),
+                                            },
+                                        );
+                                        if s.timeline.tracks.get(1).is_some_and(|t| t.locked) {
+                                            ui.set_status_text("Track V1 is locked — unlock (L) to import".into());
+                                            return;
+                                        }
+                                        let start = s.timeline.total_duration_sec();
+                                        let before = s.timeline.clone();
+                                        let cid = s.timeline.add_clip(TimelineClip {
+                                            id: 0,
+                                            track_id: 1,
+                                            label: name,
+                                            source_id: src_id,
+                                            start_sec: start,
+                                            duration_sec: 4.0,
+                                            source_offset_sec: 0.0,
+                                            color_hex: "#db2777".into(),
+                                            transition_in: TransitionKind::Crossfade,
+                                            transition_dur_sec: 0.6,
+                                            grade: ColorGrade::default(),
+                                            overlay_text: String::new(),
+                                            opacity: 1.0,
+                                            volume: 1.0,
+                                            waveform_peaks: Vec::new(),
+                                        });
+                                        s.timeline.selected_clip_id = cid;
+                                        let after = s.timeline.clone();
+                                        s.undo.push("Import image clip", before, after);
+                                        s.cache_epoch += 1;
+                                        s.frame_cache.clear();
+                                        s.settings.record_recent_file(&path.display().to_string());
+                                        let _ = save_settings_atomic(&s.settings_path, &s.settings);
+                                    }
+                                    Self::sync_all(&ui, &st_rc);
+                                    ui.set_status_text("Imported image onto V1 timeline".into());
                                 }
-                                let start = s.timeline.total_duration_sec();
-                                let before = s.timeline.clone();
-                                let cid = s.timeline.add_clip(TimelineClip {
-                                    id: 0,
-                                    track_id: 1,
-                                    label: name,
-                                    source_id: src_id,
-                                    start_sec: start,
-                                    duration_sec: 4.0,
-                                    source_offset_sec: 0.0,
-                                    color_hex: "#db2777".into(),
-                                    transition_in: TransitionKind::Crossfade,
-                                    transition_dur_sec: 0.6,
-                                    grade: ColorGrade::default(),
-                                    overlay_text: String::new(),
-                                    opacity: 1.0,
-                                    volume: 1.0,
-                                    waveform_peaks: Vec::new(),
-                                });
-                                s.timeline.selected_clip_id = cid;
-                                let after = s.timeline.clone();
-                                s.undo.push("Import image clip", before, after);
-                                s.cache_epoch += 1;
-                                s.frame_cache.clear();
+                                Err(e) => ui.set_status_text(format!("Import error: {e}").into()),
                             }
-                            Self::sync_all(&ui, &st);
-                            ui.set_status_text("Imported image onto V1 timeline".into());
-                        }
-                        Err(e) => ui.set_status_text(format!("Import error: {e}").into()),
+                        });
                     }
-                }
+                });
             });
         }
         {
@@ -1000,14 +1089,30 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_export_gif(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Animated GIF", &["gif"])
-                    .set_file_name("video-studio-render.gif")
-                    .save_file()
-                else {
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
                     return;
                 };
-                Self::spawn_render_job(&ui, &st, RenderJobKind::Gif(path));
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Animated GIF")
+                    .set_parent(&parent)
+                    .add_filter("Animated GIF", &["gif"])
+                    .set_file_name("video-studio-render.gif");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::Gif(path));
+                        });
+                    }
+                });
             });
         }
         {
@@ -1015,10 +1120,28 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_export_png_seq(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
                     return;
                 };
-                Self::spawn_render_job(&ui, &st, RenderJobKind::PngSeq(dir));
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export PNG Sequence Folder")
+                    .set_parent(&parent);
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(dir) = dialog.pick_folder().await {
+                        let path = dir.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::PngSeq(path));
+                        });
+                    }
+                });
             });
         }
         {
@@ -1026,14 +1149,77 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_export_wav(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("WAV Audio", &["wav"])
-                    .set_file_name("video-studio-mixdown.wav")
-                    .save_file()
-                else {
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
                     return;
                 };
-                Self::spawn_render_job(&ui, &st, RenderJobKind::Wav(path));
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Stereo WAV Audio")
+                    .set_parent(&parent)
+                    .add_filter("WAV Audio", &["wav"])
+                    .set_file_name("video-studio-mixdown.wav");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::Wav(path));
+                        });
+                    }
+                });
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_open_shortcuts(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                Self::sync_shortcut_items(&ui, &st.borrow().commands);
+                ui.set_command_palette_open(false);
+                ui.set_about_open(false);
+                ui.set_shortcut_overlay_open(true);
+                ui.invoke_focus_shortcut_overlay();
+            });
+        }
+        {
+            let st = state.clone();
+            ui.on_pane_layout_changed(move |key, width_px| {
+                let mut s = st.borrow_mut();
+                let (min_px, max_px) = match key.as_str() {
+                    "left" => (160.0, 400.0),
+                    "right" => (210.0, 480.0),
+                    "timeline" => (200.0, 520.0),
+                    _ => (160.0, 520.0),
+                };
+                s.settings
+                    .set_pane_width(key.as_str(), width_px, min_px, max_px);
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_discard(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                ui.set_close_confirm_open(false);
+                st.borrow_mut().force_close = true;
+                Self::persist_layout_settings(&ui, &st);
+                let _ = ui.hide();
+            });
+        }
+        {
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_cancel(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_close_confirm_open(false);
+                    ui.invoke_focus_root();
+                }
             });
         }
         {

@@ -295,3 +295,51 @@ fn ui_shortcuts_mru_palette_about_modal_and_non_looping_video_restart() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_wave1_cursor_zoom_8x_pan_clamp_shortcuts_and_split_persistence() {
+    let (ui, ctrl, dir) = setup_test_ui("wave1_viewport_shortcuts");
+
+    // 1. `?` key opens ShortcutOverlay and Escape closes it
+    ui.invoke_focus_root();
+    tick();
+    send_key(&ui, "?");
+    assert!(ui.get_shortcut_overlay_open(), "`?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. ZoomableViewport supports up to 8.0x and cursor-anchored wheel zoom shifts pan
+    ui.invoke_select_media(1); // Image
+    tick();
+    ui.invoke_set_zoom(8.0);
+    tick();
+    assert!((ui.get_zoom_scale() - 8.0).abs() < 1e-3, "zoom should allow up to 8.0x");
+    ui.invoke_fit_width();
+    tick();
+
+    let off_center = LogicalPosition::new(820.0, 340.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: off_center });
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: off_center,
+        delta_x: 0.0,
+        delta_y: 120.0,
+    });
+    tick();
+    assert!(ui.get_zoom_scale() > 1.05, "wheel up must zoom in");
+    assert!(
+        ui.get_pan_x().abs() > 1.0,
+        "cursor-anchored zoom off-center must adjust pan_x (got {})",
+        ui.get_pan_x()
+    );
+
+    // 3. Pane width persists & read-only viewer closes cleanly without prompt
+    ui.set_left_pane_width(300.0);
+    ui.invoke_pane_layout_changed("left".into(), 300.0);
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("settings.toml"));
+    assert_eq!(loaded.pane_width_or("left", 248.0, 160.0, 440.0), 300.0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

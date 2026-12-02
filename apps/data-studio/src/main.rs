@@ -233,6 +233,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if opts.perf_probe {
         controller.select_table_direct(&ui, "wide_analytics_16col");
+    } else {
+        controller.restore_window_size(&ui);
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl = controller.clone();
+        let perf_probe = opts.perf_probe;
+        ui.window().on_close_requested(move || {
+            if perf_probe {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ctrl.request_close(&ui)
+            } else {
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
     }
 
     let probe_timer = Timer::default();

@@ -4,18 +4,20 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::clipboard::ClipboardBackend;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    Color, ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel,
-    SharedPixelBuffer, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelNotify,
+    ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::realtime_plot::{PlotSeriesConfig, RealtimePlotEngine};
@@ -26,8 +28,12 @@ use crate::engine::{
 };
 use crate::{
     CommandPaletteItem, InspectorFieldItem, LogRowView, LogWorkbenchWindow, PlotLegendItem,
-    TabBarItem, ToastItemData,
+    ShortcutRowItem, TabBarItem, ToastItemData, UiTokens,
 };
+
+thread_local! {
+    static ACTIVE_LW_STATE: RefCell<Option<std::rc::Weak<RefCell<ControllerState>>>> = const { RefCell::new(None) };
+}
 
 pub const PLOT_WIDTH: u32 = 640;
 pub const PLOT_HEIGHT: u32 = 104;
@@ -117,9 +123,12 @@ struct ControllerState {
     tab_bar_model: Rc<VecModel<TabBarItem>>,
     inspector_fields_model: Rc<VecModel<InspectorFieldItem>>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
+    shortcut_model: Rc<VecModel<ShortcutRowItem>>,
     legend_model: Rc<VecModel<PlotLegendItem>>,
     toast_model: Rc<VecModel<ToastItemData>>,
     toasts: ToastManager,
+    toast_timer: Timer,
+    force_close: bool,
     commands: CommandRegistry,
     command_ids: Vec<String>,
     plot: RealtimePlotEngine,
@@ -156,13 +165,18 @@ impl WorkbenchController {
         let tab_bar_model = Rc::new(VecModel::default());
         let inspector_fields_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
+        let shortcut_model = Rc::new(VecModel::default());
         let legend_model = Rc::new(VecModel::default());
         let toast_model = Rc::new(VecModel::default());
+
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_right_pane_width(settings.pane_width_or("right", 360.0, 240.0, 640.0));
 
         ui.set_log_rows(ModelRc::from(log_model.clone()));
         ui.set_tabs(ModelRc::from(tab_bar_model.clone()));
         ui.set_inspector_fields(ModelRc::from(inspector_fields_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
+        ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_plot_legend(ModelRc::from(legend_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
 
@@ -184,6 +198,7 @@ impl WorkbenchController {
         }
 
         let commands = build_command_registry();
+        sync_shortcut_items(&commands, &shortcut_model);
         let mut logger = services.logger;
         logger.record("INFO", "boot", "LogWorkbenchController initialized");
 
@@ -199,9 +214,12 @@ impl WorkbenchController {
             tab_bar_model,
             inspector_fields_model,
             command_model,
+            shortcut_model,
             legend_model,
             toast_model,
             toasts: ToastManager::new(),
+            toast_timer: Timer::default(),
+            force_close: false,
             commands,
             command_ids: Vec::new(),
             plot,
@@ -217,6 +235,10 @@ impl WorkbenchController {
             tick_counter: 0,
         }));
 
+        ACTIVE_LW_STATE.with(|c| {
+            *c.borrow_mut() = Some(Rc::downgrade(&state));
+        });
+
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
         sync_tabs_ui(ui, &state);
@@ -227,6 +249,30 @@ impl WorkbenchController {
 
         wire_callbacks(ui, &state);
         Self { state }
+    }
+
+    pub fn restore_window_size(&self, ui: &LogWorkbenchWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        let st = self.state.borrow();
+        let has_bookmarks = st.tabs.borrow().iter().any(|t| !t.bookmarks.is_empty());
+        st.live_tail_active || has_bookmarks
+    }
+
+    pub fn request_close(&self, ui: &LogWorkbenchWindow) -> CloseRequestResponse {
+        let should_prompt = !self.state.borrow().force_close && self.has_unsaved_changes();
+        if should_prompt {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
     }
 
     /// Periodic tick (live tail polling / synthetic stream + ingestion rate graph update).
@@ -498,31 +544,29 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
         let state = state.clone();
         ui.on_open_file_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let picked = rfd::FileDialog::new()
-                .add_filter("Logs / JSONL", &["log", "jsonl", "txt", "json"])
-                .pick_file();
-            if let Some(path) = picked {
-                let mut st = state.borrow_mut();
-                let id = format!("file-{}", st.next_tab_seq);
-                st.next_tab_seq += 1;
-                match LogTabSession::from_file(id, path) {
-                    Ok(session) => {
-                        let mut tabs = st.tabs.borrow_mut();
-                        tabs.push(session);
-                        *st.active_tab.borrow_mut() = tabs.len() - 1;
-                        drop(tabs);
-                        st.log_model.notify_reset();
-                        drop(st);
-                        sync_tabs_ui(&ui, &state);
-                        sync_filter_controls_from_tab(&ui, &state);
-                        sync_active_tab_metrics(&ui, &state);
-                        sync_inspector(&ui, &state);
-                    }
-                    Err(err) => {
-                        push_toast(&mut st, ToastSeverity::Error, "Open Failed", err);
-                    }
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let parent = ui.window().window_handle();
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Open Log / JSONL File")
+                .set_parent(&parent)
+                .add_filter("Logs / JSONL", &["log", "jsonl", "txt", "json"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.pick_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_LW_STATE
+                            .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                        else {
+                            return;
+                        };
+                        open_log_file_path(&ui, &st_rc, path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -530,37 +574,32 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
         let state = state.clone();
         ui.on_export_filtered_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let picked = rfd::FileDialog::new()
+            let Some(handle) = state.borrow().tokio_handle.clone() else {
+                return;
+            };
+            let parent = ui.window().window_handle();
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Export Filtered Logs")
+                .set_parent(&parent)
                 .set_file_name("filtered-logs.jsonl")
                 .add_filter("JSONL", &["jsonl"])
                 .add_filter("CSV", &["csv"])
-                .add_filter("Log", &["log", "txt"])
-                .save_file();
-            if let Some(path) = picked {
-                let fmt = match path.extension().and_then(|e| e.to_str()) {
-                    Some("csv") => ExportFormat::Csv,
-                    Some("log") | Some("txt") => ExportFormat::Log,
-                    _ => ExportFormat::Jsonl,
-                };
-                let mut st = state.borrow_mut();
-                let idx = *st.active_tab.borrow();
-                let res = st
-                    .tabs
-                    .borrow()
-                    .get(idx)
-                    .map(|t| t.export_filtered(&path, fmt));
-                match res {
-                    Some(Ok(n)) => {
-                        let msg = format!("Exported {n} rows -> {}", path.display());
-                        push_toast(&mut st, ToastSeverity::Success, "Export Complete", msg.clone());
-                        ui.set_status_text(msg.into());
-                    }
-                    Some(Err(err)) => {
-                        push_toast(&mut st, ToastSeverity::Error, "Export Error", err);
-                    }
-                    None => {}
+                .add_filter("Log", &["log", "txt"]);
+            let ui_weak2 = ui_weak.clone();
+            handle.spawn(async move {
+                if let Some(file) = dialog.save_file().await {
+                    let path = file.path().to_path_buf();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = ui_weak2.upgrade() else { return };
+                        let Some(st_rc) = ACTIVE_LW_STATE
+                            .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                        else {
+                            return;
+                        };
+                        export_filtered_path(&ui, &st_rc, &path);
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -927,12 +966,58 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
     }
     {
         let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_shortcuts(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let st = state.borrow();
+                sync_shortcut_items(&st.commands, &st.shortcut_model);
+            }
+            ui.set_command_palette_open(false);
+            ui.set_about_open(false);
+            ui.set_shortcut_overlay_open(true);
+            ui.invoke_focus_shortcut_overlay();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
         ui.on_dismiss_overlays(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_command_palette_open(false);
+                ui.set_shortcut_overlay_open(false);
+                ui.set_close_confirm_open(false);
                 ui.set_about_open(false);
                 ui.invoke_focus_root();
             }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_close_confirm_discard(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_close_confirm_open(false);
+            state.borrow_mut().force_close = true;
+            persist_layout_settings(&ui, &state);
+            let _ = ui.hide();
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_confirm_cancel(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_close_confirm_open(false);
+                ui.invoke_focus_root();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_pane_layout_changed(move |key, width_px| {
+            let mut st = state.borrow_mut();
+            st.settings
+                .set_pane_width(key.as_str(), width_px, 240.0, 640.0);
+            let _ = save_settings_atomic(&st.settings_path, &st.settings);
         });
     }
     {
@@ -941,6 +1026,9 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&st);
+            if !st.toasts.has_active() {
+                st.toast_timer.stop();
+            }
         });
     }
     {
@@ -949,7 +1037,101 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
             let mut st = state.borrow_mut();
             st.toasts.dismiss_active(id as u64);
             sync_toasts(&st);
+            if !st.toasts.has_active() {
+                st.toast_timer.stop();
+            }
         });
+    }
+    {
+        let state = state.clone();
+        ui.on_toast_hover_changed(move |paused| {
+            state.borrow_mut().toasts.set_paused(paused);
+        });
+    }
+}
+
+fn sync_shortcut_items(commands: &CommandRegistry, model: &Rc<VecModel<ShortcutRowItem>>) {
+    let mut rows = Vec::new();
+    for (cat, entries) in commands.grouped_shortcuts() {
+        for e in entries {
+            rows.push(ShortcutRowItem {
+                category: cat.clone().into(),
+                title: e.title.into(),
+                shortcut: e.shortcut.into(),
+            });
+        }
+    }
+    model.set_vec(rows);
+}
+
+fn persist_layout_settings(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
+    let sf = ui.window().scale_factor().max(0.5);
+    let phys = ui.window().size();
+    let mut st = state.borrow_mut();
+    st.settings
+        .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+    st.settings
+        .set_pane_width("right", ui.get_right_pane_width(), 240.0, 640.0);
+    let _ = save_settings_atomic(&st.settings_path, &st.settings);
+}
+
+fn open_log_file_path(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    path: PathBuf,
+) {
+    let mut st = state.borrow_mut();
+    let id = format!("file-{}", st.next_tab_seq);
+    st.next_tab_seq += 1;
+    let path_str = path.display().to_string();
+    match LogTabSession::from_file(id, path) {
+        Ok(session) => {
+            st.settings.record_recent_file(&path_str);
+            let _ = save_settings_atomic(&st.settings_path, &st.settings);
+            let mut tabs = st.tabs.borrow_mut();
+            tabs.push(session);
+            *st.active_tab.borrow_mut() = tabs.len() - 1;
+            drop(tabs);
+            st.log_model.notify_reset();
+            drop(st);
+            sync_tabs_ui(ui, state);
+            sync_filter_controls_from_tab(ui, state);
+            sync_active_tab_metrics(ui, state);
+            sync_inspector(ui, state);
+        }
+        Err(err) => {
+            push_toast(&mut st, ToastSeverity::Error, "Open Failed", err);
+        }
+    }
+}
+
+fn export_filtered_path(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    path: &Path,
+) {
+    let fmt = match path.extension().and_then(|e| e.to_str()) {
+        Some("csv") => ExportFormat::Csv,
+        Some("log") | Some("txt") => ExportFormat::Log,
+        _ => ExportFormat::Jsonl,
+    };
+    let mut st = state.borrow_mut();
+    let idx = *st.active_tab.borrow();
+    let res = st
+        .tabs
+        .borrow()
+        .get(idx)
+        .map(|t| t.export_filtered(path, fmt));
+    match res {
+        Some(Ok(n)) => {
+            let msg = format!("Exported {n} rows -> {}", path.display());
+            push_toast(&mut st, ToastSeverity::Success, "Export Complete", msg.clone());
+            ui.set_status_text(msg.into());
+        }
+        Some(Err(err)) => {
+            push_toast(&mut st, ToastSeverity::Error, "Export Error", err);
+        }
+        None => {}
     }
 }
 
@@ -1301,6 +1483,23 @@ fn push_toast(
 ) {
     st.toasts.push(severity, title, message, "", "");
     sync_toasts(st);
+    if !st.toast_timer.running() {
+        st.toast_timer
+            .start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                let Some(st_rc) =
+                    ACTIVE_LW_STATE.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                else {
+                    return;
+                };
+                let mut st = st_rc.borrow_mut();
+                if st.toasts.tick(500) {
+                    sync_toasts(&st);
+                }
+                if !st.toasts.has_active() {
+                    st.toast_timer.stop();
+                }
+            });
+    }
 }
 
 fn sync_toasts(st: &ControllerState) {

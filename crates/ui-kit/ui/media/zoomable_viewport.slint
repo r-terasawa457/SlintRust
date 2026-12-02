@@ -9,13 +9,27 @@ export component ZoomableViewport inherits Rectangle {
     in property <string> empty-label: "No media loaded";
     in property <string> overlay-badge: "";
     in-out property <float> zoom: 1.0;
+    in property <float> min-zoom: 0.25;
+    in property <float> max-zoom: 8.0;
     in-out property <length> pan-x: 0px;
     in-out property <length> pan-y: 0px;
     in property <length> base-width: 640px;
     in property <length> base-height: 480px;
+    out property <length> viewport-width: root.width;
+    out property <length> viewport-height: root.height;
 
     callback zoom-changed(float);
     callback reset-view();
+
+    function clamp-pan-x(px: length, z: float) -> length {
+        let max-x = max(root.width * 0.4, (root.base-width * z - root.width) / 2 + 64px);
+        clamp(px, -max-x, max-x)
+    }
+
+    function clamp-pan-y(py: length, z: float) -> length {
+        let max-y = max(root.height * 0.4, (root.base-height * z - root.height) / 2 + 64px);
+        clamp(py, -max-y, max-y)
+    }
 
     property <bool> dragging: false;
     property <length> drag-start-x: 0px;
@@ -71,8 +85,8 @@ export component ZoomableViewport inherits Rectangle {
 
         moved => {
             if root.dragging {
-                root.pan-x = root.pan-start-x + (self.mouse-x - root.drag-start-x);
-                root.pan-y = root.pan-start-y + (self.mouse-y - root.drag-start-y);
+                root.pan-x = root.clamp-pan-x(root.pan-start-x + (self.mouse-x - root.drag-start-x), root.zoom);
+                root.pan-y = root.clamp-pan-y(root.pan-start-y + (self.mouse-y - root.drag-start-y), root.zoom);
             }
         }
 
@@ -85,10 +99,14 @@ export component ZoomableViewport inherits Rectangle {
         scroll-event(ev) => {
             if ev.delta-y != 0px {
                 let raw = (ev.delta-y / 1px) / 120.0;
-                let mag = Math.clamp(Math.abs(raw) * 0.18, 0.02, 0.25);
-                let next = ev.delta-y > 0px
-                    ? Math.min(4.0, root.zoom + mag)
-                    : Math.max(0.25, root.zoom - mag);
+                let step = Math.clamp(Math.abs(raw) * 0.18, 0.02, 0.35);
+                let factor = ev.delta-y > 0px ? (1.0 + step) : (1.0 / (1.0 + step));
+                let next = Math.clamp(root.zoom * factor, root.min-zoom, root.max-zoom);
+                let ratio = next / Math.max(0.01, root.zoom);
+                let dx = self.mouse-x - root.width / 2 - root.pan-x;
+                let dy = self.mouse-y - root.height / 2 - root.pan-y;
+                root.pan-x = root.clamp-pan-x(self.mouse-x - root.width / 2 - dx * ratio, next);
+                root.pan-y = root.clamp-pan-y(self.mouse-y - root.height / 2 - dy * ratio, next);
                 root.zoom-changed(next);
                 return accept;
             }
@@ -127,7 +145,12 @@ export component ZoomableViewport inherits Rectangle {
                 Text { text: "-"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 minus-ta := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.zoom-changed(Math.max(0.25, root.zoom - 0.25)); }
+                    clicked => {
+                        let next = Math.max(root.min-zoom, root.zoom - 0.25);
+                        root.pan-x = root.clamp-pan-x(root.pan-x, next);
+                        root.pan-y = root.clamp-pan-y(root.pan-y, next);
+                        root.zoom-changed(next);
+                    }
                 }
             }
 
@@ -162,7 +185,12 @@ export component ZoomableViewport inherits Rectangle {
                 Text { text: "+"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 plus-ta := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.zoom-changed(Math.min(4.0, root.zoom + 0.25)); }
+                    clicked => {
+                        let next = Math.min(root.max-zoom, root.zoom + 0.25);
+                        root.pan-x = root.clamp-pan-x(root.pan-x, next);
+                        root.pan-y = root.clamp-pan-y(root.pan-y, next);
+                        root.zoom-changed(next);
+                    }
                 }
             }
 

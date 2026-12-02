@@ -211,6 +211,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if opts.perf_probe {
         ui.invoke_toggle_live_tail();
+    } else {
+        controller.restore_window_size(&ui);
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl = controller.clone();
+        let perf_probe = opts.perf_probe;
+        ui.window().on_close_requested(move || {
+            if perf_probe {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ctrl.request_close(&ui)
+            } else {
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
     }
 
     let live_timer = Timer::default();

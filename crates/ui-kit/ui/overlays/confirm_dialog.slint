@@ -1,0 +1,98 @@
+import { Button } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+/// Reusable modal confirmation dialog for unsaved-changes close guard and destructive actions.
+export component ConfirmDialog inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title: "未保存の変更があります";
+    in property <string> message: "変更を保存せずに終了してもよろしいですか？";
+    in property <string> confirm-label: "保存せず終了";
+    in property <string> secondary-label: "";
+    in property <string> cancel-label: "キャンセル";
+    in property <bool> destructive: true;
+
+    callback confirmed();
+    callback secondary-clicked();
+    callback cancelled();
+
+    public function focus-dialog() {
+        dialog-scope.focus();
+    }
+
+    visible: root.open;
+    background: UiTokens.scrim;
+
+    // Backdrop click cancels
+    TouchArea {
+        clicked => { root.cancelled(); }
+    }
+
+    Rectangle {
+        width: min(440px, parent.width - 40px);
+        height: dialog-layout.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: UiTokens.radius-lg;
+        background: UiTokens.bg-elevated;
+        border-width: 1px;
+        border-color: root.destructive ? UiTokens.badge-warn-fg : UiTokens.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000044;
+        clip: true;
+
+        // Absorb interior clicks so backdrop TouchArea does not fire
+        TouchArea { }
+
+        dialog-scope := FocusScope {
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+
+            dialog-layout := VerticalLayout {
+                padding: UiTokens.space-lg;
+                spacing: UiTokens.space-md;
+
+                Text {
+                    text: root.title;
+                    font-size: UiTokens.font-lg;
+                    font-weight: 700;
+                    color: UiTokens.text-primary;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: root.message;
+                    font-size: UiTokens.font-sm;
+                    color: UiTokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: UiTokens.space-xs;
+                    alignment: end;
+
+                    Button {
+                        text: root.cancel-label;
+                        clicked => { root.cancelled(); }
+                    }
+
+                    if root.secondary-label != "": Button {
+                        text: root.secondary-label;
+                        clicked => { root.secondary-clicked(); }
+                    }
+
+                    Button {
+                        text: root.confirm-label;
+                        primary: !root.destructive;
+                        clicked => { root.confirmed(); }
+                    }
+                }
+            }
+        }
+    }
+}

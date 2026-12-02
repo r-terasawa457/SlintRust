@@ -11,6 +11,7 @@ export struct TabBarItem {
 export component MultiTabBar inherits Rectangle {
     in property <[TabBarItem]> tabs;
     in property <int> active-index: 0;
+    in property <string> new-tab-tooltip: "新しいタブを開く";
 
     callback tab-selected(int);
     callback tab-closed(int);
@@ -33,97 +34,129 @@ export component MultiTabBar inherits Rectangle {
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 6px;
-        spacing: 2px;
+        spacing: 4px;
         alignment: start;
 
-        for tab[idx] in root.tabs: Rectangle {
-            min-width: 112px;
-            max-width: 210px;
+        tabs-flick := Flickable {
+            horizontal-stretch: 1;
             height: 35px;
-            background: idx == root.active-index ? UiTokens.bg-app : (tab-ta.has-hover ? UiTokens.bg-hover : transparent);
-            accessible-role: AccessibleRole.tab;
-            accessible-label: tab.title;
+            interactive: false;
+            content-width: max(self.width, tabs-row.preferred-width);
+            content-height: 35px;
 
-            // Active top accent bar
-            if idx == root.active-index: Rectangle {
+            tabs-row := HorizontalLayout {
                 x: 0px;
                 y: 0px;
-                width: parent.width;
-                height: 2px;
-                background: UiTokens.accent;
-            }
-
-            // Right subtle separator
-            Rectangle {
-                x: parent.width - 1px;
-                y: 6px;
-                width: 1px;
-                height: parent.height - 12px;
-                background: UiTokens.border-subtle;
-            }
-
-            tab-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.tab-selected(idx); }
-            }
-
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 6px;
-                spacing: 6px;
+                height: 35px;
+                spacing: 2px;
                 alignment: start;
 
-                if tab.pinned: Text {
-                    text: "★";
-                    font-size: 11px;
-                    color: UiTokens.accent;
-                    vertical-alignment: center;
-                }
+                for tab[idx] in root.tabs: Rectangle {
+                    min-width: 112px;
+                    max-width: 210px;
+                    height: 35px;
+                    background: idx == root.active-index ? UiTokens.bg-app : (tab-ta.has-hover ? UiTokens.bg-hover : transparent);
+                    accessible-role: AccessibleRole.tab;
+                    accessible-label: tab.title;
 
-                if tab.dirty: Text {
-                    text: "•";
-                    font-size: 14px;
-                    font-weight: 700;
-                    color: UiTokens.badge-warn-fg;
-                    vertical-alignment: center;
-                }
-
-                Text {
-                    text: tab.title;
-                    font-size: UiTokens.font-sm;
-                    font-weight: idx == root.active-index ? 700 : 400;
-                    color: idx == root.active-index ? UiTokens.text-primary : UiTokens.text-secondary;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-
-                if tab.closable && !tab.pinned: Rectangle {
-                    width: 18px;
-                    height: 18px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 4px;
-                    background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
-                    accessible-role: button;
-                    accessible-label: tab.title + " を閉じる";
-
-                    close-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.tab-closed(idx); }
+                    // Active top accent bar
+                    if idx == root.active-index: Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: 2px;
+                        background: UiTokens.accent;
                     }
 
-                    Text {
-                        text: "×";
-                        font-size: 13px;
-                        color: UiTokens.text-muted;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    // Right subtle separator
+                    Rectangle {
+                        x: parent.width - 1px;
+                        y: 6px;
+                        width: 1px;
+                        height: parent.height - 12px;
+                        background: UiTokens.border-subtle;
+                    }
+
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tab-selected(idx); }
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.middle {
+                                if tab.closable && !tab.pinned {
+                                    root.tab-closed(idx);
+                                }
+                            }
+                        }
+                        scroll-event(ev) => {
+                            let max-scroll = max(0px, tabs-flick.content-width - tabs-flick.width);
+                            if max-scroll > 0px {
+                                let delta = ev.delta-x != 0px ? ev.delta-x : ev.delta-y;
+                                tabs-flick.content-x = clamp(tabs-flick.content-x + delta, -max-scroll, 0px);
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        if tab.pinned: Text {
+                            text: "★";
+                            font-size: 11px;
+                            color: UiTokens.accent;
+                            vertical-alignment: center;
+                        }
+
+                        if tab.dirty: Text {
+                            text: "•";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: UiTokens.badge-warn-fg;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: tab.title;
+                            font-size: UiTokens.font-sm;
+                            font-weight: idx == root.active-index ? 700 : 400;
+                            color: idx == root.active-index ? UiTokens.text-primary : UiTokens.text-secondary;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+
+                        if tab.closable && !tab.pinned: Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: tab.title + " を閉じる";
+
+                            close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.tab-closed(idx); }
+                            }
+
+                            Text {
+                                text: "×";
+                                font-size: 13px;
+                                color: UiTokens.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // New tab (+) button
+        // New tab (+) button pinned to right edge so it never clips away
         Rectangle {
             width: 28px;
             height: 26px;
@@ -139,7 +172,7 @@ export component MultiTabBar inherits Rectangle {
             }
 
             Tooltip {
-                text: @markdown("新しいタブを開く (Ctrl+T)");
+                text: @markdown("\{root.new-tab-tooltip}");
             }
 
             Text {

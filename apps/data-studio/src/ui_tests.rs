@@ -357,3 +357,78 @@ fn ds_04_real_mouse_double_click_edit_column_resize_drag_and_shortcuts() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ds_05_wave1_shortcut_overlay_close_guard_and_split_persistence() {
+    let (ui, ctrl, _clip, dir) = setup_data_studio("ds05_wave1");
+
+    // 1. StatusBar `?` shortcut button opens ShortcutOverlay, Escape closes it
+    let key_btn = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "StatusBar::key-ta")
+        .next()
+        .expect("StatusBar::key-ta should exist");
+    let kpos = key_btn.absolute_position();
+    let ksz = key_btn.size();
+    let kpt = LogicalPosition::new(kpos.x + ksz.width / 2.0, kpos.y + ksz.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: kpt });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: kpt,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: kpt,
+        button: PointerEventButton::Left,
+    });
+    tick();
+    assert!(ui.get_shortcut_overlay_open(), "StatusBar `?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. VerticalSplitHandle drag resizes left pane and persists into settings.toml
+    let before_w = ui.get_left_pane_width();
+    let handle = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "VerticalSplitHandle::ta")
+        .next()
+        .expect("VerticalSplitHandle::ta should exist");
+    let pos = handle.absolute_position();
+    let sz = handle.size();
+    let start = LogicalPosition::new(pos.x + sz.width / 2.0, pos.y + sz.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: start });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: PointerEventButton::Left,
+    });
+    for step in 1..=4 {
+        let p = LogicalPosition::new(start.x + (step as f32) * 12.0, start.y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: p });
+        tick();
+    }
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: LogicalPosition::new(start.x + 48.0, start.y),
+        button: PointerEventButton::Left,
+    });
+    tick();
+    assert!(
+        ui.get_left_pane_width() > before_w + 20.0,
+        "left pane should widen on VerticalSplitHandle drag (before={}, after={})",
+        before_w,
+        ui.get_left_pane_width()
+    );
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("data-studio.toml"));
+    assert!(loaded.pane_width_or("left", 236.0, 160.0, 460.0) > before_w + 20.0);
+
+    // 3. Unsaved edit triggers ConfirmDialog via request_close()
+    assert!(!ctrl.has_unsaved_changes());
+    ui.invoke_cell_edit_committed(0, 1, "EditedValue".into());
+    tick();
+    assert!(ctrl.has_unsaved_changes());
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::KeepWindowShown);
+    assert!(ui.get_close_confirm_open());
+    ui.invoke_close_confirm_cancel();
+    tick();
+    assert!(!ui.get_close_confirm_open());
+    ui.invoke_close_confirm_discard();
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

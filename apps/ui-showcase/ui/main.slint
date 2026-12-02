@@ -308,6 +308,7 @@ export component ShowcaseWindow inherits Window {
     callback trigger-optimistic-undo();
     callback toast-action-clicked(int, string);
     callback toast-dismissed(int);
+    callback toast-hover-changed(bool);
     callback open-notification-center();
     callback clear-notification-history();
     callback cycle-sync-state();
@@ -1058,6 +1059,7 @@ export component ShowcaseWindow inherits Window {
             toasts: root.active-toasts;
             action-clicked(id, token) => { root.toast-action-clicked(id, token); }
             dismissed(id) => { root.toast-dismissed(id); }
+            hover-changed(paused) => { root.toast-hover-changed(paused); }
         }
 
         // Right slide-in Notification Center Drawer

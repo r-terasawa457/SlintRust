@@ -318,3 +318,37 @@ fn ui_ruler_scrub_zoom_playhead_sync_and_keyboard_shortcuts() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_wave1_shortcut_overlay_close_guard_and_split_persistence() {
+    let (ui, ctrl, dir) = setup_ui("wave1_video");
+
+    // 1. `?` key opens ShortcutOverlay and Escape closes it
+    send_key(&ui, "?");
+    assert!(ui.get_shortcut_overlay_open(), "`?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. Unsaved timeline edit triggers ConfirmDialog via request_close()
+    assert!(!ctrl.has_unsaved_changes());
+    ui.invoke_add_bin_clip("scene_cyber".into(), "Video".into());
+    tick();
+    assert!(ctrl.has_unsaved_changes());
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::KeepWindowShown);
+    assert!(ui.get_close_confirm_open());
+    ui.invoke_close_confirm_cancel();
+    tick();
+    assert!(!ui.get_close_confirm_open());
+    ui.invoke_close_confirm_discard();
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+
+    // 3. Timeline height persistence
+    ui.invoke_pane_layout_changed("timeline".into(), 340.0);
+    tick();
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("settings.toml"));
+    assert_eq!(loaded.pane_width_or("timeline", 292.0, 200.0, 520.0), 340.0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

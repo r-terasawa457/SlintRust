@@ -242,3 +242,55 @@ fn logwb_04_shortcuts_bookmark_scroll_tab_close_and_invalid_regex_tail() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn logwb_05_wave1_shortcut_overlay_close_guard_and_split_persistence() {
+    let (ui, ctrl, _clip, dir) = setup_workbench("logwb05_wave1");
+
+    // 1. StatusBar `?` shortcut button opens ShortcutOverlay, Escape closes it
+    let key_btn = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "StatusBar::key-ta")
+        .next()
+        .expect("StatusBar::key-ta should exist");
+    let kpos = key_btn.absolute_position();
+    let ksz = key_btn.size();
+    let kpt = slint::LogicalPosition::new(kpos.x + ksz.width / 2.0, kpos.y + ksz.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: kpt });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: kpt,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: kpt,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    tick();
+    assert!(ui.get_shortcut_overlay_open(), "StatusBar `?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    let esc: SharedString = Key::Escape.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: esc });
+    tick();
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. Active live tail or bookmark triggers ConfirmDialog via request_close()
+    assert!(!ctrl.has_unsaved_changes());
+    ui.invoke_toggle_live_tail();
+    tick();
+    assert!(ctrl.has_unsaved_changes());
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::KeepWindowShown);
+    assert!(ui.get_close_confirm_open());
+    ui.invoke_close_confirm_cancel();
+    tick();
+    assert!(!ui.get_close_confirm_open());
+    ui.invoke_close_confirm_discard();
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+
+    // 3. Right pane width persists into log-workbench.toml
+    ui.invoke_pane_layout_changed("right".into(), 420.0);
+    tick();
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("log-workbench.toml"));
+    assert_eq!(loaded.pane_width_or("right", 360.0, 240.0, 640.0), 420.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

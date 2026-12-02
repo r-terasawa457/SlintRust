@@ -2,13 +2,19 @@ import { AboutSlint, Button, LineEdit, ListView, Palette, TextEdit } from "std-w
 import {
     CommandPalette,
     CommandPaletteItem,
+    ConfirmDialog,
     InfoBar,
     SegmentedControl,
+    ShortcutOverlay,
+    ShortcutRowItem,
     StatusBar,
     ToastItemData,
     ToastOverlay,
     UiTokens,
+    VerticalSplitHandle,
 } from "@ui-kit";
+
+export { UiTokens }
 
 export struct NoteListItem {
     id: string,
@@ -58,7 +64,7 @@ export component MdStudioWindow inherits Window {
     in property <bool> right-panel-open: true;
     in-out property <int> view-mode: 1; // 0=Edit, 1=Split, 2=Preview
     changed view-mode => {
-        if !root.command-palette-open && !root.about-open {
+        if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
             root-scope.focus();
         }
     }
@@ -83,11 +89,18 @@ export component MdStudioWindow inherits Window {
     in property <[BacklinkItemView]> backlink-items;
     in property <[string]> active-tags;
 
+    // Resizable pane dimensions
+    in-out property <length> left-pane-width: 248px;
+    in-out property <length> right-pane-width: 244px;
+
     // Overlays
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-query: "";
     in property <[CommandPaletteItem]> command-results;
     in-out property <int> command-selected-index: 0;
+    in-out property <bool> shortcut-overlay-open: false;
+    in property <[ShortcutRowItem]> shortcut-items;
+    in-out property <bool> close-confirm-open: false;
     in-out property <bool> about-open: false;
     in property <[ToastItemData]> active-toasts;
 
@@ -111,11 +124,16 @@ export component MdStudioWindow inherits Window {
     callback keep-local-overwrite-clicked();
 
     callback open-command-palette();
+    callback open-shortcuts();
     callback command-query-changed(string);
     callback execute-command(int);
     callback dismiss-overlays();
     callback toast-dismissed(int);
     callback toast-action-clicked(int, string);
+    callback toast-hover-changed(bool);
+    callback pane-layout-changed(string, length);
+    callback close-confirm-discard();
+    callback close-confirm-cancel();
 
     public function apply-color-scheme(mode: string) {
         if mode == "dark" {
@@ -129,6 +147,14 @@ export component MdStudioWindow inherits Window {
 
     public function focus-command-palette() {
         cmd-palette.focus-input();
+    }
+
+    public function focus-shortcut-overlay() {
+        shortcut-overlay.focus-overlay();
+    }
+
+    public function focus-close-confirm() {
+        close-confirm-dialog.focus-dialog();
     }
 
     public function focus-root() {
@@ -159,11 +185,11 @@ export component MdStudioWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.text == Key.Escape && (root.command-palette-open || root.about-open) {
+            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open) {
                 root.dismiss-overlays();
                 return accept;
             }
-            if root.command-palette-open || root.about-open {
+            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open {
                 return reject;
             }
             if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
@@ -184,6 +210,14 @@ export component MdStudioWindow inherits Window {
             }
             if ev.modifiers.control && ev.text == "3" {
                 root.view-mode = 2;
+                return accept;
+            }
+            return reject;
+        }
+
+        key-pressed(ev) => {
+            if ev.text == "?" && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.open-shortcuts();
                 return accept;
             }
             return reject;
@@ -313,7 +347,7 @@ export component MdStudioWindow inherits Window {
 
                 // Left Vault Explorer & Full-Text Search
                 if root.sidebar-open: Rectangle {
-                    width: 248px;
+                    width: root.left-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -394,6 +428,13 @@ export component MdStudioWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+
+                if root.sidebar-open: VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.left-pane-width = clamp(root.left-pane-width + delta, 160px, 440px);
+                        root.pane-layout-changed("left", root.left-pane-width);
                     }
                 }
 
@@ -665,9 +706,16 @@ export component MdStudioWindow inherits Window {
                     }
                 }
 
+                if root.right-panel-open: VerticalSplitHandle {
+                    dragged(delta) => {
+                        root.right-pane-width = clamp(root.right-pane-width - delta, 180px, 480px);
+                        root.pane-layout-changed("right", root.right-pane-width);
+                    }
+                }
+
                 // Right Sidebar: Outline + Backlinks + Tags
                 if root.right-panel-open: Rectangle {
-                    width: 244px;
+                    width: root.right-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
                     border-color: UiTokens.border-subtle;
@@ -793,7 +841,7 @@ export component MdStudioWindow inherits Window {
                 show-notifications-button: false;
                 show-sync-button: false;
                 open-command-palette => { root.open-command-palette(); }
-                open-shortcuts => { root.open-command-palette(); }
+                open-shortcuts => { root.open-shortcuts(); }
                 cycle-theme => {
                     if root.theme-label == "System" {
                         root.set-theme("light");
@@ -894,12 +942,35 @@ export component MdStudioWindow inherits Window {
             }
         }
 
+        // Shortcut Overlay (?)
+        shortcut-overlay := ShortcutOverlay {
+            width: 100%;
+            height: 100%;
+            open: root.shortcut-overlay-open;
+            items: root.shortcut-items;
+            dismissed => { root.dismiss-overlays(); }
+        }
+
+        // Unsaved Changes Close Confirmation Dialog
+        close-confirm-dialog := ConfirmDialog {
+            width: 100%;
+            height: 100%;
+            open: root.close-confirm-open;
+            title: "未保存のノートがあります";
+            message: "未保存の変更が残っているノートがあります。保存せずに終了してもよろしいですか？";
+            confirm-label: "保存せず終了";
+            cancel-label: "キャンセル";
+            confirmed => { root.close-confirm-discard(); }
+            cancelled => { root.close-confirm-cancel(); }
+        }
+
         ToastOverlay {
             x: root.width - self.width - 16px;
             y: root.height - self.height - 40px;
             toasts: root.active-toasts;
             dismissed(id) => { root.toast-dismissed(id); }
             action-clicked(id, key) => { root.toast-action-clicked(id, key); }
+            hover-changed(paused) => { root.toast-hover-changed(paused); }
         }
     }
 }

@@ -1,0 +1,83 @@
+import { ScrollView } from "std-widgets.slint";
+import { UiTokens } from "../tokens.slint";
+
+/// Shared monospace multiline editor & selectable read-only code/log viewer.
+/// Isolates `TextInput` IME/focus/scroll behavior behind one reusable component.
+export component CodeTextEdit inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <bool> read-only: false;
+    in property <bool> wrap-text: true;
+    in property <length> font-size: UiTokens.font-sm;
+    in property <string> font-family: UiTokens.font-mono;
+    in-out property <length> content-y: 0px;
+
+    out property <bool> input-has-focus: ti.has-focus;
+    out property <bool> ime-composing: ti.preedit-text != "";
+
+    callback edited(string);
+    callback ctrl-enter-pressed();
+
+    public function focus-editor() {
+        ti.focus();
+    }
+
+    background: root.read-only ? UiTokens.bg-surface-alt : UiTokens.bg-elevated;
+    border-radius: UiTokens.radius-sm;
+    border-width: ti.has-focus ? 2px : 1px;
+    border-color: ti.has-focus ? UiTokens.focus-ring : UiTokens.border;
+    clip: true;
+
+    sv := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.content-y;
+        content-width: root.wrap-text ? max(self.visible-width, 120px) : max(self.visible-width, ti.preferred-width + 20px);
+        content-height: max(self.visible-height, ti.preferred-height + 16px);
+
+        // Clicking empty space below text still focuses the editor
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: MouseCursor.text;
+            clicked => { ti.focus(); }
+        }
+
+        if root.text == "" && root.placeholder-text != "": Text {
+            x: 10px;
+            y: 8px;
+            width: max(0px, sv.content-width - 20px);
+            text: root.placeholder-text;
+            font-family: root.font-family;
+            font-size: root.font-size;
+            color: UiTokens.text-muted;
+            wrap: word-wrap;
+        }
+
+        ti := TextInput {
+            x: 10px;
+            y: 8px;
+            width: max(100px, sv.content-width - 20px);
+            height: max(sv.visible-height - 16px, self.preferred-height);
+            text <=> root.text;
+            read-only: root.read-only;
+            single-line: false;
+            wrap: root.wrap-text ? word-wrap : no-wrap;
+            font-family: root.font-family;
+            font-size: root.font-size;
+            color: UiTokens.text-primary;
+            selection-background-color: UiTokens.accent;
+            selection-foreground-color: UiTokens.accent-fg;
+            edited => {
+                root.edited(self.text);
+            }
+            key-pressed(ev) => {
+                if ev.modifiers.control && ev.text == Key.Return {
+                    root.ctrl-enter-pressed();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}

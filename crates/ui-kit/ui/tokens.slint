@@ -21,6 +21,7 @@ export global UiTokens {
     out property <length> font-md: 13px;
     out property <length> font-lg: 15px;
     out property <length> font-xl: 18px;
+    in-out property <string> font-mono: "monospace";
 
     // Semantic surfaces
     out property <color> bg-app: Palette.background;
@@ -42,6 +43,7 @@ export global UiTokens {
     // Accent & Overlay
     out property <color> accent: Palette.accent-background;
     out property <color> accent-fg: Palette.accent-foreground;
+    out property <color> focus-ring: is-dark ? #60a5fa : #2563eb;
     out property <color> scrim: is-dark ? #00000099 : #0f172a66;
 
     // Semantic badges

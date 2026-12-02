@@ -47,6 +47,7 @@ fn setup_studio(tag: &str) -> (MdStudioWindow, StudioController, PathBuf) {
             settings_path: dir.join("md-studio.toml"),
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 64),
             initial_vault_dir: None,
+            tokio_handle: None,
         },
     );
     ui.show().expect("show MdStudioWindow");
@@ -293,6 +294,46 @@ fn md_04_preview_mode_shortcuts_outline_scroll_and_vault_integrity() {
         0.0,
         "Switching notes must reset preview scroll position to 0"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn md_05_wave1_shortcut_overlay_unsaved_close_guard_and_split_persistence() {
+    let (ui, ctrl, dir) = setup_studio("md05_wave1");
+
+    // 1. `?` key opens ShortcutOverlay and Escape closes it
+    ui.invoke_focus_root();
+    tick();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: "?".into() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: "?".into() });
+    tick();
+    assert!(ui.get_shortcut_overlay_open(), "`?` must open ShortcutOverlay");
+    assert!(ui.get_shortcut_items().row_count() > 0);
+    let esc: slint::SharedString = Key::Escape.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: esc });
+    tick();
+    assert!(!ui.get_shortcut_overlay_open(), "Escape must close ShortcutOverlay");
+
+    // 2. Unsaved edit triggers ConfirmDialog via request_close()
+    ui.invoke_editor_text_changed("# Unsaved Draft\n\nBody text".into());
+    tick();
+    assert!(ctrl.has_unsaved_changes());
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::KeepWindowShown);
+    assert!(ui.get_close_confirm_open());
+    ui.invoke_close_confirm_cancel();
+    tick();
+    assert!(!ui.get_close_confirm_open());
+    ui.invoke_close_confirm_discard();
+    tick();
+    assert_eq!(ctrl.request_close(&ui), slint::CloseRequestResponse::HideWindow);
+
+    // 3. Pane layout callback persists into md-studio.toml
+    ui.invoke_pane_layout_changed("left".into(), 312.0);
+    tick();
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("md-studio.toml"));
+    assert_eq!(loaded.pane_width_or("left", 248.0, 160.0, 440.0), 312.0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

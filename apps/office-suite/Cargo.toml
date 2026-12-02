@@ -21,7 +21,7 @@ rfd = { workspace = true }
 rust_xlsxwriter = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-slint = { workspace = true }
+slint = { workspace = true, features = ["raw-window-handle-06"] }
 tokio = { workspace = true }
 ui-kit = { path = "../../crates/ui-kit" }
 

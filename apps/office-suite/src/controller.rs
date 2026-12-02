@@ -1,11 +1,14 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use app_core::settings::{AppSettings, ThemeMode, load_settings, save_settings_atomic};
+use app_core::settings::{
+    AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
+};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    Color, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, Global, LogicalSize, Model, ModelNotify, ModelRc,
+    ModelTracker, SharedString, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::undo_stack::UndoStack;
@@ -16,12 +19,18 @@ use crate::slides::{SlideDeck, SlideElementKind};
 use crate::writer::{BlockKind, TextAlign, WriterDocument};
 use crate::{
     BarChartItem, CalcCellItem, CalcHeaderItem, CalcRowItem, CommandPaletteItem,
-    OfficeSuiteWindow, SlideElementItem, SlideThumbItem, WriterBlockItem,
+    OfficeSuiteWindow, ShortcutRowItem, SlideElementItem, SlideThumbItem, UiTokens,
+    WriterBlockItem,
 };
+
+thread_local! {
+    static ACTIVE_OFFICE_STATE: RefCell<Option<Weak<RefCell<OfficeState>>>> = const { RefCell::new(None) };
+}
 
 pub struct OfficeSuiteServices {
     pub settings_path: PathBuf,
     pub logger: DiagnosticLogger,
+    pub tokio_handle: Option<tokio::runtime::Handle>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +133,7 @@ struct OfficeState {
     settings: AppSettings,
     settings_path: PathBuf,
     logger: DiagnosticLogger,
+    tokio_handle: Option<tokio::runtime::Handle>,
     writer: WriterDocument,
     writer_selected: usize,
     writer_blocks_model: Rc<VecModel<WriterBlockItem>>,
@@ -138,6 +148,8 @@ struct OfficeState {
     undo: UndoStack<OfficeAction>,
     commands: CommandRegistry,
     suppress_text_sync: bool,
+    is_dirty: bool,
+    force_close: bool,
 }
 
 pub struct OfficeSuiteController {
@@ -181,10 +193,18 @@ impl OfficeSuiteController {
         let writer_blocks_model = Rc::new(VecModel::default());
         let slide_elements_model = Rc::new(VecModel::default());
 
+        UiTokens::get(ui).set_font_mono(default_monospace_font_family().into());
+        ui.set_writer_inspector_width(settings.pane_width_or("writer-inspector", 320.0, 220.0, 520.0));
+        ui.set_calc_chart_width(settings.pane_width_or("calc-chart", 310.0, 200.0, 520.0));
+        ui.set_slides_thumbs_width(settings.pane_width_or("slides-thumbs", 210.0, 150.0, 360.0));
+        ui.set_slides_inspector_width(settings.pane_width_or("slides-inspector", 268.0, 200.0, 460.0));
+        Self::sync_shortcut_items(ui, &commands);
+
         let state = Rc::new(RefCell::new(OfficeState {
             settings,
             settings_path: services.settings_path,
             logger: services.logger,
+            tokio_handle: services.tokio_handle,
             writer: WriterDocument::sample_bilingual(),
             writer_selected: 0,
             writer_blocks_model: writer_blocks_model.clone(),
@@ -199,7 +219,13 @@ impl OfficeSuiteController {
             undo: UndoStack::new(128),
             commands,
             suppress_text_sync: false,
+            is_dirty: false,
+            force_close: false,
         }));
+
+        ACTIVE_OFFICE_STATE.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::downgrade(&state));
+        });
 
         ui.set_writer_blocks(ModelRc::from(writer_blocks_model));
         ui.set_calc_rows(ModelRc::from(calc_model));
@@ -213,6 +239,68 @@ impl OfficeSuiteController {
         Self::sync_undo_flags(ui, &state.borrow());
 
         Rc::new(Self { state })
+    }
+
+    pub fn restore_window_size(&self, ui: &OfficeSuiteWindow) {
+        let st = self.state.borrow();
+        ui.window()
+            .set_size(LogicalSize::new(st.settings.window_width, st.settings.window_height));
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        let st = self.state.borrow();
+        st.is_dirty || st.undo.can_undo()
+    }
+
+    pub fn request_close(&self, ui: &OfficeSuiteWindow) -> CloseRequestResponse {
+        let should_prompt = !self.state.borrow().force_close && self.has_unsaved_changes();
+        if should_prompt {
+            ui.set_close_confirm_open(true);
+            ui.invoke_focus_close_confirm();
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            Self::persist_layout_settings(ui, &self.state);
+            CloseRequestResponse::HideWindow
+        }
+    }
+
+    fn sync_shortcut_items(ui: &OfficeSuiteWindow, commands: &CommandRegistry) {
+        let mut rows = Vec::new();
+        for (cat, entries) in commands.grouped_shortcuts() {
+            for e in entries {
+                rows.push(ShortcutRowItem {
+                    category: cat.clone().into(),
+                    title: e.title.into(),
+                    shortcut: e.shortcut.into(),
+                });
+            }
+        }
+        ui.set_shortcut_items(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn persist_layout_settings(ui: &OfficeSuiteWindow, state: &Rc<RefCell<OfficeState>>) {
+        let sf = ui.window().scale_factor().max(0.5);
+        let phys = ui.window().size();
+        let mut st = state.borrow_mut();
+        st.settings
+            .set_window_size(phys.width as f32 / sf, phys.height as f32 / sf);
+        st.settings.set_pane_width(
+            "writer-inspector",
+            ui.get_writer_inspector_width(),
+            220.0,
+            520.0,
+        );
+        st.settings
+            .set_pane_width("calc-chart", ui.get_calc_chart_width(), 200.0, 520.0);
+        st.settings
+            .set_pane_width("slides-thumbs", ui.get_slides_thumbs_width(), 150.0, 360.0);
+        st.settings.set_pane_width(
+            "slides-inspector",
+            ui.get_slides_inspector_width(),
+            200.0,
+            460.0,
+        );
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
     }
 
     pub fn set_theme_direct(&self, ui: &OfficeSuiteWindow, mode: ThemeMode) {
@@ -464,22 +552,41 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_writer_export_pdf(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Writer PDF")
+                    .set_parent(&parent)
                     .add_filter("PDF Document", &["pdf"])
-                    .set_file_name("writer-document.pdf")
-                    .save_file()
-                {
-                    let bytes = export_writer_pdf_bytes(&st.borrow().writer);
-                    match std::fs::write(&path, &bytes) {
-                        Ok(()) => {
-                            st.borrow_mut().logger.record("INFO", "export", &format!("Exported Writer PDF {}", path.display()));
-                            ui.set_status_text(
-                                format!("Exported Writer PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
-                            );
-                        }
-                        Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                    .set_file_name("writer-document.pdf");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let bytes = export_writer_pdf_bytes(&st_rc.borrow().writer);
+                            match std::fs::write(&path, &bytes) {
+                                Ok(()) => {
+                                    let mut s = st_rc.borrow_mut();
+                                    s.is_dirty = false;
+                                    s.logger.record("INFO", "export", &format!("Exported Writer PDF {}", path.display()));
+                                    ui.set_status_text(
+                                        format!("Exported Writer PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
+                                    );
+                                }
+                                Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                            }
+                        });
                     }
-                }
+                });
             });
         }
         {
@@ -487,17 +594,37 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_writer_export_markdown(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Writer Markdown")
+                    .set_parent(&parent)
                     .add_filter("Markdown", &["md"])
-                    .set_file_name("writer-document.md")
-                    .save_file()
-                {
-                    let md = st.borrow().writer.to_markdown();
-                    match std::fs::write(&path, md) {
-                        Ok(()) => ui.set_status_text("Exported Writer Markdown".into()),
-                        Err(e) => ui.set_status_text(format!("MD export error: {e}").into()),
+                    .set_file_name("writer-document.md");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let md = st_rc.borrow().writer.to_markdown();
+                            match std::fs::write(&path, md) {
+                                Ok(()) => {
+                                    st_rc.borrow_mut().is_dirty = false;
+                                    ui.set_status_text("Exported Writer Markdown".into());
+                                }
+                                Err(e) => ui.set_status_text(format!("MD export error: {e}").into()),
+                            }
+                        });
                     }
-                }
+                });
             });
         }
 
@@ -569,26 +696,46 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_calc_import_xlsx(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Excel Workbook", &["xlsx", "xls", "ods"])
-                    .pick_file()
-                {
-                    match CalcSheet::import_xlsx(&path) {
-                        Ok(loaded) => {
-                            {
-                                let mut s = st.borrow_mut();
-                                *s.calc_sheet.borrow_mut() = loaded;
-                                *s.calc_selected.borrow_mut() = CellCoord { row: 0, col: 0 };
-                                s.undo = UndoStack::new(128);
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Import Excel Workbook")
+                    .set_parent(&parent)
+                    .add_filter("Excel Workbook", &["xlsx", "xls", "ods"]);
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.pick_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            match CalcSheet::import_xlsx(&path) {
+                                Ok(loaded) => {
+                                    {
+                                        let mut s = st_rc.borrow_mut();
+                                        *s.calc_sheet.borrow_mut() = loaded;
+                                        *s.calc_selected.borrow_mut() = CellCoord { row: 0, col: 0 };
+                                        s.undo = UndoStack::new(128);
+                                        s.is_dirty = false;
+                                        s.settings.record_recent_file(&path.display().to_string());
+                                        let _ = save_settings_atomic(&s.settings_path, &s.settings);
+                                    }
+                                    ui.set_calc_scroll_x(0.0);
+                                    Self::sync_calc(&ui, &st_rc);
+                                    Self::sync_undo_flags(&ui, &st_rc.borrow());
+                                    ui.set_status_text("Imported XLSX workbook".into());
+                                }
+                                Err(e) => ui.set_status_text(format!("XLSX import error: {e}").into()),
                             }
-                            ui.set_calc_scroll_x(0.0);
-                            Self::sync_calc(&ui, &st);
-                            Self::sync_undo_flags(&ui, &st.borrow());
-                            ui.set_status_text("Imported XLSX workbook".into());
-                        }
-                        Err(e) => ui.set_status_text(format!("XLSX import error: {e}").into()),
+                        });
                     }
-                }
+                });
             });
         }
         {
@@ -596,17 +743,37 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_calc_export_xlsx(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Excel Workbook")
+                    .set_parent(&parent)
                     .add_filter("Excel Workbook", &["xlsx"])
-                    .set_file_name("calc-sheet.xlsx")
-                    .save_file()
-                {
-                    let res = st.borrow().calc_sheet.borrow().export_xlsx(&path);
-                    match res {
-                        Ok(()) => ui.set_status_text("Exported real XLSX workbook".into()),
-                        Err(e) => ui.set_status_text(format!("XLSX export error: {e}").into()),
+                    .set_file_name("calc-sheet.xlsx");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let res = st_rc.borrow().calc_sheet.borrow().export_xlsx(&path);
+                            match res {
+                                Ok(()) => {
+                                    st_rc.borrow_mut().is_dirty = false;
+                                    ui.set_status_text("Exported real XLSX workbook".into());
+                                }
+                                Err(e) => ui.set_status_text(format!("XLSX export error: {e}").into()),
+                            }
+                        });
                     }
-                }
+                });
             });
         }
         {
@@ -614,17 +781,37 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_calc_export_csv(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Calc CSV")
+                    .set_parent(&parent)
                     .add_filter("CSV", &["csv"])
-                    .set_file_name("calc-sheet.csv")
-                    .save_file()
-                {
-                    let res = st.borrow().calc_sheet.borrow().export_csv(&path);
-                    match res {
-                        Ok(()) => ui.set_status_text("Exported Calc CSV".into()),
-                        Err(e) => ui.set_status_text(format!("CSV export error: {e}").into()),
+                    .set_file_name("calc-sheet.csv");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let res = st_rc.borrow().calc_sheet.borrow().export_csv(&path);
+                            match res {
+                                Ok(()) => {
+                                    st_rc.borrow_mut().is_dirty = false;
+                                    ui.set_status_text("Exported Calc CSV".into());
+                                }
+                                Err(e) => ui.set_status_text(format!("CSV export error: {e}").into()),
+                            }
+                        });
                     }
-                }
+                });
             });
         }
 
@@ -1002,18 +1189,86 @@ impl OfficeSuiteController {
             let ui_w = ui.as_weak();
             ui.on_slide_export_pdf(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Slides PDF")
+                    .set_parent(&parent)
                     .add_filter("PDF Presentation", &["pdf"])
-                    .set_file_name("slides-deck.pdf")
-                    .save_file()
-                {
-                    let bytes = export_slides_pdf_bytes(&st.borrow().slides);
-                    match std::fs::write(&path, &bytes) {
-                        Ok(()) => ui.set_status_text(
-                            format!("Exported Slides PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
-                        ),
-                        Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                    .set_file_name("slides-deck.pdf");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_OFFICE_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            let bytes = export_slides_pdf_bytes(&st_rc.borrow().slides);
+                            match std::fs::write(&path, &bytes) {
+                                Ok(()) => {
+                                    st_rc.borrow_mut().is_dirty = false;
+                                    ui.set_status_text(
+                                        format!("Exported Slides PDF ({:.1} KiB)", bytes.len() as f64 / 1024.0).into(),
+                                    );
+                                }
+                                Err(e) => ui.set_status_text(format!("PDF export error: {e}").into()),
+                            }
+                        });
                     }
+                });
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_open_shortcuts(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                Self::sync_shortcut_items(&ui, &st.borrow().commands);
+                ui.set_command_palette_open(false);
+                ui.set_about_open(false);
+                ui.set_shortcut_overlay_open(true);
+                ui.invoke_focus_shortcut_overlay();
+            });
+        }
+        {
+            let st = state.clone();
+            ui.on_pane_layout_changed(move |key, width_px| {
+                let mut s = st.borrow_mut();
+                let (min_px, max_px) = match key.as_str() {
+                    "writer-inspector" => (220.0, 520.0),
+                    "calc-chart" => (200.0, 520.0),
+                    "slides-thumbs" => (150.0, 360.0),
+                    "slides-inspector" => (200.0, 460.0),
+                    _ => (150.0, 520.0),
+                };
+                s.settings
+                    .set_pane_width(key.as_str(), width_px, min_px, max_px);
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_discard(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                ui.set_close_confirm_open(false);
+                st.borrow_mut().force_close = true;
+                Self::persist_layout_settings(&ui, &st);
+                let _ = ui.hide();
+            });
+        }
+        {
+            let ui_w = ui.as_weak();
+            ui.on_close_confirm_cancel(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_close_confirm_open(false);
+                    ui.invoke_focus_root();
                 }
             });
         }
