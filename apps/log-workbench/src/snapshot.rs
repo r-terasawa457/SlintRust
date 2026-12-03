@@ -79,6 +79,7 @@ pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             logger: DiagnosticLogger::new(out_dir.join("diag.log"), 4096, 32),
             tokio_handle: None,
             initial_sample_lines: 10_000,
+            initial_file: None,
         },
     );
     ui.show()?;

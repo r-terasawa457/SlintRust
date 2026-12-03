@@ -13,9 +13,11 @@ mod vault;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_core::settings::resolve_app_settings_path;
+use desktop_integration::clipboard::SystemClipboard;
 use desktop_integration::diagnostics::{DiagnosticLogger, install_panic_diagnostic_hook};
 use desktop_integration::single_instance::{InstanceAcquireResult, SingleInstanceGuard};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -180,6 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &ui,
         StudioServices {
             settings_path: resolve_app_settings_path("MdStudio", "md-studio.toml"),
+            clipboard: Arc::new(SystemClipboard::new()),
             logger: DiagnosticLogger::new(log_dir.join("md-studio.log"), 512 * 1024, 128),
             initial_vault_dir: opts.vault_dir,
             tokio_handle: Some(rt.handle().clone()),

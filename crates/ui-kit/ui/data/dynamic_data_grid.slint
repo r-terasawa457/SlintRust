@@ -150,6 +150,7 @@ export component DynamicDataGrid inherits Rectangle {
     in-out property <int> editing-row: -1;
     in-out property <int> editing-col: -1;
     in-out property <string> editing-text: "";
+    in property <bool> can-mutate-rows: false;
 
     callback sort-column-clicked(int);
     callback column-resized(int, length);
@@ -158,6 +159,10 @@ export component DynamicDataGrid inherits Rectangle {
     callback cell-edit-committed(int, int, string); // visible_row, col_index, new_text
     callback cell-edit-cancelled();
     callback copy-cell-requested(int, int);
+    callback copy-row-requested(int);
+    callback set-cell-null-requested(int, int);
+    callback insert-row-requested();
+    callback delete-row-requested(int);
     callback undo-requested();
 
     public function focus-grid() {
@@ -450,87 +455,121 @@ export component DynamicDataGrid inherits Rectangle {
                             border-width: self.is-active-cell ? 1.5px : 0px;
                             border-color: self.is-active-cell ? UiTokens.focus-ring : transparent;
 
-                            cell-ta := TouchArea {
-                                scroll-event(ev) => {
-                                    if root.max-scroll-x > 0px {
-                                        if ev.delta-x != 0px {
-                                            root.scroll-x = clamp(root.scroll-x - ev.delta-x, 0px, root.max-scroll-x);
-                                            return accept;
+                            ContextMenuArea {
+                                width: 100%;
+                                height: 100%;
+
+                                Menu {
+                                    MenuItem {
+                                        title: "Copy Cell (Ctrl+C)";
+                                        activated => { root.copy-cell-requested(vidx, cidx); }
+                                    }
+                                    MenuItem {
+                                        title: "Copy Row (TSV)";
+                                        activated => { root.copy-row-requested(vidx); }
+                                    }
+                                    MenuItem {
+                                        title: "Set NULL";
+                                        enabled: root.can-mutate-rows && !cell.is-blob;
+                                        activated => { root.set-cell-null-requested(vidx, cidx); }
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        title: "Insert Row";
+                                        enabled: root.can-mutate-rows;
+                                        activated => { root.insert-row-requested(); }
+                                    }
+                                    MenuItem {
+                                        title: "Delete Row";
+                                        enabled: root.can-mutate-rows;
+                                        activated => { root.delete-row-requested(vidx); }
+                                    }
+                                }
+
+                                cell-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    scroll-event(ev) => {
+                                        if root.max-scroll-x > 0px {
+                                            if ev.delta-x != 0px {
+                                                root.scroll-x = clamp(root.scroll-x - ev.delta-x, 0px, root.max-scroll-x);
+                                                return accept;
+                                            }
+                                            if root.shift-held && ev.delta-y != 0px {
+                                                root.scroll-x = clamp(root.scroll-x - ev.delta-y, 0px, root.max-scroll-x);
+                                                return accept;
+                                            }
                                         }
-                                        if root.shift-held && ev.delta-y != 0px {
-                                            root.scroll-x = clamp(root.scroll-x - ev.delta-y, 0px, root.max-scroll-x);
-                                            return accept;
+                                        return reject;
+                                    }
+                                    clicked => {
+                                        if root.editing-row >= 0 && (root.editing-row != vidx || root.editing-col != cidx) {
+                                            root.editing-row = -1;
+                                            root.editing-col = -1;
+                                            root.cell-edit-cancelled();
+                                        }
+                                        grid-scope.focus();
+                                        root.selected-row = vidx;
+                                        root.selected-col = cidx;
+                                        root.row-selected(vidx);
+                                        root.cell-selected(vidx, cidx);
+                                    }
+                                    double-clicked => {
+                                        grid-scope.focus();
+                                        root.selected-row = vidx;
+                                        root.selected-col = cidx;
+                                        root.row-selected(vidx);
+                                        root.cell-selected(vidx, cidx);
+                                        if !cell.is-blob {
+                                            root.editing-row = vidx;
+                                            root.editing-col = cidx;
+                                            root.editing-text = cell.edit-text;
                                         }
                                     }
-                                    return reject;
                                 }
-                                clicked => {
-                                    if root.editing-row >= 0 && (root.editing-row != vidx || root.editing-col != cidx) {
+
+                                if root.editing-row == vidx && root.editing-col == cidx: GridCellEditor {
+                                    width: 100%;
+                                    height: 100%;
+                                    text <=> root.editing-text;
+                                    accepted(val) => {
+                                        let r = vidx;
+                                        let c = cidx;
+                                        root.editing-row = -1;
+                                        root.editing-col = -1;
+                                        root.cell-edit-committed(r, c, val);
+                                    }
+                                    cancelled => {
                                         root.editing-row = -1;
                                         root.editing-col = -1;
                                         root.cell-edit-cancelled();
                                     }
-                                    grid-scope.focus();
-                                    root.selected-row = vidx;
-                                    root.selected-col = cidx;
-                                    root.row-selected(vidx);
-                                    root.cell-selected(vidx, cidx);
                                 }
-                                double-clicked => {
-                                    grid-scope.focus();
-                                    root.selected-row = vidx;
-                                    root.selected-col = cidx;
-                                    root.row-selected(vidx);
-                                    root.cell-selected(vidx, cidx);
-                                    if !cell.is-blob {
-                                        root.editing-row = vidx;
-                                        root.editing-col = cidx;
-                                        root.editing-text = cell.edit-text;
+
+                                if !(root.editing-row == vidx && root.editing-col == cidx): HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 4px;
+
+                                    if cell.is-dirty: Text {
+                                        text: "•";
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: UiTokens.badge-warn-fg;
+                                        vertical-alignment: center;
                                     }
-                                }
-                            }
 
-                            if root.editing-row == vidx && root.editing-col == cidx: GridCellEditor {
-                                width: 100%;
-                                height: 100%;
-                                text <=> root.editing-text;
-                                accepted(val) => {
-                                    let r = vidx;
-                                    let c = cidx;
-                                    root.editing-row = -1;
-                                    root.editing-col = -1;
-                                    root.cell-edit-committed(r, c, val);
-                                }
-                                cancelled => {
-                                    root.editing-row = -1;
-                                    root.editing-col = -1;
-                                    root.cell-edit-cancelled();
-                                }
-                            }
-
-                            if !(root.editing-row == vidx && root.editing-col == cidx): HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 4px;
-
-                                if cell.is-dirty: Text {
-                                    text: "•";
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: UiTokens.badge-warn-fg;
-                                    vertical-alignment: center;
-                                }
-
-                                Text {
-                                    text: cell.text;
-                                    font-size: UiTokens.font-xs;
-                                    font-italic: cell.is-null;
-                                    font-weight: cell.is-dirty ? 600 : 400;
-                                    color: cell.is-null ? UiTokens.text-muted : UiTokens.text-primary;
-                                    horizontal-alignment: cell.align-right ? right : left;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
+                                    Text {
+                                        text: cell.text;
+                                        font-size: UiTokens.font-xs;
+                                        font-italic: cell.is-null;
+                                        font-weight: cell.is-dirty ? 600 : 400;
+                                        color: cell.is-null ? UiTokens.text-muted : UiTokens.text-primary;
+                                        horizontal-alignment: cell.align-right ? right : left;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
                                 }
                             }
 

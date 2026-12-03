@@ -14,9 +14,16 @@ export component CodeTextEdit inherits Rectangle {
 
     out property <bool> input-has-focus: ti.has-focus;
     out property <bool> ime-composing: ti.preedit-text != "";
+    out property <length> viewport-height: sv.visible-height;
+    out property <length> total-content-height: sv.content-height;
 
     callback edited(string);
     callback ctrl-enter-pressed();
+    callback scroll-changed(length);
+
+    changed content-y => {
+        root.scroll-changed(root.content-y);
+    }
 
     public function focus-editor() {
         ti.focus();

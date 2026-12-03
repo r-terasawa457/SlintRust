@@ -6,24 +6,28 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_core::settings::{
     AppSettings, ThemeMode, default_monospace_font_family, load_settings, save_settings_atomic,
 };
+use desktop_integration::clipboard::ClipboardBackend;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
-    CloseRequestResponse, ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString,
-    StyledText, Timer, TimerMode, VecModel,
+    CloseRequestResponse, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc,
+    SharedString, StyledText, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
+use ui_kit::pro_models::DiffModelState;
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
 use crate::markdown::{PreviewBlockKind, toggle_task_checkbox_in_source};
 use crate::vault::VaultState;
 use crate::{
     BacklinkItemView, CommandPaletteItem, FrontmatterItem, MdStudioWindow, NoteListItem,
-    OutlineItemView, PreviewBlockView, ShortcutRowItem, ToastItemData, UiTokens,
+    OutlineItemView, PreviewBlockView, ShortcutRowItem, SplitDiffItem, ToastItemData, UiTokens,
+    UnifiedDiffItem,
 };
 
 thread_local! {
@@ -32,6 +36,7 @@ thread_local! {
 
 pub struct StudioServices {
     pub settings_path: PathBuf,
+    pub clipboard: Arc<dyn ClipboardBackend>,
     pub logger: DiagnosticLogger,
     pub initial_vault_dir: Option<PathBuf>,
     pub tokio_handle: Option<tokio::runtime::Handle>,
@@ -47,12 +52,20 @@ struct ControllerState {
     /// Wall 5 guard: suppresses feedback loop when Rust updates `editor-text` programmatically
     /// (switching notes, Undo/Redo, interactive checkbox toggle, reload from disk).
     suppress_editor_change: bool,
+    ignore_next_editor_scroll: bool,
+    find_matches: Vec<(usize, usize)>,
+    find_cursor: usize,
+    wikilink_span: Option<(usize, usize)>,
     note_model: Rc<VecModel<NoteListItem>>,
+    recent_vaults_model: Rc<VecModel<SharedString>>,
     frontmatter_model: Rc<VecModel<FrontmatterItem>>,
     preview_model: Rc<VecModel<PreviewBlockView>>,
     outline_model: Rc<VecModel<OutlineItemView>>,
     backlink_model: Rc<VecModel<BacklinkItemView>>,
     tags_model: Rc<VecModel<SharedString>>,
+    wikilink_candidates_model: Rc<VecModel<SharedString>>,
+    diff_unified_model: Rc<VecModel<UnifiedDiffItem>>,
+    diff_split_model: Rc<VecModel<SplitDiffItem>>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
     shortcut_model: Rc<VecModel<ShortcutRowItem>>,
     toast_model: Rc<VecModel<ToastItemData>>,
@@ -65,6 +78,7 @@ struct ControllerState {
     force_close: bool,
     commands: CommandRegistry,
     command_ids: Vec<String>,
+    clipboard: Arc<dyn ClipboardBackend>,
     logger: DiagnosticLogger,
     tokio_handle: Option<tokio::runtime::Handle>,
 }
@@ -75,18 +89,32 @@ pub struct StudioController {
 
 impl StudioController {
     pub fn attach(ui: &MdStudioWindow, services: StudioServices) -> Self {
-        let (settings, _) = load_settings(&services.settings_path);
+        let (mut settings, _) = load_settings(&services.settings_path);
+        let initial_dir_str = services
+            .initial_vault_dir
+            .as_ref()
+            .map(|d| d.display().to_string());
         let vault = services
             .initial_vault_dir
             .and_then(|dir| VaultState::load_directory(dir).ok())
             .unwrap_or_else(VaultState::sample_vault);
+        if let Some(ref d) = initial_dir_str
+            && vault.root_dir.is_some()
+        {
+            settings.record_recent_file(d);
+            let _ = save_settings_atomic(&services.settings_path, &settings);
+        }
 
         let note_model = Rc::new(VecModel::default());
+        let recent_vaults_model = Rc::new(VecModel::default());
         let frontmatter_model = Rc::new(VecModel::default());
         let preview_model = Rc::new(VecModel::default());
         let outline_model = Rc::new(VecModel::default());
         let backlink_model = Rc::new(VecModel::default());
         let tags_model = Rc::new(VecModel::default());
+        let wikilink_candidates_model = Rc::new(VecModel::default());
+        let diff_unified_model = Rc::new(VecModel::default());
+        let diff_split_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
         let shortcut_model = Rc::new(VecModel::default());
         let toast_model = Rc::new(VecModel::default());
@@ -96,11 +124,15 @@ impl StudioController {
         ui.set_right_pane_width(settings.pane_width_or("right", 244.0, 180.0, 480.0));
 
         ui.set_note_items(ModelRc::from(note_model.clone()));
+        ui.set_recent_vaults(ModelRc::from(recent_vaults_model.clone()));
         ui.set_frontmatter_items(ModelRc::from(frontmatter_model.clone()));
         ui.set_preview_blocks(ModelRc::from(preview_model.clone()));
         ui.set_outline_items(ModelRc::from(outline_model.clone()));
         ui.set_backlink_items(ModelRc::from(backlink_model.clone()));
         ui.set_active_tags(ModelRc::from(tags_model.clone()));
+        ui.set_wikilink_candidates(ModelRc::from(wikilink_candidates_model.clone()));
+        ui.set_diff_unified_lines(ModelRc::from(diff_unified_model.clone()));
+        ui.set_diff_split_rows(ModelRc::from(diff_split_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
         ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
@@ -122,12 +154,20 @@ impl StudioController {
             collapsed_folders: HashSet::new(),
             highlighted_block: None,
             suppress_editor_change: false,
+            ignore_next_editor_scroll: false,
+            find_matches: Vec::new(),
+            find_cursor: 0,
+            wikilink_span: None,
             note_model,
+            recent_vaults_model,
             frontmatter_model,
             preview_model,
             outline_model,
             backlink_model,
             tags_model,
+            wikilink_candidates_model,
+            diff_unified_model,
+            diff_split_model,
             command_model,
             shortcut_model,
             toast_model,
@@ -140,6 +180,7 @@ impl StudioController {
             force_close: false,
             commands,
             command_ids: Vec::new(),
+            clipboard: services.clipboard,
             logger,
             tokio_handle: services.tokio_handle,
         }));
@@ -151,6 +192,7 @@ impl StudioController {
         ui.set_auto_save_enabled(initial_auto_save);
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
+        sync_recent_vaults(&state);
         sync_vault_list(ui, &state);
         sync_active_note(ui, &state, true);
         refresh_command_results(&state, "");
@@ -182,15 +224,47 @@ impl StudioController {
     }
 
     pub fn poll_external_changes(&self, ui: &MdStudioWindow) {
-        let changed = {
+        let (active_reloaded, active_conflict, reloaded_titles) = {
             let mut st = self.state.borrow_mut();
-            st.vault
-                .active_note_mut()
-                .is_some_and(|n| n.poll_external_change())
+            let active_idx = st.vault.active_note_idx;
+            let events = st.vault.poll_all_external_changes();
+            let mut active_reloaded = false;
+            let mut active_conflict = false;
+            let mut reloaded_titles = Vec::new();
+            for ev in events {
+                if ev.auto_reloaded {
+                    reloaded_titles.push(ev.title);
+                    if ev.note_index == active_idx {
+                        active_reloaded = true;
+                    }
+                }
+                if ev.conflict_detected && ev.note_index == active_idx {
+                    active_conflict = true;
+                }
+            }
+            (active_reloaded, active_conflict, reloaded_titles)
         };
-        if changed {
+        if active_reloaded {
+            sync_vault_list(ui, &self.state);
+            sync_active_note(ui, &self.state, true);
+            ui.set_status_text("Auto-reloaded clean note modified externally".into());
+        } else if !reloaded_titles.is_empty() {
+            sync_vault_list(ui, &self.state);
+        }
+        if !reloaded_titles.is_empty() {
+            let mut st = self.state.borrow_mut();
+            push_toast(
+                &mut st,
+                ToastSeverity::Info,
+                "Vault Auto-Reloaded",
+                format!("Reloaded externally updated notes: {}", reloaded_titles.join(", ")),
+                "",
+                "",
+            );
+        }
+        if active_conflict {
             ui.set_external_conflict(true);
-            ui.set_status_text("External file change detected on disk".into());
+            ui.set_status_text("External file change detected on dirty note — Compare Diff or Reload".into());
         }
     }
 
@@ -681,9 +755,12 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 st.vault.select_note_by_id(id.as_str())
             };
             if switched {
+                state.borrow_mut().ignore_next_editor_scroll = true;
                 ui.set_preview_scroll_y(0.0);
+                ui.set_editor_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
+                ui.set_preview_scroll_y(0.0);
             }
         });
     }
@@ -692,10 +769,10 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_editor_text_changed(move |new_text| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let (changed, parse_now) = {
+            let (changed, parse_now, wl_detect) = {
                 let mut st = state.borrow_mut();
                 if st.suppress_editor_change {
-                    (false, false)
+                    (false, false, None)
                 } else {
                     let old_content = st
                         .vault
@@ -704,6 +781,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                         .unwrap_or_default();
                     let next_str = new_text.to_string();
                     if old_content != next_str {
+                        let wl = detect_open_wikilink_prefix(&old_content, &next_str);
                         let now = Instant::now();
                         let should_coalesce = st
                             .last_edit_at
@@ -739,13 +817,17 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                             st.vault.update_backlinks_for_note(&note_id);
                             st.last_parse_at = Some(now);
                         }
-                        (true, parse_now)
+                        (true, parse_now, wl)
                     } else {
-                        (false, false)
+                        (false, false, None)
                     }
                 }
             };
             if changed {
+                update_wikilink_autocomplete(&ui, &state, wl_detect);
+                if ui.get_find_bar_open() {
+                    recompute_find_matches(&ui, &state);
+                }
                 if parse_now {
                     state.borrow().preview_debounce_timer.stop();
                     sync_vault_list(&ui, &state);
@@ -830,7 +912,7 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 ui.set_view_mode(1);
             }
             let target = target_block.max(0) as usize;
-            let scroll_y = {
+            let (scroll_y, editor_y) = {
                 let mut st = state.borrow_mut();
                 let prev = st.highlighted_block;
                 st.highlighted_block = Some(target);
@@ -845,12 +927,25 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     row.highlighted = true;
                     st.preview_model.set_row_data(target, row);
                 }
-                st.vault
+                let (py, ey) = st
+                    .vault
                     .active_note()
-                    .map(|n| estimate_preview_y_px(&n.parsed.blocks, target))
-                    .unwrap_or(0.0)
+                    .map(|n| {
+                        let py = estimate_preview_y_px(&n.parsed.blocks, target);
+                        let line = n
+                            .parsed
+                            .blocks
+                            .get(target)
+                            .map(|b| b.source_line)
+                            .unwrap_or(0);
+                        (py, line as f32 * 18.0)
+                    })
+                    .unwrap_or((0.0, 0.0));
+                (py, ey)
             };
+            state.borrow_mut().ignore_next_editor_scroll = true;
             ui.invoke_scroll_preview_to_y(scroll_y);
+            ui.invoke_scroll_editor_to_y(editor_y);
         });
     }
     {
@@ -865,9 +960,12 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                     || st.vault.select_note_by_title(source_id.as_str())
             };
             if switched {
+                state.borrow_mut().ignore_next_editor_scroll = true;
                 ui.set_preview_scroll_y(0.0);
+                ui.set_editor_scroll_y(0.0);
                 sync_vault_list(&ui, &state);
                 sync_active_note(&ui, &state, true);
+                ui.set_preview_scroll_y(0.0);
             }
         });
     }
@@ -1022,9 +1120,472 @@ fn wire_callbacks(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
                 ui.set_shortcut_overlay_open(false);
                 ui.set_close_confirm_open(false);
                 ui.set_delete_confirm_open(false);
+                ui.set_diff_modal_open(false);
+                ui.set_find_bar_open(false);
+                ui.set_wikilink_popup_open(false);
                 ui.set_about_open(false);
                 ui.invoke_focus_root();
             }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_editor_scrolled(move |content_y, total_h, view_h| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if !ui.get_sync_scroll_enabled() {
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                if st.ignore_next_editor_scroll {
+                    st.ignore_next_editor_scroll = false;
+                    return;
+                }
+                if st.suppress_editor_change {
+                    return;
+                }
+            }
+            let max_ed = (total_h - view_h).max(1.0);
+            let ratio = (-content_y / max_ed).clamp(0.0, 1.0);
+            let total_preview_h = {
+                let st = state.borrow();
+                st.vault
+                    .active_note()
+                    .map(|n| estimate_preview_y_px(&n.parsed.blocks, n.parsed.blocks.len()))
+                    .unwrap_or(0.0)
+            };
+            let max_preview = (total_preview_h - view_h).max(0.0);
+            ui.invoke_scroll_preview_to_y(ratio * max_preview);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_find_query_changed(move |_q| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            recompute_find_matches(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_find_step(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target_line = {
+                let mut st = state.borrow_mut();
+                if st.find_matches.is_empty() {
+                    return;
+                }
+                let len = st.find_matches.len() as isize;
+                let next = ((st.find_cursor as isize + delta as isize).rem_euclid(len)) as usize;
+                st.find_cursor = next;
+                let (byte_start, _) = st.find_matches[next];
+                let line = st
+                    .vault
+                    .active_note()
+                    .map(|n| {
+                        let clamped = byte_start.min(n.content.len());
+                        n.content[..clamped].bytes().filter(|&b| b == b'\n').count()
+                    })
+                    .unwrap_or(0);
+                ui.set_find_status_text(format!("{} / {}", next + 1, st.find_matches.len()).into());
+                line
+            };
+            ui.invoke_scroll_editor_to_y(target_line as f32 * 18.0);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_replace_one_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let replacement = ui.get_replace_query().to_string();
+            let updated = {
+                let mut st = state.borrow_mut();
+                if st.find_matches.is_empty() {
+                    false
+                } else {
+                    let cur = st.find_cursor.min(st.find_matches.len() - 1);
+                    let (start, end) = st.find_matches[cur];
+                    let old = st
+                        .vault
+                        .active_note()
+                        .map(|n| n.content.clone())
+                        .unwrap_or_default();
+                    if start <= end && end <= old.len() && old.is_char_boundary(start) && old.is_char_boundary(end) {
+                        let mut next = String::with_capacity(old.len() + replacement.len());
+                        next.push_str(&old[..start]);
+                        next.push_str(&replacement);
+                        next.push_str(&old[end..]);
+                        st.vault.undo.push("replace", old, next.clone());
+                        let note_id = st
+                            .vault
+                            .active_note()
+                            .map(|n| n.id.clone())
+                            .unwrap_or_default();
+                        if let Some(note) = st.vault.active_note_mut() {
+                            note.update_content(next);
+                        }
+                        st.vault.update_backlinks_for_note(&note_id);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if updated {
+                sync_vault_list(&ui, &state);
+                sync_active_note(&ui, &state, true);
+                recompute_find_matches(&ui, &state);
+                schedule_debounced_auto_save(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_replace_all_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let replacement = ui.get_replace_query().to_string();
+            let replaced_count = {
+                let mut st = state.borrow_mut();
+                if st.find_matches.is_empty() {
+                    0
+                } else {
+                    let matches = st.find_matches.clone();
+                    let old = st
+                        .vault
+                        .active_note()
+                        .map(|n| n.content.clone())
+                        .unwrap_or_default();
+                    let mut next = String::with_capacity(old.len());
+                    let mut last = 0usize;
+                    let mut count = 0usize;
+                    for (s, e) in matches {
+                        if s >= last && e <= old.len() && old.is_char_boundary(s) && old.is_char_boundary(e) {
+                            next.push_str(&old[last..s]);
+                            next.push_str(&replacement);
+                            last = e;
+                            count += 1;
+                        }
+                    }
+                    next.push_str(&old[last..]);
+                    if count > 0 {
+                        st.vault.undo.push("replace-all", old, next.clone());
+                        let note_id = st
+                            .vault
+                            .active_note()
+                            .map(|n| n.id.clone())
+                            .unwrap_or_default();
+                        if let Some(note) = st.vault.active_note_mut() {
+                            note.update_content(next);
+                        }
+                        st.vault.update_backlinks_for_note(&note_id);
+                        push_toast(
+                            &mut st,
+                            ToastSeverity::Success,
+                            "Replace All",
+                            format!("Replaced {count} occurrences"),
+                            "",
+                            "",
+                        );
+                    }
+                    count
+                }
+            };
+            if replaced_count > 0 {
+                sync_vault_list(&ui, &state);
+                sync_active_note(&ui, &state, true);
+                recompute_find_matches(&ui, &state);
+                schedule_debounced_auto_save(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_find_bar(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_find_bar_open(false);
+                ui.set_replace_bar_open(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_tag_clicked(move |tag| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let query = format!("#{tag}");
+            state.borrow_mut().search_query = query.clone();
+            ui.set_vault_search_query(query.clone().into());
+            ui.set_sidebar_open(true);
+            sync_vault_list(&ui, &state);
+            ui.set_status_text(format!("Filtered vault by {query}").into());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_wikilink_candidate_selected(move |title| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let applied = {
+                let mut st = state.borrow_mut();
+                if let Some((start, end)) = st.wikilink_span.take() {
+                    let old = st
+                        .vault
+                        .active_note()
+                        .map(|n| n.content.clone())
+                        .unwrap_or_default();
+                    if start <= end && end <= old.len() && old.is_char_boundary(start) && old.is_char_boundary(end) {
+                        let mut next = String::with_capacity(old.len() + title.len() + 4);
+                        next.push_str(&old[..start]);
+                        next.push_str("[[");
+                        next.push_str(title.as_str());
+                        next.push_str("]]");
+                        next.push_str(&old[end..]);
+                        st.vault.undo.push("wikilink-complete", old, next.clone());
+                        let note_id = st
+                            .vault
+                            .active_note()
+                            .map(|n| n.id.clone())
+                            .unwrap_or_default();
+                        if let Some(note) = st.vault.active_note_mut() {
+                            note.update_content(next);
+                        }
+                        st.vault.update_backlinks_for_note(&note_id);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            ui.set_wikilink_popup_open(false);
+            if applied {
+                sync_vault_list(&ui, &state);
+                sync_active_note(&ui, &state, true);
+                schedule_debounced_auto_save(&ui, &state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_code_block(move |code| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            match st.clipboard.set_text(code.as_str()) {
+                Ok(()) => {
+                    push_toast(&mut st, ToastSeverity::Success, "Copied Code", "Code block copied to clipboard", "", "");
+                    ui.set_status_text("Copied code block to clipboard".into());
+                }
+                Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string(), "", ""),
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_insert_image_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let tokio_opt = state.borrow().tokio_handle.clone();
+            if let Some(handle) = tokio_opt {
+                let ui_weak2 = ui.as_weak();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Insert Image into Vault")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+                    .set_parent(&ui.window().window_handle());
+                handle.spawn(async move {
+                    if let Some(file) = dialog.pick_file().await {
+                        let path = file.path().to_path_buf();
+                        let bytes_res = tokio::task::spawn_blocking(move || {
+                            let ext = path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("png")
+                                .to_string();
+                            let alt = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("image")
+                                .to_string();
+                            std::fs::read(&path)
+                                .map(|b| (alt, ext, b))
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_weak2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_MD_STATE
+                                .with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            match bytes_res {
+                                Ok((alt, ext, bytes)) => {
+                                    insert_image_bytes_into_note(&ui, &st_rc, &alt, &ext, &bytes);
+                                }
+                                Err(err) => {
+                                    let mut st = st_rc.borrow_mut();
+                                    push_toast(&mut st, ToastSeverity::Error, "Insert Image Failed", err, "", "");
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_paste_image_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let rgba_res = state.borrow().clipboard.get_rgba_image();
+            match rgba_res {
+                Ok((w, h, rgba)) => match encode_rgba_to_png(w as u32, h as u32, &rgba) {
+                    Ok(png_bytes) => {
+                        insert_image_bytes_into_note(&ui, &state, "pasted", "png", &png_bytes);
+                    }
+                    Err(err) => {
+                        let mut st = state.borrow_mut();
+                        push_toast(&mut st, ToastSeverity::Error, "PNG Encode Error", err, "", "");
+                    }
+                },
+                Err(err) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(
+                        &mut st,
+                        ToastSeverity::Warning,
+                        "Paste Image",
+                        format!("No image in clipboard ({err})"),
+                        "",
+                        "",
+                    );
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_diff_modal_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let diff_opt = {
+                let st = state.borrow();
+                let disk = st.vault.read_active_disk_content();
+                let local = st.vault.active_note().map(|n| n.content.clone());
+                match (disk, local) {
+                    (Some(d), Some(l)) => Some(DiffModelState::compute(&d, &l)),
+                    _ => None,
+                }
+            };
+            if let Some(diff) = diff_opt {
+                let unified: Vec<UnifiedDiffItem> = diff
+                    .unified
+                    .into_iter()
+                    .map(|u| UnifiedDiffItem {
+                        old_line: u.old_line.into(),
+                        new_line: u.new_line.into(),
+                        kind: u.kind.as_str().into(),
+                        text: u.text.into(),
+                    })
+                    .collect();
+                let split: Vec<SplitDiffItem> = diff
+                    .split
+                    .into_iter()
+                    .map(|s| SplitDiffItem {
+                        left_no: s.left_no.into(),
+                        left_text: s.left_text.into(),
+                        left_kind: s.left_kind.as_str().into(),
+                        right_no: s.right_no.into(),
+                        right_text: s.right_text.into(),
+                        right_kind: s.right_kind.as_str().into(),
+                    })
+                    .collect();
+                {
+                    let st = state.borrow();
+                    st.diff_unified_model.set_vec(unified);
+                    st.diff_split_model.set_vec(split);
+                }
+                ui.set_diff_stats_text(
+                    format!("+{} / -{} lines", diff.added_count, diff.removed_count).into(),
+                );
+                ui.set_diff_modal_open(true);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_diff_modal(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_diff_modal_open(false);
+                ui.invoke_focus_root();
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_note_context_action(move |note_id, action| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            match action.as_str() {
+                "new" => ui.invoke_new_note_clicked(),
+                "rename" => {
+                    ui.invoke_note_selected(note_id);
+                    ui.set_rename_draft(ui.get_active_note_title());
+                    ui.set_rename_open(true);
+                }
+                "copy-path" => {
+                    let path_text = {
+                        let st = state.borrow();
+                        st.vault
+                            .notes
+                            .iter()
+                            .find(|n| n.id == note_id.as_str())
+                            .map(|n| {
+                                n.path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| format!("{}/{}", n.folder, n.title))
+                            })
+                    };
+                    if let Some(text) = path_text {
+                        let mut st = state.borrow_mut();
+                        let _ = st.clipboard.set_text(&text);
+                        push_toast(&mut st, ToastSeverity::Success, "Copied Path", text, "", "");
+                    }
+                }
+                "delete" => {
+                    ui.invoke_note_selected(note_id);
+                    ui.invoke_delete_note_clicked();
+                }
+                _ => {}
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_recent_vault(move |dir_str| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let path = PathBuf::from(dir_str.as_str());
+            if !path.exists() {
+                let mut st = state.borrow_mut();
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Warning,
+                    "Vault Not Found",
+                    format!("Recent vault directory not found: {}", path.display()),
+                    "",
+                    "",
+                );
+                return;
+            }
+            open_vault_dir(&ui, &state, path);
         });
     }
     {
@@ -1152,6 +1713,7 @@ fn open_vault_dir(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>, dir
                 let _ = save_settings_atomic(&st.settings_path, &st.settings);
             }
             ui.set_vault_search_query("".into());
+            sync_recent_vaults(state);
             sync_vault_list(ui, state);
             sync_active_note(ui, state, true);
             refresh_command_results(state, "");
@@ -1247,6 +1809,7 @@ fn sync_vault_list(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             dirty: r.dirty,
             selected: r.selected,
             meta: r.meta.into(),
+            snippet: r.snippet.into(),
         })
         .collect();
     st.note_model.set_vec(rows);
@@ -1373,6 +1936,7 @@ fn estimate_preview_y_px(blocks: &[crate::markdown::PreviewBlock], target_idx: u
             }
             PreviewBlockKind::TableHeader | PreviewBlockKind::TableRow => 34.0,
             PreviewBlockKind::ThematicBreak => 12.0,
+            PreviewBlockKind::Image => 180.0,
             PreviewBlockKind::Paragraph | PreviewBlockKind::ListItem | PreviewBlockKind::TaskItem => {
                 let wrapped = (blk.text.chars().count() / 56 + 1) as f32;
                 12.0 + wrapped * 18.0
@@ -1402,12 +1966,38 @@ fn sync_preview_blocks(state: &Rc<RefCell<ControllerState>>) {
                 },
                 _ => (StyledText::default(), false),
             };
+            let cells_rc = ModelRc::from(Rc::new(VecModel::from(
+                b.cells
+                    .iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            )));
+            let (image_source, has_image) = if b.kind == PreviewBlockKind::Image {
+                let candidate = PathBuf::from(&b.meta);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else if let Some(ref root) = st.vault.root_dir {
+                    root.join(&b.meta)
+                } else {
+                    candidate
+                };
+                match Image::load_from_path(&resolved) {
+                    Ok(img) => (img, true),
+                    Err(_) => (Image::default(), false),
+                }
+            } else {
+                (Image::default(), false)
+            };
             PreviewBlockView {
                 kind: b.kind.as_str().into(),
                 text: b.text.clone().into(),
                 styled_text,
                 has_styled,
                 meta: b.meta.clone().into(),
+                cells: cells_rc,
+                depth: b.depth as i32,
+                image_source,
+                has_image,
                 checked: b.checked,
                 task_ordinal: b.task_ordinal,
                 highlighted: hl == Some(b.block_index),
@@ -1415,6 +2005,175 @@ fn sync_preview_blocks(state: &Rc<RefCell<ControllerState>>) {
         })
         .collect();
     st.preview_model.set_vec(blocks);
+}
+
+fn sync_recent_vaults(state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let items: Vec<SharedString> = st
+        .settings
+        .recent_files
+        .iter()
+        .map(SharedString::from)
+        .collect();
+    st.recent_vaults_model.set_vec(items);
+}
+
+fn recompute_find_matches(ui: &MdStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let query = ui.get_find_query().to_string();
+    let status = {
+        let mut st = state.borrow_mut();
+        let mut found = Vec::new();
+        if !query.is_empty()
+            && let Some(note) = st.vault.active_note()
+        {
+            let content = &note.content;
+            let hay_lc = content.to_lowercase();
+            let q_lc = query.to_lowercase();
+            if hay_lc.len() == content.len() {
+                let mut offset = 0usize;
+                while let Some(pos) = hay_lc[offset..].find(&q_lc) {
+                    let abs = offset + pos;
+                    found.push((abs, abs + q_lc.len()));
+                    offset = abs + q_lc.len().max(1);
+                }
+            } else {
+                let mut offset = 0usize;
+                while let Some(pos) = content[offset..].find(&query) {
+                    let abs = offset + pos;
+                    found.push((abs, abs + query.len()));
+                    offset = abs + query.len().max(1);
+                }
+            }
+        }
+        st.find_matches = found;
+        st.find_cursor = 0;
+        if st.find_matches.is_empty() {
+            "0 / 0".to_string()
+        } else {
+            format!("1 / {}", st.find_matches.len())
+        }
+    };
+    ui.set_find_status_text(status.into());
+}
+
+fn detect_open_wikilink_prefix(old: &str, new: &str) -> Option<(usize, usize, String)> {
+    let ob = old.as_bytes();
+    let nb = new.as_bytes();
+    let mut prefix = 0usize;
+    let min_len = ob.len().min(nb.len());
+    while prefix < min_len && ob[prefix] == nb[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (min_len - prefix)
+        && ob[ob.len() - 1 - suffix] == nb[nb.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mut edit_end = nb.len().saturating_sub(suffix);
+    while edit_end < new.len() && !new.is_char_boundary(edit_end) {
+        edit_end += 1;
+    }
+    let before = &new[..edit_end];
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_slice = &before[line_start..];
+    let open_rel = line_slice.rfind("[[")?;
+    let after_open = &line_slice[open_rel + 2..];
+    if after_open.contains("]]") || after_open.contains('\n') {
+        return None;
+    }
+    Some((line_start + open_rel, edit_end, after_open.to_string()))
+}
+
+fn update_wikilink_autocomplete(
+    ui: &MdStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    detected: Option<(usize, usize, String)>,
+) {
+    let Some((start, end, prefix)) = detected else {
+        state.borrow_mut().wikilink_span = None;
+        ui.set_wikilink_popup_open(false);
+        return;
+    };
+    let q_lc = prefix.to_lowercase();
+    let cands: Vec<SharedString> = {
+        let mut st = state.borrow_mut();
+        st.wikilink_span = Some((start, end));
+        st.vault
+            .notes
+            .iter()
+            .filter(|n| q_lc.is_empty() || n.title.to_lowercase().contains(&q_lc))
+            .take(6)
+            .map(|n| SharedString::from(&n.title))
+            .collect()
+    };
+    let open = !cands.is_empty();
+    state.borrow().wikilink_candidates_model.set_vec(cands);
+    ui.set_wikilink_popup_open(open);
+}
+
+fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(buf)
+}
+
+fn insert_image_bytes_into_note(
+    ui: &MdStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    alt: &str,
+    ext: &str,
+    bytes: &[u8],
+) {
+    let save_res = state.borrow().vault.save_asset_bytes(ext, bytes);
+    match save_res {
+        Ok((rel_path, _full)) => {
+            {
+                let mut st = state.borrow_mut();
+                let old = st
+                    .vault
+                    .active_note()
+                    .map(|n| n.content.clone())
+                    .unwrap_or_default();
+                let mut next = old.clone();
+                if !next.ends_with('\n') && !next.is_empty() {
+                    next.push('\n');
+                }
+                next.push_str(&format!("\n![{alt}]({rel_path})\n"));
+                st.vault.undo.push("insert-image", old, next.clone());
+                let note_id = st
+                    .vault
+                    .active_note()
+                    .map(|n| n.id.clone())
+                    .unwrap_or_default();
+                if let Some(note) = st.vault.active_note_mut() {
+                    note.update_content(next);
+                }
+                st.vault.update_backlinks_for_note(&note_id);
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Success,
+                    "Image Inserted",
+                    format!("Saved to {rel_path}"),
+                    "",
+                    "",
+                );
+            }
+            sync_vault_list(ui, state);
+            sync_active_note(ui, state, true);
+            schedule_debounced_auto_save(ui, state);
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            push_toast(&mut st, ToastSeverity::Error, "Save Asset Failed", err, "", "");
+        }
+    }
 }
 
 fn refresh_command_results(state: &Rc<RefCell<ControllerState>>, query: &str) {

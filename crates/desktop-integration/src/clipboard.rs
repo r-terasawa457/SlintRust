@@ -27,6 +27,7 @@ pub trait ClipboardBackend: Send + Sync {
     fn get_text(&self) -> Result<String, ClipboardError>;
     fn set_text(&self, text: &str) -> Result<(), ClipboardError>;
     fn set_rgba_image(&self, width: usize, height: usize, bytes: &[u8]) -> Result<(), ClipboardError>;
+    fn get_rgba_image(&self) -> Result<(usize, usize, Vec<u8>), ClipboardError>;
 }
 
 /// Real OS clipboard using `arboard` (X11 + Wayland data-control on Linux, Win32 on Windows).
@@ -95,25 +96,33 @@ impl ClipboardBackend for SystemClipboard {
             })
         })
     }
+
+    fn get_rgba_image(&self) -> Result<(usize, usize, Vec<u8>), ClipboardError> {
+        self.with_clipboard(|cb| cb.get_image())
+            .map(|img| (img.width, img.height, img.bytes.into_owned()))
+    }
 }
 
 /// Deterministic in-memory clipboard for headless CI and UI tests.
 #[derive(Default)]
 pub struct MemoryClipboard {
     text: Mutex<String>,
-    last_image_dims: Mutex<Option<(usize, usize)>>,
+    last_image: Mutex<Option<(usize, usize, Vec<u8>)>>,
 }
 
 impl MemoryClipboard {
     pub fn new(initial_text: impl Into<String>) -> Self {
         Self {
             text: Mutex::new(initial_text.into()),
-            last_image_dims: Mutex::new(None),
+            last_image: Mutex::new(None),
         }
     }
 
     pub fn last_image_dimensions(&self) -> Option<(usize, usize)> {
-        self.last_image_dims.lock().ok().and_then(|g| *g)
+        self.last_image
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(w, h, _)| (*w, *h)))
     }
 }
 
@@ -146,11 +155,20 @@ impl ClipboardBackend for MemoryClipboard {
             ));
         }
         let mut g = self
-            .last_image_dims
+            .last_image
             .lock()
             .map_err(|_| ClipboardError::Unavailable("memory clipboard poisoned".to_string()))?;
-        *g = Some((width, height));
+        *g = Some((width, height, bytes.to_vec()));
         Ok(())
+    }
+
+    fn get_rgba_image(&self) -> Result<(usize, usize, Vec<u8>), ClipboardError> {
+        let g = self
+            .last_image
+            .lock()
+            .map_err(|_| ClipboardError::Unavailable("memory clipboard poisoned".to_string()))?;
+        g.clone()
+            .ok_or_else(|| ClipboardError::OperationFailed("no image in memory clipboard".to_string()))
     }
 }
 
@@ -168,6 +186,8 @@ mod tests {
         let rgba = vec![255u8; 4 * 4 * 4];
         cb.set_rgba_image(4, 4, &rgba).unwrap();
         assert_eq!(cb.last_image_dimensions(), Some((4, 4)));
+        let (w, h, got) = cb.get_rgba_image().unwrap();
+        assert_eq!((w, h, got.len()), (4, 4, 64));
         assert!(cb.set_rgba_image(4, 4, &[0u8; 3]).is_err());
     }
 

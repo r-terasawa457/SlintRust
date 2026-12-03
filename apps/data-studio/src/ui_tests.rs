@@ -516,3 +516,105 @@ fn ds_06_wave2a_grid_keyboard_nav_cell_inspector_sql_tabs_and_paging() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ds_07_wave3a_row_crud_type_inference_multifilter_schema_tree_and_history() {
+    let (ui, _ctrl, clip, dir) = setup_data_studio("ds07");
+
+    // 1. Expandable Schema Tree & identifier insertion
+    assert_eq!(ui.get_schema_tree_rows().row_count(), 4);
+    ui.invoke_schema_tree_toggled("orders".into());
+    tick();
+    assert_eq!(
+        ui.get_schema_tree_rows().row_count(),
+        10,
+        "expanding orders adds its 6 columns"
+    );
+    ui.invoke_schema_identifier_inserted("amount".into());
+    tick();
+    assert!(ui.get_sql_text().as_str().ends_with("amount"));
+
+    // 2. Row INSERT & DELETE with Undo
+    let rows_before = ui.get_grid_rows().row_count();
+    ui.invoke_insert_row_clicked();
+    tick();
+    assert_eq!(ui.get_grid_rows().row_count(), rows_before + 1);
+    assert!(ui.get_can_undo_edit());
+
+    // Copy newly inserted row as TSV via ContextMenu callback
+    ui.invoke_copy_row_requested(rows_before as i32);
+    tick();
+    assert!(clip.get_text().unwrap().contains('\t'));
+
+    // Undo insert removes the row
+    ui.invoke_undo_edit_clicked();
+    tick();
+    assert_eq!(ui.get_grid_rows().row_count(), rows_before);
+
+    // Delete row 0 & Undo restores it
+    ui.invoke_delete_row_clicked(0);
+    tick();
+    assert_eq!(ui.get_grid_rows().row_count(), rows_before - 1);
+    ui.invoke_undo_edit_clicked();
+    tick();
+    assert_eq!(ui.get_grid_rows().row_count(), rows_before);
+
+    // 3. Multi-column AND filter + independent histogram + median
+    ui.set_stats_column_index(4); // amount
+    ui.invoke_stats_column_changed(4);
+    tick();
+    assert!(
+        ui.get_stats_summary().as_str().contains("med "),
+        "histogram summary must include median: {}",
+        ui.get_stats_summary()
+    );
+
+    // Filter #1: amount >= 20000 (op index 6)
+    ui.set_filter_column_index(4);
+    ui.set_filter_op_index(6);
+    ui.set_filter_value("20000".into());
+    ui.invoke_apply_filter_clicked();
+    tick();
+    let after_f1 = ui.get_grid_rows().row_count();
+    assert!(after_f1 > 0 && after_f1 < rows_before);
+    assert_eq!(ui.get_active_filters().row_count(), 1);
+
+    // Filter #2 (AND): status != Shipped (op index 5)
+    ui.set_filter_column_index(5);
+    ui.set_filter_op_index(5);
+    ui.set_filter_value("Shipped".into());
+    ui.invoke_apply_filter_clicked();
+    tick();
+    let after_f2 = ui.get_grid_rows().row_count();
+    assert!(after_f2 <= after_f1);
+    assert_eq!(ui.get_active_filters().row_count(), 2);
+    // Independent stats column stays at 4 (amount)
+    assert_eq!(ui.get_stats_column_index(), 4);
+
+    // Remove filter #2
+    ui.invoke_remove_filter_clicked(1);
+    tick();
+    assert_eq!(ui.get_active_filters().row_count(), 1);
+    assert_eq!(ui.get_grid_rows().row_count(), after_f1);
+    ui.invoke_clear_filter_clicked();
+    tick();
+    assert_eq!(ui.get_grid_rows().row_count(), rows_before);
+
+    // 4. Query history load-only vs run separation & persistence
+    let hist_before = ui.get_query_history().row_count();
+    ui.invoke_history_item_clicked("SELECT 42 AS answer;".into());
+    tick();
+    assert_eq!(ui.get_sql_text().as_str(), "SELECT 42 AS answer;");
+    assert_eq!(
+        ui.get_query_history().row_count(),
+        hist_before,
+        "clicking history item must load SQL without executing"
+    );
+    ui.invoke_history_run_clicked("SELECT 42 AS answer;".into());
+    tick();
+    assert_eq!(ui.get_query_history().row_count(), hist_before + 1);
+    assert_eq!(ui.get_grid_rows().row_count(), 1);
+    assert!(dir.join("query-history.json").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -10,6 +10,8 @@ export component MiniBarChart inherits Rectangle {
     in property <string> title: "";
     in property <string> subtitle: "";
     in property <[BarChartItem]> bars;
+    in property <length> bar-spacing: 6px;
+    in property <length> chart-height: 112px;
 
     border-radius: UiTokens.radius-md;
     background: UiTokens.bg-elevated;
@@ -17,18 +19,18 @@ export component MiniBarChart inherits Rectangle {
     border-color: UiTokens.border;
 
     VerticalLayout {
-        padding: UiTokens.space-md;
-        spacing: UiTokens.space-sm;
+        padding: UiTokens.space-sm;
+        spacing: UiTokens.space-xs;
 
         VerticalLayout {
             spacing: 2px;
             Text { text: root.title; font-size: UiTokens.font-sm; font-weight: 700; color: UiTokens.text-primary; }
-            if root.subtitle != "": Text { text: root.subtitle; font-size: UiTokens.font-xs; color: UiTokens.text-muted; }
+            if root.subtitle != "": Text { text: root.subtitle; font-size: UiTokens.font-xs; color: UiTokens.text-muted; overflow: elide; }
         }
 
         HorizontalLayout {
-            height: 132px;
-            spacing: 12px;
+            height: root.chart-height;
+            spacing: root.bar-spacing;
             alignment: stretch;
 
             for bar in root.bars: VerticalLayout {
@@ -45,7 +47,7 @@ export component MiniBarChart inherits Rectangle {
                 }
 
                 Rectangle {
-                    height: max(8px, 84px * clamp(bar.ratio, 0.05, 1.0));
+                    height: max(8px, (root.chart-height - 36px) * clamp(bar.ratio, 0.05, 1.0));
                     border-radius: 4px;
                     background: UiTokens.accent;
                 }

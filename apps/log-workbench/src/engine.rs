@@ -69,6 +69,8 @@ pub struct LogFilterSpec {
     pub module_filter: Option<String>,
     pub query: String,
     pub exclude_query: String,
+    pub time_from: String,
+    pub time_to: String,
     pub use_regex: bool,
     pub case_sensitive: bool,
     pub bookmarks_only: bool,
@@ -81,6 +83,8 @@ impl Default for LogFilterSpec {
             module_filter: None,
             query: String::new(),
             exclude_query: String::new(),
+            time_from: String::new(),
+            time_to: String::new(),
             use_regex: true,
             case_sensitive: false,
             bookmarks_only: false,
@@ -287,6 +291,63 @@ fn text_matches_query(
     }
 }
 
+/// Check if a log timestamp falls within optional `[from, to]` bounds.
+/// Supports both `HH:MM:SS(.mmm)` and ISO-8601 (`YYYY-MM-DDTHH:MM:SS...`) formats gracefully.
+pub fn timestamp_in_range(ts: &str, from: &str, to: &str) -> bool {
+    let f = from.trim();
+    let t = to.trim();
+    if f.is_empty() && t.is_empty() {
+        return true;
+    }
+    let ts_trim = ts.trim();
+    if ts_trim.is_empty() {
+        return false;
+    }
+    let bound_is_tod = |b: &str| b.contains(':') && !b.contains('-') && !b.contains('T');
+    fn extract_tod(s: &str) -> &str {
+        let after_t = s.split_once('T').map(|(_, r)| r).unwrap_or(s);
+        let after_space = after_t.split_once(' ').map(|(_, r)| r).unwrap_or(after_t);
+        after_space
+            .trim_end_matches('Z')
+            .split_once('+')
+            .map(|(l, _)| l)
+            .unwrap_or(after_space.trim_end_matches('Z'))
+    }
+    let check_lower = |bound: &str| -> bool {
+        if bound.is_empty() {
+            return true;
+        }
+        let target = if bound_is_tod(bound) {
+            extract_tod(ts_trim)
+        } else {
+            ts_trim
+        };
+        if !target.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        target >= bound
+    };
+    let check_upper = |bound: &str| -> bool {
+        if bound.is_empty() {
+            return true;
+        }
+        let target = if bound_is_tod(bound) {
+            extract_tod(ts_trim)
+        } else {
+            ts_trim
+        };
+        if !target.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        // Prefix-friendly upper bound: e.g. "10:05" matches "10:05:59.999"
+        if target.starts_with(bound) {
+            return true;
+        }
+        target <= bound
+    };
+    check_lower(f) && check_upper(t)
+}
+
 /// Evaluate whether a single entry satisfies `filter` and optional compiled include/exclude regexes.
 pub fn entry_matches(
     entry: &ParsedLogEntry,
@@ -307,6 +368,9 @@ pub fn entry_matches(
         && !mod_f.is_empty()
         && !entry.module.eq_ignore_ascii_case(mod_f)
     {
+        return false;
+    }
+    if !timestamp_in_range(&entry.timestamp, &filter.time_from, &filter.time_to) {
         return false;
     }
     if !text_matches_query(entry, compiled_regex, query_cmp, filter.case_sensitive) {
@@ -689,6 +753,33 @@ impl LogTabSession {
         }
     }
 
+    /// Manually reload this file-backed tab from disk, refreshing `FileChangeDetector` and filters.
+    pub fn reload_from_disk(&mut self) -> Result<usize, String> {
+        let Some(path) = self.file_path.clone() else {
+            return Err("This tab is not backed by a file on disk".into());
+        };
+        let reloaded = Self::from_file(self.id.clone(), path)?;
+        let total = reloaded.entries.len();
+        self.entries = reloaded.entries;
+        self.detector = reloaded.detector;
+        self.warn_count = reloaded.warn_count;
+        self.error_count = reloaded.error_count;
+        let dummy_gen = AtomicU64::new(1);
+        let outcome = execute_search(
+            &self.entries,
+            &self.filter,
+            &self.bookmarks,
+            1,
+            &dummy_gen,
+        );
+        self.visible_indices = outcome.visible_indices;
+        self.regex_error = outcome.regex_error;
+        self.selected_visible_row = self
+            .selected_visible_row
+            .filter(|&r| r < self.visible_indices.len());
+        Ok(total)
+    }
+
     pub fn toggle_bookmark_on_visible(&mut self, visible_row: usize) -> Option<bool> {
         let &raw_idx = self.visible_indices.get(visible_row)?;
         let seq = self.entries.get(raw_idx)?.seq;
@@ -908,5 +999,36 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&csv_path);
+    }
+
+    #[test]
+    fn time_range_filter_and_manual_reload_from_disk() {
+        assert!(timestamp_in_range("10:05:12.000", "10:00", "10:10"));
+        assert!(!timestamp_in_range("09:59:59.999", "10:00", "10:10"));
+        assert!(timestamp_in_range("2026-12-03T10:05:12Z", "10:00", "10:10"));
+        assert!(!timestamp_in_range("L000001", "10:00", ""));
+
+        let path = temp_log_path("reload_time");
+        std::fs::write(
+            &path,
+            "10:00:00.000 [INFO] app: early\n10:05:00.000 [WARN] app: middle\n10:15:00.000 [ERROR] app: late\n",
+        )
+        .unwrap();
+        let mut tab = LogTabSession::from_file("rt1", path.clone()).unwrap();
+        tab.filter.time_from = "10:02".into();
+        tab.filter.time_to = "10:10".into();
+        let search_gen = AtomicU64::new(1);
+        let out = execute_search(&tab.entries, &tab.filter, &tab.bookmarks, 1, &search_gen);
+        assert_eq!(out.visible_indices.len(), 1);
+        assert_eq!(tab.entries[out.visible_indices[0]].message, "middle");
+
+        // Overwrite file on disk and call reload_from_disk
+        std::fs::write(&path, "10:06:00.000 [INFO] app: refreshed\n").unwrap();
+        let reloaded_cnt = tab.reload_from_disk().unwrap();
+        assert_eq!(reloaded_cnt, 1);
+        assert_eq!(tab.visible_indices.len(), 1);
+        assert_eq!(tab.entries[0].message, "refreshed");
+
+        let _ = std::fs::remove_file(&path);
     }
 }

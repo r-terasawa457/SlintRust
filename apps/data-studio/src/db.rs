@@ -10,14 +10,18 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use rusqlite::types::ValueRef;
+use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, InterruptHandle};
+use serde::{Deserialize, Serialize};
 use ui_kit::dynamic_table::{CellValue, ColumnTypeTag, DynamicColumnSpec, DynamicTableState};
 
 #[derive(Debug, Clone)]
 pub struct TableColumnInfo {
     pub name: String,
     pub decl_type: String,
+    pub notnull: bool,
+    pub dflt_value: Option<String>,
+    pub is_pk: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +40,7 @@ pub struct QueryExecutionResult {
     pub source_table: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryHistoryEntry {
     pub sql: String,
     pub elapsed_ms: f64,
@@ -251,6 +255,9 @@ pub fn introspect_schema(conn: &Connection) -> Result<Vec<TableSchemaInfo>, Stri
                 Ok(TableColumnInfo {
                     name: r.get::<_, String>(1)?,
                     decl_type: r.get::<_, String>(2)?,
+                    notnull: r.get::<_, i64>(3).unwrap_or(0) != 0,
+                    dflt_value: r.get::<_, Option<String>>(4).unwrap_or(None),
+                    is_pk: r.get::<_, i64>(5).unwrap_or(0) != 0,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -445,7 +452,215 @@ pub fn update_cell_in_sqlite(
     Ok(())
 }
 
-/// Import a CSV file directly into a new SQLite table (in-memory or active DB).
+/// Insert a new row with schema-aware defaults (handling `NOT NULL` columns cleanly)
+/// and return `(rowid, cells)` as stored by SQLite.
+pub fn insert_row_in_sqlite(
+    conn: &Connection,
+    table_name: &str,
+) -> Result<(i64, Vec<CellValue>), String> {
+    let safe_table = quote_ident(table_name);
+    let mut col_stmt = conn
+        .prepare(&format!("PRAGMA table_info({safe_table})"))
+        .map_err(|e| format!("テーブル情報取得エラー: {e}"))?;
+    let cols: Vec<TableColumnInfo> = col_stmt
+        .query_map([], |r| {
+            Ok(TableColumnInfo {
+                name: r.get::<_, String>(1)?,
+                decl_type: r.get::<_, String>(2)?,
+                notnull: r.get::<_, i64>(3).unwrap_or(0) != 0,
+                dflt_value: r.get::<_, Option<String>>(4).unwrap_or(None),
+                is_pk: r.get::<_, i64>(5).unwrap_or(0) != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if cols.is_empty() {
+        return Err("対象テーブルにカラムが存在しません".into());
+    }
+
+    let pk_count = cols.iter().filter(|c| c.is_pk).count();
+    let mut insert_cols = Vec::new();
+    let mut insert_vals: Vec<SqlValue> = Vec::new();
+
+    for c in &cols {
+        // Single INTEGER PRIMARY KEY is an alias for rowid: let SQLite auto-assign it.
+        if pk_count == 1 && c.is_pk && c.decl_type.eq_ignore_ascii_case("INTEGER") {
+            continue;
+        }
+        if c.notnull && c.dflt_value.is_none() {
+            let tag = ColumnTypeTag::from_sql_type(&c.decl_type);
+            let val = match tag {
+                ColumnTypeTag::Integer => SqlValue::Integer(0),
+                ColumnTypeTag::Real => SqlValue::Real(0.0),
+                ColumnTypeTag::Blob => SqlValue::Blob(Vec::new()),
+                ColumnTypeTag::Text | ColumnTypeTag::Any => SqlValue::Text(String::new()),
+            };
+            insert_cols.push(quote_ident(&c.name));
+            insert_vals.push(val);
+        }
+    }
+
+    if insert_cols.is_empty() {
+        conn.execute(&format!("INSERT INTO {safe_table} DEFAULT VALUES"), [])
+            .map_err(|e| format!("行の挿入に失敗しました: {e}"))?;
+    } else {
+        let placeholders = (1..=insert_cols.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO {safe_table} ({}) VALUES ({placeholders})",
+            insert_cols.join(", ")
+        );
+        conn.execute(&sql, rusqlite::params_from_iter(insert_vals.iter()))
+            .map_err(|e| format!("行の挿入に失敗しました: {e}"))?;
+    }
+
+    let rowid = conn.last_insert_rowid();
+    let select_sql = format!("SELECT * FROM {safe_table} WHERE rowid = ?1");
+    let mut stmt = conn.prepare(&select_sql).map_err(|e| e.to_string())?;
+    let col_count = stmt.column_count();
+    let row = stmt
+        .query_row([rowid], |r| {
+            let mut cells = Vec::with_capacity(col_count);
+            for i in 0..col_count {
+                cells.push(value_ref_to_cell(r.get_ref(i)?));
+            }
+            Ok(cells)
+        })
+        .map_err(|e| format!("挿入行の取得に失敗しました: {e}"))?;
+    Ok((rowid, row))
+}
+
+/// Delete a row by `rowid`.
+pub fn delete_row_in_sqlite(conn: &Connection, table_name: &str, rowid: i64) -> Result<(), String> {
+    let sql = format!("DELETE FROM {} WHERE rowid = ?1", quote_ident(table_name));
+    conn.execute(&sql, [rowid])
+        .map_err(|e| format!("行の削除に失敗しました: {e}"))?;
+    Ok(())
+}
+
+/// Re-insert a previously deleted row with its original `rowid` (for Undo).
+pub fn reinsert_row_in_sqlite(
+    conn: &Connection,
+    table_name: &str,
+    columns: &[DynamicColumnSpec],
+    rowid: i64,
+    values: &[CellValue],
+) -> Result<(), String> {
+    let safe_table = quote_ident(table_name);
+    let mut col_names = Vec::with_capacity(columns.len() + 1);
+    let mut params: Vec<SqlValue> = Vec::with_capacity(columns.len() + 1);
+    col_names.push("rowid".to_string());
+    params.push(SqlValue::Integer(rowid));
+
+    for (col, val) in columns.iter().zip(values.iter()) {
+        col_names.push(quote_ident(&col.name));
+        params.push(cell_value_to_sql(val));
+    }
+
+    let placeholders = (1..=params.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {safe_table} ({}) VALUES ({placeholders})",
+        col_names.join(", ")
+    );
+    conn.execute(&sql, rusqlite::params_from_iter(params.iter()))
+        .map_err(|e| format!("削除行の復元に失敗しました: {e}"))?;
+    Ok(())
+}
+
+fn cell_value_to_sql(v: &CellValue) -> SqlValue {
+    match v {
+        CellValue::Null => SqlValue::Null,
+        CellValue::Int(i) => SqlValue::Integer(*i),
+        CellValue::Float(f) => SqlValue::Real(*f),
+        CellValue::Text(s) => SqlValue::Text(s.clone()),
+        CellValue::Blob(b) => SqlValue::Blob(b.clone()),
+    }
+}
+
+/// Infer SQLite column affinities (`INTEGER`, `REAL`, `TEXT`) from up to 1,000 sampled rows.
+/// Empty strings / `"NULL"` tokens do not poison numeric columns; all-empty defaults to `TEXT`.
+pub fn infer_column_types_from_strings(
+    col_count: usize,
+    sample_rows: &[Vec<Option<String>>],
+) -> Vec<ColumnTypeTag> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Acc {
+        Empty,
+        Int,
+        Real,
+        Text,
+    }
+    let mut accs = vec![Acc::Empty; col_count];
+    for row in sample_rows.iter().take(1_000) {
+        for (i, acc) in accs.iter_mut().enumerate() {
+            if *acc == Acc::Text {
+                continue;
+            }
+            let Some(Some(raw)) = row.get(i) else {
+                continue;
+            };
+            let t = raw.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("NULL") {
+                continue;
+            }
+            if t.parse::<i64>().is_ok() {
+                if *acc == Acc::Empty {
+                    *acc = Acc::Int;
+                }
+            } else if let Ok(v) = t.parse::<f64>()
+                && v.is_finite()
+            {
+                *acc = Acc::Real;
+            } else {
+                *acc = Acc::Text;
+            }
+        }
+    }
+    accs.into_iter()
+        .map(|a| match a {
+            Acc::Int => ColumnTypeTag::Integer,
+            Acc::Real => ColumnTypeTag::Real,
+            Acc::Empty | Acc::Text => ColumnTypeTag::Text,
+        })
+        .collect()
+}
+
+fn sql_affinity_name(tag: ColumnTypeTag) -> &'static str {
+    match tag {
+        ColumnTypeTag::Integer => "INTEGER",
+        ColumnTypeTag::Real => "REAL",
+        ColumnTypeTag::Blob => "BLOB",
+        ColumnTypeTag::Text | ColumnTypeTag::Any => "TEXT",
+    }
+}
+
+fn string_to_inferred_sql_value(raw: &str, tag: ColumnTypeTag) -> SqlValue {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("NULL") {
+        return SqlValue::Null;
+    }
+    match tag {
+        ColumnTypeTag::Integer => t
+            .parse::<i64>()
+            .map(SqlValue::Integer)
+            .unwrap_or_else(|_| SqlValue::Text(raw.to_string())),
+        ColumnTypeTag::Real => t
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(SqlValue::Real)
+            .unwrap_or_else(|| SqlValue::Text(raw.to_string())),
+        _ => SqlValue::Text(raw.to_string()),
+    }
+}
+
+/// Import a CSV file directly into a new SQLite table using first-1,000-row type inference.
 pub fn import_csv_into_sqlite(
     conn: &Connection,
     csv_path: &Path,
@@ -474,10 +689,24 @@ pub fn import_csv_into_sqlite(
         return Err("CSV にカラムが存在しません".into());
     }
 
+    let mut sample_records: Vec<csv::StringRecord> = Vec::new();
+    let mut sample_strings: Vec<Vec<Option<String>>> = Vec::new();
+    let mut iter = rdr.records();
+    for rec_res in iter.by_ref().take(1_000) {
+        let rec = rec_res.map_err(|e| format!("CSV 行エラー: {e}"))?;
+        let row_opt: Vec<Option<String>> = (0..headers.len())
+            .map(|i| rec.get(i).map(|s| s.to_string()))
+            .collect();
+        sample_strings.push(row_opt);
+        sample_records.push(rec);
+    }
+
+    let inferred = infer_column_types_from_strings(headers.len(), &sample_strings);
     let safe_table = quote_ident(table_name);
     let col_defs = headers
         .iter()
-        .map(|h| format!("{} TEXT", quote_ident(h)))
+        .zip(inferred.iter())
+        .map(|(h, &tag)| format!("{} {}", quote_ident(h), sql_affinity_name(tag)))
         .collect::<Vec<_>>()
         .join(", ");
     conn.execute(&format!("DROP TABLE IF EXISTS {safe_table}"), [])
@@ -495,10 +724,18 @@ pub fn import_csv_into_sqlite(
     let mut count = 0usize;
     {
         let mut stmt = tx.prepare(&insert_sql).map_err(|e| e.to_string())?;
-        for rec in rdr.records() {
+        for rec in sample_records {
+            let values: Vec<SqlValue> = (0..headers.len())
+                .map(|i| string_to_inferred_sql_value(rec.get(i).unwrap_or(""), inferred[i]))
+                .collect();
+            stmt.execute(rusqlite::params_from_iter(values.iter()))
+                .map_err(|e| e.to_string())?;
+            count += 1;
+        }
+        for rec in iter {
             let rec = rec.map_err(|e| format!("CSV 行エラー: {e}"))?;
-            let values: Vec<String> = (0..headers.len())
-                .map(|i| rec.get(i).unwrap_or("").to_string())
+            let values: Vec<SqlValue> = (0..headers.len())
+                .map(|i| string_to_inferred_sql_value(rec.get(i).unwrap_or(""), inferred[i]))
                 .collect();
             stmt.execute(rusqlite::params_from_iter(values.iter()))
                 .map_err(|e| e.to_string())?;
@@ -509,7 +746,7 @@ pub fn import_csv_into_sqlite(
     Ok(count)
 }
 
-/// Import a JSON array of objects directly into a new SQLite table.
+/// Import a JSON array of objects directly into a new SQLite table with first-1,000-row type inference.
 pub fn import_json_into_sqlite(
     conn: &Connection,
     json_path: &Path,
@@ -539,10 +776,30 @@ pub fn import_json_into_sqlite(
         return Err("JSON オブジェクトにキーが見つかりません".into());
     }
 
+    let sample_strings: Vec<Vec<Option<String>>> = arr
+        .iter()
+        .take(1_000)
+        .map(|item| {
+            let obj = item.as_object();
+            keys.iter()
+                .map(|k| {
+                    obj.and_then(|m| m.get(k)).and_then(|v| match v {
+                        serde_json::Value::Null => None,
+                        serde_json::Value::String(s) => Some(s.clone()),
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        other => Some(other.to_string()),
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    let inferred = infer_column_types_from_strings(keys.len(), &sample_strings);
+
     let safe_table = quote_ident(table_name);
     let col_defs = keys
         .iter()
-        .map(|k| format!("{} TEXT", quote_ident(k)))
+        .zip(inferred.iter())
+        .map(|(k, &tag)| format!("{} {}", quote_ident(k), sql_affinity_name(tag)))
         .collect::<Vec<_>>()
         .join(", ");
     conn.execute(&format!("DROP TABLE IF EXISTS {safe_table}"), [])
@@ -562,14 +819,30 @@ pub fn import_json_into_sqlite(
         let mut stmt = tx.prepare(&insert_sql).map_err(|e| e.to_string())?;
         for item in arr {
             let obj = item.as_object();
-            let vals: Vec<Option<String>> = keys
+            let vals: Vec<SqlValue> = keys
                 .iter()
-                .map(|k| {
-                    obj.and_then(|m| m.get(k)).and_then(|v| match v {
-                        serde_json::Value::Null => None,
-                        serde_json::Value::String(s) => Some(s.clone()),
-                        other => Some(other.to_string()),
-                    })
+                .zip(inferred.iter())
+                .map(|(k, &tag)| {
+                    let Some(v) = obj.and_then(|m| m.get(k)) else {
+                        return SqlValue::Null;
+                    };
+                    match v {
+                        serde_json::Value::Null => SqlValue::Null,
+                        serde_json::Value::Number(n) => match tag {
+                            ColumnTypeTag::Integer => n
+                                .as_i64()
+                                .map(SqlValue::Integer)
+                                .or_else(|| n.as_f64().map(SqlValue::Real))
+                                .unwrap_or_else(|| SqlValue::Text(n.to_string())),
+                            ColumnTypeTag::Real => n
+                                .as_f64()
+                                .map(SqlValue::Real)
+                                .unwrap_or_else(|| SqlValue::Text(n.to_string())),
+                            _ => SqlValue::Text(n.to_string()),
+                        },
+                        serde_json::Value::String(s) => string_to_inferred_sql_value(s, tag),
+                        other => SqlValue::Text(other.to_string()),
+                    }
                 })
                 .collect();
             stmt.execute(rusqlite::params_from_iter(vals.iter()))
@@ -579,6 +852,31 @@ pub fn import_json_into_sqlite(
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(count)
+}
+
+/// Load persisted SQL query history (JSON array, up to 50 entries).
+pub fn load_query_history(path: &Path) -> Vec<QueryHistoryEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<QueryHistoryEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    entries.truncate(50);
+    entries
+}
+
+/// Atomically persist SQL query history to disk.
+pub fn save_query_history_atomic(path: &Path, entries: &[QueryHistoryEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let slice = &entries[..entries.len().min(50)];
+    let json = serde_json::to_string_pretty(slice).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn export_table_to_csv(table: &DynamicTableState, out_path: &Path) -> Result<usize, String> {
@@ -748,5 +1046,80 @@ mod tests {
 
         let _ = std::fs::remove_file(&csv_path);
         let _ = std::fs::remove_file(&json_path);
+    }
+
+    #[test]
+    fn csv_json_type_inference_and_row_insert_delete_reinsert() {
+        let conn = open_sample_database().unwrap();
+
+        // 1. Insert -> Delete -> Reinsert on `orders` (has NOT NULL columns)
+        let before_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+            .unwrap();
+        let (new_rowid, new_cells) = insert_row_in_sqlite(&conn, "orders").unwrap();
+        assert!(new_rowid > 0);
+        assert_eq!(new_cells.len(), 6);
+        let after_ins: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after_ins, before_cnt + 1);
+
+        delete_row_in_sqlite(&conn, "orders", new_rowid).unwrap();
+        let after_del: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after_del, before_cnt);
+
+        let loaded = query_table_with_rowid(&conn, "orders", 1).unwrap();
+        reinsert_row_in_sqlite(&conn, "orders", &loaded.columns, new_rowid, &new_cells).unwrap();
+        let after_reins: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after_reins, before_cnt + 1);
+
+        // 2. CSV type inference (int, int+real widening, empty/NULL not poisoning, text)
+        let csv_path = temp_path("infer", "csv");
+        std::fs::write(
+            &csv_path,
+            "id,score,label,empty_col\n1,10,alpha,\n2,2.5,beta,NULL\n10,,gamma,\n",
+        )
+        .unwrap();
+        let rows_in = import_csv_into_sqlite(&conn, &csv_path, "typed_csv").unwrap();
+        assert_eq!(rows_in, 3);
+        let sorted = execute_sql_query(&conn, "SELECT id, score FROM typed_csv ORDER BY id DESC").unwrap();
+        // Numeric ORDER BY: 10 > 2 > 1 (not lexicographical "2" > "10"!)
+        assert_eq!(sorted.rows[0][0], CellValue::Int(10));
+        assert_eq!(sorted.rows[1][0], CellValue::Int(2));
+        assert_eq!(sorted.rows[1][1], CellValue::Float(2.5));
+
+        // 3. JSON type inference
+        let json_path = temp_path("infer", "json");
+        std::fs::write(
+            &json_path,
+            r#"[{"id": 100, "ratio": 1.25, "name": "東京"}, {"id": 20, "ratio": null, "name": "大阪"}]"#,
+        )
+        .unwrap();
+        assert_eq!(import_json_into_sqlite(&conn, &json_path, "typed_json").unwrap(), 2);
+        let jres = execute_sql_query(&conn, "SELECT id, ratio FROM typed_json ORDER BY id ASC").unwrap();
+        assert_eq!(jres.rows[0][0], CellValue::Int(20));
+        assert_eq!(jres.rows[1][0], CellValue::Int(100));
+        assert_eq!(jres.rows[1][1], CellValue::Float(1.25));
+
+        // 4. Query history persistence roundtrip
+        let hist_path = temp_path("history", "json");
+        let entries = vec![QueryHistoryEntry {
+            sql: "SELECT 1".into(),
+            elapsed_ms: 0.4,
+            row_count: 1,
+            error: None,
+        }];
+        save_query_history_atomic(&hist_path, &entries).unwrap();
+        let reloaded = load_query_history(&hist_path);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].sql, "SELECT 1");
+
+        let _ = std::fs::remove_file(&csv_path);
+        let _ = std::fs::remove_file(&json_path);
+        let _ = std::fs::remove_file(&hist_path);
     }
 }

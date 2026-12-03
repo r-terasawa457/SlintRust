@@ -4,14 +4,17 @@ import {
     CommandPalette,
     CommandPaletteItem,
     ConfirmDialog,
+    DiffViewer,
     InfoBar,
     SegmentedControl,
     ShortcutOverlay,
     ShortcutRowItem,
+    SplitDiffItem,
     StatusBar,
     ToastItemData,
     ToastOverlay,
     UiTokens,
+    UnifiedDiffItem,
     VerticalSplitHandle,
 } from "@ui-kit";
 
@@ -27,6 +30,7 @@ export struct NoteListItem {
     dirty: bool,
     selected: bool,
     meta: string,
+    snippet: string,
 }
 
 export struct FrontmatterItem {
@@ -35,11 +39,15 @@ export struct FrontmatterItem {
 }
 
 export struct PreviewBlockView {
-    kind: string, // h1 | h2 | h3 | p | code | quote | list | task | thead | trow | hr
+    kind: string, // h1 | h2 | h3 | p | code | quote | list | task | thead | trow | hr | image
     text: string,
     styled-text: styled-text,
     has-styled: bool,
     meta: string,
+    cells: [string],
+    depth: int,
+    image-source: image,
+    has-image: bool,
     checked: bool,
     task-ordinal: int,
     highlighted: bool,
@@ -57,6 +65,35 @@ export struct BacklinkItemView {
     snippet: string,
 }
 
+component FormatChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 22px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.active ? UiTokens.accent : UiTokens.border;
+    background: root.active ? UiTokens.accent : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: 600;
+            color: root.active ? UiTokens.accent-fg : UiTokens.text-primary;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component MdStudioWindow inherits Window {
     out property <string> localized-app-title: @tr("SlintRust Markdown Studio");
     title: root.localized-app-title;
@@ -72,19 +109,39 @@ export component MdStudioWindow inherits Window {
     in property <string> theme-label: "System";
     in property <string> status-text: "Ready";
     in-out property <bool> sidebar-open: true;
-    in property <bool> right-panel-open: true;
+    in-out property <bool> right-panel-open: true;
     in-out property <int> view-mode: 1; // 0=Edit, 1=Split, 2=Preview
     changed view-mode => {
-        if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+        if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open && !root.diff-modal-open {
             root-scope.focus();
         }
     }
+    in-out property <bool> sync-scroll-enabled: true;
+    in-out property <length> editor-scroll-y: 0px;
     in-out property <length> preview-scroll-y: 0px;
 
     // Vault notes & search
     in-out property <string> vault-search-query: "";
     in property <[NoteListItem]> note-items;
     in property <string> vault-label: "Sample Vault";
+    in property <[string]> recent-vaults;
+
+    // In-note Find & Replace
+    in-out property <bool> find-bar-open: false;
+    in-out property <bool> replace-bar-open: false;
+    in-out property <string> find-query: "";
+    in-out property <string> replace-query: "";
+    in property <string> find-status-text: "";
+
+    // Wikilink autocomplete popup
+    in-out property <bool> wikilink-popup-open: false;
+    in property <[string]> wikilink-candidates;
+
+    // External Conflict DiffViewer Modal
+    in-out property <bool> diff-modal-open: false;
+    in property <[UnifiedDiffItem]> diff-unified-lines;
+    in property <[SplitDiffItem]> diff-split-rows;
+    in property <string> diff-stats-text: "";
 
     // Active note editor & preview
     in property <string> active-note-title: "";
@@ -144,6 +201,21 @@ export component MdStudioWindow inherits Window {
     callback backlink-clicked(string);
     callback reload-from-disk-clicked();
     callback keep-local-overwrite-clicked();
+    callback open-diff-modal-clicked();
+    callback close-diff-modal();
+    callback editor-scrolled(length, length, length);
+    callback find-query-changed(string);
+    callback find-step(int);
+    callback replace-one-clicked();
+    callback replace-all-clicked();
+    callback close-find-bar();
+    callback tag-clicked(string);
+    callback wikilink-candidate-selected(string);
+    callback copy-code-block(string);
+    callback insert-image-clicked();
+    callback paste-image-clicked();
+    callback note-context-action(string, string);
+    callback open-recent-vault(string);
 
     callback open-command-palette();
     callback open-shortcuts();
@@ -195,6 +267,10 @@ export component MdStudioWindow inherits Window {
         root.preview-scroll-y = -max(0px, y);
     }
 
+    public function scroll-editor-to-y(y: length) {
+        root.editor-scroll-y = -max(0px, y);
+    }
+
     // Wall 5 solution: Strict IME-safe shortcut routing!
     // Only intercept Ctrl+... chords here; NEVER intercept bare keys or Enter/Escape
     // while TextEdit has focus so Japanese IME conversion commit/cancel works cleanly.
@@ -211,12 +287,28 @@ export component MdStudioWindow inherits Window {
                 }
                 return accept;
             }
-            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open) {
+            if ev.text == Key.Escape && (root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open || root.diff-modal-open || root.find-bar-open || root.wikilink-popup-open) {
                 root.dismiss-overlays();
                 return accept;
             }
-            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open {
+            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.delete-confirm-open || root.about-open || root.diff-modal-open {
                 return reject;
+            }
+            if ev.modifiers.control && (ev.text == "f" || ev.text == "F") {
+                root.find-bar-open = true;
+                root.replace-bar-open = false;
+                if root.view-mode == 2 {
+                    root.view-mode = 1;
+                }
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "h" || ev.text == "H") {
+                root.find-bar-open = true;
+                root.replace-bar-open = true;
+                if root.view-mode == 2 {
+                    root.view-mode = 1;
+                }
+                return accept;
             }
             if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
                 root.save-note-clicked();
@@ -228,6 +320,10 @@ export component MdStudioWindow inherits Window {
             }
             if ev.modifiers.control && (ev.text == "i" || ev.text == "I") {
                 root.format-snippet-requested("italic");
+                return accept;
+            }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "\\" || ev.text == "|") {
+                root.right-panel-open = !root.right-panel-open;
                 return accept;
             }
             if ev.modifiers.control && ev.text == "\\" {
@@ -318,6 +414,16 @@ export component MdStudioWindow inherits Window {
                             options: ["Edit", "Split", "Preview"];
                             selected-index <=> root.view-mode;
                         }
+                        FormatChip {
+                            label: root.sync-scroll-enabled ? "Sync" : "NoSync";
+                            active: root.sync-scroll-enabled;
+                            clicked => { root.sync-scroll-enabled = !root.sync-scroll-enabled; }
+                        }
+                        FormatChip {
+                            label: root.right-panel-open ? "Panel ▸" : "Panel ◂";
+                            active: root.right-panel-open;
+                            clicked => { root.right-panel-open = !root.right-panel-open; }
+                        }
                         Button {
                             text: "JA";
                             primary: root.current-language == "ja";
@@ -366,6 +472,10 @@ export component MdStudioWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 6px;
+                        Button {
+                            text: "Compare Diff";
+                            clicked => { root.open-diff-modal-clicked(); }
+                        }
                         Button {
                             text: @tr("Reload from Disk");
                             clicked => { root.reload-from-disk-clicked(); }
@@ -452,74 +562,139 @@ export component MdStudioWindow inherits Window {
                         ListView {
                             vertical-stretch: 1;
                             for note in root.note-items: Rectangle {
-                                height: note.is-folder ? 28px : 44px;
+                                height: note.is-folder ? 28px : (note.snippet != "" ? 58px : 44px);
                                 border-radius: UiTokens.radius-sm;
                                 background: note.selected ? UiTokens.bg-selected : (nta.has-hover ? UiTokens.bg-hover : transparent);
                                 accessible-role: AccessibleRole.list-item;
                                 accessible-label: note.title;
 
-                                nta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        if note.is-folder {
-                                            root.toggle-folder(note.id);
-                                        } else {
-                                            root.note-selected(note.id);
+                                ContextMenuArea {
+                                    width: 100%;
+                                    height: 100%;
+
+                                    Menu {
+                                        MenuItem {
+                                            title: "New Note";
+                                            activated => { root.note-context-action(note.id, "new"); }
+                                        }
+                                        if !note.is-folder: MenuItem {
+                                            title: "Rename Note";
+                                            activated => { root.note-context-action(note.id, "rename"); }
+                                        }
+                                        if !note.is-folder: MenuItem {
+                                            title: "Copy Path";
+                                            activated => { root.note-context-action(note.id, "copy-path"); }
+                                        }
+                                        if !note.is-folder: MenuSeparator {}
+                                        if !note.is-folder: MenuItem {
+                                            title: "Delete Note";
+                                            activated => { root.note-context-action(note.id, "delete"); }
                                         }
                                     }
-                                }
 
-                                if note.is-folder: HorizontalLayout {
-                                    padding-left: 6px + note.depth * 12px;
-                                    padding-right: 8px;
-                                    spacing: 6px;
-                                    Text {
-                                        text: note.expanded ? "▾" : "▸";
-                                        font-size: 11px;
-                                        color: UiTokens.text-muted;
-                                        vertical-alignment: center;
+                                    nta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if note.is-folder {
+                                                root.toggle-folder(note.id);
+                                            } else {
+                                                root.note-selected(note.id);
+                                            }
+                                        }
                                     }
-                                    Text {
-                                        text: note.title;
-                                        font-size: UiTokens.font-xs;
-                                        font-weight: 700;
-                                        color: UiTokens.text-secondary;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
 
-                                if !note.is-folder: VerticalLayout {
-                                    padding-left: 8px + note.depth * 12px;
-                                    padding-right: 8px;
-                                    alignment: center;
-                                    spacing: 2px;
-
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        if note.dirty: Text {
-                                            text: "•";
-                                            font-size: 14px;
-                                            font-weight: 700;
-                                            color: UiTokens.badge-warn-fg;
+                                    if note.is-folder: HorizontalLayout {
+                                        padding-left: 6px + note.depth * 12px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: note.expanded ? "▾" : "▸";
+                                            font-size: 11px;
+                                            color: UiTokens.text-muted;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: note.title;
-                                            font-size: UiTokens.font-sm;
-                                            font-weight: note.selected ? 700 : 500;
-                                            color: UiTokens.text-primary;
+                                            font-size: UiTokens.font-xs;
+                                            font-weight: 700;
+                                            color: UiTokens.text-secondary;
+                                            vertical-alignment: center;
                                             overflow: elide;
                                             horizontal-stretch: 1;
-                                            vertical-alignment: center;
                                         }
                                     }
 
+                                    if !note.is-folder: VerticalLayout {
+                                        padding-left: 8px + note.depth * 12px;
+                                        padding-right: 8px;
+                                        alignment: center;
+                                        spacing: 2px;
+
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            if note.dirty: Text {
+                                                text: "•";
+                                                font-size: 14px;
+                                                font-weight: 700;
+                                                color: UiTokens.badge-warn-fg;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: note.title;
+                                                font-size: UiTokens.font-sm;
+                                                font-weight: note.selected ? 700 : 500;
+                                                color: UiTokens.text-primary;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: note.folder + (note.meta != "" ? "  ·  " + note.meta : "");
+                                            font-size: 10px;
+                                            color: UiTokens.text-muted;
+                                            overflow: elide;
+                                        }
+
+                                        if note.snippet != "": Text {
+                                            text: note.snippet;
+                                            font-size: 10px;
+                                            color: UiTokens.accent;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.recent-vaults.length > 0: Rectangle { height: 1px; background: UiTokens.border-subtle; }
+                        if root.recent-vaults.length > 0: Text {
+                            text: "Recent Vaults";
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+                        if root.recent-vaults.length > 0: VerticalLayout {
+                            spacing: 2px;
+                            for rv in root.recent-vaults: Rectangle {
+                                height: 22px;
+                                border-radius: 3px;
+                                background: rvta.has-hover ? UiTokens.bg-hover : transparent;
+                                rvta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-recent-vault(rv); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
                                     Text {
-                                        text: note.folder + (note.meta != "" ? "  ·  " + note.meta : "");
+                                        text: rv;
                                         font-size: 10px;
-                                        color: UiTokens.text-muted;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
                                         overflow: elide;
                                     }
                                 }
@@ -582,24 +757,117 @@ export component MdStudioWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: 6px;
                                     padding-right: 6px;
+                                    padding-top: 3px;
+                                    padding-bottom: 3px;
                                     spacing: 4px;
                                     alignment: start;
-                                    Button { text: "H1"; clicked => { root.format-snippet-requested("h1"); } }
-                                    Button { text: "H2"; clicked => { root.format-snippet-requested("h2"); } }
-                                    Button { text: "B"; clicked => { root.format-snippet-requested("bold"); } }
-                                    Button { text: "I"; clicked => { root.format-snippet-requested("italic"); } }
-                                    Button { text: "Code"; clicked => { root.format-snippet-requested("code"); } }
-                                    Button { text: "List"; clicked => { root.format-snippet-requested("list"); } }
-                                    Button { text: "Task"; clicked => { root.format-snippet-requested("task"); } }
-                                    Button { text: "Link"; clicked => { root.format-snippet-requested("link"); } }
-                                    Button { text: "Wiki"; clicked => { root.format-snippet-requested("wiki"); } }
+                                    FormatChip { label: "H1"; clicked => { root.format-snippet-requested("h1"); } }
+                                    FormatChip { label: "H2"; clicked => { root.format-snippet-requested("h2"); } }
+                                    FormatChip { label: "B"; clicked => { root.format-snippet-requested("bold"); } }
+                                    FormatChip { label: "I"; clicked => { root.format-snippet-requested("italic"); } }
+                                    FormatChip { label: "Code"; clicked => { root.format-snippet-requested("code"); } }
+                                    FormatChip { label: "List"; clicked => { root.format-snippet-requested("list"); } }
+                                    FormatChip { label: "Task"; clicked => { root.format-snippet-requested("task"); } }
+                                    FormatChip { label: "Link"; clicked => { root.format-snippet-requested("link"); } }
+                                    FormatChip { label: "Wiki"; clicked => { root.format-snippet-requested("wiki"); } }
+                                    FormatChip { label: "Img"; clicked => { root.insert-image-clicked(); } }
+                                    FormatChip { label: "Paste"; clicked => { root.paste-image-clicked(); } }
+                                }
+                            }
+
+                            // In-Note Find & Replace Bar (Ctrl+F / Ctrl+H)
+                            if root.find-bar-open: Rectangle {
+                                background: UiTokens.bg-surface-alt;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        find-input := LineEdit {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            placeholder-text: "Find in note...";
+                                            text <=> root.find-query;
+                                            edited(q) => { root.find-query-changed(q); }
+                                            accepted => { root.find-step(1); }
+                                        }
+                                        Text {
+                                            text: root.find-status-text;
+                                            font-size: 10px;
+                                            color: UiTokens.accent;
+                                            vertical-alignment: center;
+                                        }
+                                        Button { text: "◀"; clicked => { root.find-step(-1); } }
+                                        Button { text: "▶"; clicked => { root.find-step(1); } }
+                                        Button {
+                                            text: "×";
+                                            clicked => { root.close-find-bar(); }
+                                        }
+                                    }
+                                    if root.replace-bar-open: HorizontalLayout {
+                                        spacing: 4px;
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            height: 26px;
+                                            placeholder-text: "Replace with...";
+                                            text <=> root.replace-query;
+                                        }
+                                        Button { text: "Replace"; clicked => { root.replace-one-clicked(); } }
+                                        Button { text: "All"; clicked => { root.replace-all-clicked(); } }
+                                    }
+                                }
+                            }
+
+                            // [[ Wikilink Autocomplete Popup
+                            if root.wikilink-popup-open && root.wikilink-candidates.length > 0: Rectangle {
+                                background: UiTokens.bg-surface;
+                                border-width: 1px;
+                                border-color: UiTokens.accent;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: "[[ Link:";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: UiTokens.accent;
+                                        vertical-alignment: center;
+                                    }
+                                    for cand in root.wikilink-candidates: Rectangle {
+                                        height: 22px;
+                                        border-radius: 4px;
+                                        background: wcta.has-hover ? UiTokens.accent : UiTokens.bg-elevated;
+                                        border-width: 1px;
+                                        border-color: UiTokens.border;
+                                        wcta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.wikilink-candidate-selected(cand); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text {
+                                                text: cand;
+                                                font-size: 11px;
+                                                color: wcta.has-hover ? UiTokens.accent-fg : UiTokens.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
                             editor-input := CodeTextEdit {
                                 vertical-stretch: 1;
                                 text <=> root.editor-text;
+                                content-y <=> root.editor-scroll-y;
                                 edited(t) => { root.editor-text-changed(t); }
+                                scroll-changed(y) => {
+                                    root.editor-scrolled(y, self.total-content-height, self.viewport-height);
+                                }
                             }
                         }
                     }
@@ -770,11 +1038,19 @@ export component MdStudioWindow inherits Window {
                                             VerticalLayout {
                                                 padding: 8px;
                                                 spacing: 4px;
-                                                Text {
-                                                    text: blk.meta;
-                                                    font-size: 10px;
-                                                    font-weight: 700;
-                                                    color: UiTokens.accent;
+                                                HorizontalLayout {
+                                                    alignment: space-between;
+                                                    Text {
+                                                        text: blk.meta;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        color: UiTokens.accent;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Button {
+                                                        text: "Copy";
+                                                        clicked => { root.copy-code-block(blk.text); }
+                                                    }
                                                 }
                                                 Text {
                                                     text: blk.text;
@@ -787,9 +1063,10 @@ export component MdStudioWindow inherits Window {
                                         }
 
                                         if blk.kind == "list": HorizontalLayout {
+                                            padding-left: blk.depth * 18px;
                                             spacing: 8px;
                                             Text {
-                                                text: "•";
+                                                text: blk.meta != "" ? blk.meta : "•";
                                                 font-size: UiTokens.font-sm;
                                                 font-weight: 700;
                                                 color: UiTokens.accent;
@@ -812,6 +1089,7 @@ export component MdStudioWindow inherits Window {
                                         }
 
                                         if blk.kind == "task": HorizontalLayout {
+                                            padding-left: blk.depth * 18px;
                                             spacing: 8px;
                                             Rectangle {
                                                 width: 18px;
@@ -850,13 +1128,21 @@ export component MdStudioWindow inherits Window {
                                             border-width: 1px;
                                             border-color: UiTokens.border;
                                             HorizontalLayout {
-                                                padding: 6px;
-                                                Text {
-                                                    text: blk.text;
-                                                    font-size: UiTokens.font-xs;
-                                                    font-weight: 700;
-                                                    color: UiTokens.text-primary;
-                                                    wrap: word-wrap;
+                                                spacing: 0px;
+                                                for cell in blk.cells: Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    border-width: 1px;
+                                                    border-color: UiTokens.border-subtle;
+                                                    HorizontalLayout {
+                                                        padding: 6px;
+                                                        Text {
+                                                            text: cell;
+                                                            font-size: UiTokens.font-xs;
+                                                            font-weight: 700;
+                                                            color: UiTokens.text-primary;
+                                                            wrap: word-wrap;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -866,13 +1152,36 @@ export component MdStudioWindow inherits Window {
                                             border-width: 1px;
                                             border-color: UiTokens.border-subtle;
                                             HorizontalLayout {
-                                                padding: 6px;
-                                                Text {
-                                                    text: blk.text;
-                                                    font-size: UiTokens.font-xs;
-                                                    color: UiTokens.text-secondary;
-                                                    wrap: word-wrap;
+                                                spacing: 0px;
+                                                for cell in blk.cells: Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    border-width: 1px;
+                                                    border-color: UiTokens.border-subtle;
+                                                    HorizontalLayout {
+                                                        padding: 6px;
+                                                        Text {
+                                                            text: cell;
+                                                            font-size: UiTokens.font-xs;
+                                                            color: UiTokens.text-secondary;
+                                                            wrap: word-wrap;
+                                                        }
+                                                    }
                                                 }
+                                            }
+                                        }
+
+                                        if blk.kind == "image": VerticalLayout {
+                                            spacing: 4px;
+                                            if blk.has-image: Image {
+                                                source: blk.image-source;
+                                                image-fit: contain;
+                                                max-height: 260px;
+                                            }
+                                            Text {
+                                                text: "🖼 " + blk.text + " (" + blk.meta + ")";
+                                                font-size: 10px;
+                                                color: UiTokens.text-muted;
+                                                wrap: word-wrap;
                                             }
                                         }
 
@@ -995,7 +1304,11 @@ export component MdStudioWindow inherits Window {
                             for tag in root.active-tags: Rectangle {
                                 height: 22px;
                                 border-radius: 11px;
-                                background: UiTokens.badge-info-bg;
+                                background: tag-ta.has-hover ? UiTokens.accent : UiTokens.badge-info-bg;
+                                tag-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.tag-clicked(tag); }
+                                }
                                 HorizontalLayout {
                                     padding-left: 8px;
                                     padding-right: 8px;
@@ -1003,7 +1316,7 @@ export component MdStudioWindow inherits Window {
                                         text: "#" + tag;
                                         font-size: 10px;
                                         font-weight: 700;
-                                        color: UiTokens.badge-info-fg;
+                                        color: tag-ta.has-hover ? UiTokens.accent-fg : UiTokens.badge-info-fg;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -1130,6 +1443,76 @@ export component MdStudioWindow inherits Window {
             open: root.shortcut-overlay-open;
             items: root.shortcut-items;
             dismissed => { root.dismiss-overlays(); }
+        }
+
+        // External Conflict DiffViewer Modal
+        if root.diff-modal-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: UiTokens.scrim;
+
+            TouchArea {
+                clicked => { root.close-diff-modal(); }
+            }
+
+            Rectangle {
+                width: min(920px, root.width - 80px);
+                height: min(580px, root.height - 80px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: UiTokens.radius-lg;
+                background: UiTokens.bg-elevated;
+                border-width: 1px;
+                border-color: UiTokens.border;
+                clip: true;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: UiTokens.space-md;
+                    spacing: UiTokens.space-sm;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "External Conflict Diff — Disk vs Local";
+                            font-size: UiTokens.font-md;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: @tr("Reload from Disk");
+                                clicked => {
+                                    root.close-diff-modal();
+                                    root.reload-from-disk-clicked();
+                                }
+                            }
+                            Button {
+                                text: @tr("Keep Local & Overwrite");
+                                primary: true;
+                                clicked => {
+                                    root.close-diff-modal();
+                                    root.keep-local-overwrite-clicked();
+                                }
+                            }
+                            Button {
+                                text: "×";
+                                clicked => { root.close-diff-modal(); }
+                            }
+                        }
+                    }
+
+                    DiffViewer {
+                        vertical-stretch: 1;
+                        unified-lines: root.diff-unified-lines;
+                        split-rows: root.diff-split-rows;
+                        stats-text: root.diff-stats-text;
+                    }
+                }
+            }
         }
 
         // Unsaved Changes Close Confirmation Dialog
