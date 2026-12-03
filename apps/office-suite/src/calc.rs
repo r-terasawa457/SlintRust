@@ -106,9 +106,53 @@ impl CellValue {
 pub enum NumberFormat {
     #[default]
     General,
+    Comma,
     Currency,
     Percent,
     Fixed2,
+}
+
+fn format_int_commas(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_float_commas(n: f64, decimals: usize) -> String {
+    if !n.is_finite() {
+        return n.to_string();
+    }
+    let formatted = format!("{:.*}", decimals, n.abs());
+    let mut parts = formatted.split('.');
+    let int_part = parts.next().unwrap_or("0");
+    let frac_part = parts.next();
+    let mut out = String::with_capacity(formatted.len() + int_part.len() / 3 + 2);
+    if n < 0.0 && formatted != "0" && formatted != "0.00" {
+        out.push('-');
+    }
+    let len = int_part.len();
+    for (i, ch) in int_part.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if let Some(f) = frac_part {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,21 +189,31 @@ impl SheetCell {
                         format!("{n:.2}")
                     }
                 }
-                NumberFormat::Currency => format!("¥{:.0}", n),
+                NumberFormat::Comma => {
+                    if (n - n.round()).abs() < 1e-9 && n.abs() < 1e12 {
+                        format_int_commas(n.round() as i64)
+                    } else {
+                        format_float_commas(*n, 2)
+                    }
+                }
+                NumberFormat::Currency => format!("¥{}", format_int_commas(n.round() as i64)),
                 NumberFormat::Percent => format!("{:.1}%", n * 100.0),
-                NumberFormat::Fixed2 => format!("{n:.2}"),
+                NumberFormat::Fixed2 => format_float_commas(*n, 2),
             },
         }
     }
 }
 
-/// 2D spreadsheet with topological dependency recalculation.
+/// 2D spreadsheet with reverse-dependency incremental recalculation.
 #[derive(Debug, Clone)]
 pub struct CalcSheet {
     pub name: String,
     pub rows: usize,
     pub cols: usize,
     pub cells: HashMap<CellCoord, SheetCell>,
+    pub col_widths: Vec<f32>,
+    deps: HashMap<CellCoord, HashSet<CellCoord>>,
+    rev_deps: HashMap<CellCoord, HashSet<CellCoord>>,
     pub last_recalc_ms: f64,
     pub last_eval_count: usize,
 }
@@ -171,9 +225,31 @@ impl CalcSheet {
             rows,
             cols,
             cells: HashMap::new(),
+            col_widths: vec![108.0; cols],
+            deps: HashMap::new(),
+            rev_deps: HashMap::new(),
             last_recalc_ms: 0.0,
             last_eval_count: 0,
         }
+    }
+
+    pub fn col_width(&self, col: usize) -> f32 {
+        self.col_widths.get(col).copied().unwrap_or(108.0)
+    }
+
+    pub fn set_col_width(&mut self, col: usize, width: f32) -> bool {
+        if col >= self.cols {
+            return false;
+        }
+        if self.col_widths.len() < self.cols {
+            self.col_widths.resize(self.cols, 108.0);
+        }
+        let clamped = width.clamp(56.0, 360.0);
+        if (self.col_widths[col] - clamped).abs() < 0.25 {
+            return false;
+        }
+        self.col_widths[col] = clamped;
+        true
     }
 
     pub fn sample_financial_sheet() -> Self {
@@ -262,17 +338,32 @@ impl CalcSheet {
         entry.bold = bold;
     }
 
+    #[cfg(test)]
     pub fn set_cell_input(&mut self, coord: CellCoord, raw: String) {
+        let _ = self.set_cell_input_incremental(coord, raw);
+    }
+
+    pub fn set_cell_input_incremental(&mut self, coord: CellCoord, raw: String) -> Vec<usize> {
         if raw.trim().is_empty() {
             self.cells.remove(&coord);
         } else {
             let entry = self.cells.entry(coord).or_default();
             entry.raw = raw;
         }
-        self.recalculate_all();
+        self.update_cell_deps(coord);
+        self.recalculate_from(coord)
     }
 
+    #[allow(dead_code)]
     pub fn set_cell_snapshot(&mut self, coord: CellCoord, cell: Option<SheetCell>) {
+        let _ = self.set_cell_snapshot_incremental(coord, cell);
+    }
+
+    pub fn set_cell_snapshot_incremental(
+        &mut self,
+        coord: CellCoord,
+        cell: Option<SheetCell>,
+    ) -> Vec<usize> {
         match cell {
             Some(c) => {
                 self.cells.insert(coord, c);
@@ -281,7 +372,108 @@ impl CalcSheet {
                 self.cells.remove(&coord);
             }
         }
-        self.recalculate_all();
+        self.update_cell_deps(coord);
+        self.recalculate_from(coord)
+    }
+
+    pub fn set_cell_format(&mut self, coord: CellCoord, fmt: NumberFormat) -> Vec<usize> {
+        if let Some(cell) = self.cells.get_mut(&coord) {
+            cell.format = fmt;
+            return vec![coord.row];
+        }
+        Vec::new()
+    }
+
+    pub fn toggle_cell_bold(&mut self, coord: CellCoord) -> Vec<usize> {
+        if let Some(cell) = self.cells.get_mut(&coord) {
+            cell.bold = !cell.bold;
+            return vec![coord.row];
+        }
+        Vec::new()
+    }
+
+    fn update_cell_deps(&mut self, coord: CellCoord) {
+        if let Some(old_deps) = self.deps.remove(&coord) {
+            for dep in old_deps {
+                if let Some(set) = self.rev_deps.get_mut(&dep) {
+                    set.remove(&coord);
+                    if set.is_empty() {
+                        self.rev_deps.remove(&dep);
+                    }
+                }
+            }
+        }
+        if let Some(cell) = self.cells.get(&coord) {
+            let new_deps = extract_formula_references(&cell.raw, self.rows, self.cols);
+            if !new_deps.is_empty() {
+                for &dep in &new_deps {
+                    self.rev_deps.entry(dep).or_default().insert(coord);
+                }
+                self.deps.insert(coord, new_deps);
+            }
+        }
+    }
+
+    fn rebuild_dependency_graph(&mut self) {
+        self.deps.clear();
+        self.rev_deps.clear();
+        let coords: Vec<CellCoord> = self.cells.keys().copied().collect();
+        for coord in coords {
+            self.update_cell_deps(coord);
+        }
+    }
+
+    /// Incrementally recalculate `root` and all transitive dependents via `rev_deps` BFS.
+    /// Returns a sorted, deduplicated list of affected row indices for `ModelNotify::row_changed`.
+    fn recalculate_from(&mut self, root: CellCoord) -> Vec<usize> {
+        let t0 = std::time::Instant::now();
+        let mut affected: HashSet<CellCoord> = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        affected.insert(root);
+        queue.push_back(root);
+
+        while let Some(cur) = queue.pop_front() {
+            if let Some(dependents) = self.rev_deps.get(&cur) {
+                for &dep in dependents {
+                    if affected.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+
+        // Seed memo with cached values of unaffected cells so we only re-evaluate `affected`.
+        let raw_map: HashMap<CellCoord, String> = self
+            .cells
+            .iter()
+            .map(|(&k, v)| (k, v.raw.clone()))
+            .collect();
+        let mut memo: HashMap<CellCoord, CellValue> = HashMap::with_capacity(self.cells.len());
+        for (&k, v) in &self.cells {
+            if !affected.contains(&k) {
+                memo.insert(k, v.value.clone());
+            }
+        }
+
+        let mut visiting: HashSet<CellCoord> = HashSet::new();
+        let mut eval_count = 0usize;
+        for &coord in &affected {
+            if self.cells.contains_key(&coord) {
+                let val = eval_cell_recursive(coord, &raw_map, &mut memo, &mut visiting);
+                if let Some(cell) = self.cells.get_mut(&coord) {
+                    cell.value = val;
+                }
+                eval_count += 1;
+            }
+        }
+
+        self.last_eval_count = eval_count;
+        self.last_recalc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let mut rows: Vec<usize> = affected.into_iter().map(|c| c.row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
     }
 
     pub fn get_cell(&self, coord: CellCoord) -> Option<&SheetCell> {
@@ -326,6 +518,7 @@ impl CalcSheet {
         }
         self.last_eval_count = coords.len();
         self.last_recalc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.rebuild_dependency_graph();
     }
 
     /// Extract chart series (`label`, `value`) from rows `1..=6` (`A` label, `F` total).
@@ -471,6 +664,45 @@ impl CalcSheet {
         }
         wtr.flush().map_err(|e| format!("CSV flush error: {e}"))
     }
+}
+
+// --- Formula Reference Extraction (for reverse-dependency graph) ---
+
+fn extract_formula_references(raw: &str, max_rows: usize, max_cols: usize) -> HashSet<CellCoord> {
+    let mut refs = HashSet::new();
+    let Some(expr) = raw.trim().strip_prefix('=') else {
+        return refs;
+    };
+    let Ok(tokens) = tokenize(expr) else {
+        return refs;
+    };
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Token::Ident(ref a) = tokens[i]
+            && let Some(start) = CellCoord::parse_a1(a)
+        {
+            if i + 2 < tokens.len()
+                && tokens[i + 1] == Token::Colon
+                && let Token::Ident(ref b) = tokens[i + 2]
+                && let Some(end) = CellCoord::parse_a1(b)
+            {
+                let r0 = start.row.min(end.row);
+                let r1 = start.row.max(end.row).min(max_rows.saturating_sub(1));
+                let c0 = start.col.min(end.col);
+                let c1 = start.col.max(end.col).min(max_cols.saturating_sub(1));
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        refs.insert(CellCoord { row: r, col: c });
+                    }
+                }
+                i += 3;
+                continue;
+            }
+            refs.insert(start);
+        }
+        i += 1;
+    }
+    refs
 }
 
 // --- Formula Tokenizer & Recursive-Descent Evaluator ---

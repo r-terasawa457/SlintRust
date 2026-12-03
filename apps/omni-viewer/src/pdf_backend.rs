@@ -1,12 +1,92 @@
 //! Pure-Rust PDF rasterization backend powered by `hayro 0.9`.
+//!
+//! Caches parsed `Arc<Pdf>` documents to avoid reparsing on every page turn or zoom step,
+//! and configures a system CJK font fallback resolver for non-embedded Japanese PDFs.
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::font::{FontData, FontQuery};
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+
+static CACHED_CJK_FALLBACK_FONT: OnceLock<Option<(FontData, u32)>> = OnceLock::new();
+
+fn load_system_cjk_fallback_font() -> Option<(FontData, u32)> {
+    let preferred: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/truetype/ipafont-gothic/ipag.ttf",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    ];
+    for p in preferred {
+        let path = Path::new(p);
+        if path.is_file()
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            return Some((Arc::new(bytes), 0));
+        }
+    }
+
+    let mut db = fontdb::Database::new();
+    for dir in system_font_dirs() {
+        if dir.is_dir() {
+            db.load_fonts_dir(&dir);
+        }
+    }
+    for face in db.faces() {
+        let fontdb::Source::File(ref path) = face.source else {
+            continue;
+        };
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if (lower.contains("cjk") || lower.contains("jp") || lower.contains("gothic") || lower.contains("meiryo") || lower.contains("droid"))
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            return Some((Arc::new(bytes), face.index));
+        }
+    }
+    None
+}
+
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+    }
+    dirs
+}
+
+fn build_interpreter_settings() -> InterpreterSettings {
+    let mut settings = InterpreterSettings::default();
+    let default_resolver = settings.font_resolver.clone();
+    let cjk_fallback = CACHED_CJK_FALLBACK_FONT
+        .get_or_init(load_system_cjk_fallback_font)
+        .clone();
+    settings.font_resolver = Arc::new(move |query: &FontQuery| match query {
+        FontQuery::Standard(_) => (default_resolver)(query),
+        FontQuery::Fallback(_) => cjk_fallback
+            .clone()
+            .or_else(|| (default_resolver)(query)),
+    });
+    settings
+}
 
 /// Decoded RGBA8 pixel buffer produced by PDF / image / video backends.
 #[derive(Debug, Clone)]
@@ -88,29 +168,36 @@ impl RgbaFrame {
     }
 }
 
+/// Parse a PDF byte buffer once into a reusable `Arc<Pdf>`.
+pub fn parse_pdf_document(pdf_bytes: Arc<Vec<u8>>) -> Result<Arc<Pdf>, String> {
+    Pdf::new(pdf_bytes)
+        .map(Arc::new)
+        .map_err(|e| format!("PDF parse error: {e:?}"))
+}
+
 /// Inspect a PDF byte buffer and return its page count.
+#[allow(dead_code)]
 pub fn pdf_page_count(pdf_bytes: Arc<Vec<u8>>) -> Result<usize, String> {
-    let pdf = Pdf::new(pdf_bytes).map_err(|e| format!("PDF parse error: {e:?}"))?;
+    let pdf = parse_pdf_document(pdf_bytes)?;
     Ok(pdf.pages().len())
 }
 
-/// Rasterize a single 0-indexed PDF page at `scale` into an opaque white-backed RGBA8 buffer.
-pub fn rasterize_pdf_page(
-    pdf_bytes: Arc<Vec<u8>>,
+/// Rasterize a single 0-indexed page from an already-parsed `Pdf` (avoids re-parsing per page).
+pub fn rasterize_pdf_page_from_parsed(
+    pdf: &Pdf,
     page_index: usize,
     scale: f32,
 ) -> Result<RgbaFrame, String> {
     let t0 = Instant::now();
-    let pdf = Pdf::new(pdf_bytes).map_err(|e| format!("PDF parse error: {e:?}"))?;
     let pages = pdf.pages();
     let page = pages
         .get(page_index)
         .ok_or_else(|| format!("Page index {page_index} out of range (total {})", pages.len()))?;
 
     let cache = RenderCache::new();
-    let interpreter_settings = InterpreterSettings::default();
+    let interpreter_settings = build_interpreter_settings();
     let render_settings = RenderSettings::default();
-    let clamped_scale = scale.clamp(0.25, 3.0);
+    let clamped_scale = scale.clamp(0.25, 4.0);
     let pixmap_settings = PixmapSettings {
         x_scale: clamped_scale,
         y_scale: clamped_scale,
@@ -127,7 +214,6 @@ pub fn rasterize_pdf_page(
 
     let width = pixmap.width() as u32;
     let height = pixmap.height() as u32;
-    // Background is opaque WHITE (alpha = 255), so premultiplied RGBA equals straight RGBA.
     let pixels = pixmap.data_as_u8_slice().to_vec();
     let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -137,6 +223,17 @@ pub fn rasterize_pdf_page(
         pixels,
         decode_ms,
     })
+}
+
+/// Rasterize a single 0-indexed PDF page at `scale` into an opaque white-backed RGBA8 buffer.
+#[allow(dead_code)]
+pub fn rasterize_pdf_page(
+    pdf_bytes: Arc<Vec<u8>>,
+    page_index: usize,
+    scale: f32,
+) -> Result<RgbaFrame, String> {
+    let pdf = parse_pdf_document(pdf_bytes)?;
+    rasterize_pdf_page_from_parsed(&pdf, page_index, scale)
 }
 
 #[cfg(test)]
@@ -149,11 +246,11 @@ mod tests {
         let bytes = Arc::new(generate_sample_pdf_bytes());
         assert_eq!(pdf_page_count(bytes.clone()).unwrap(), 4);
 
-        let frame = rasterize_pdf_page(bytes, 0, 1.0).expect("page 0 should render");
+        let pdf = parse_pdf_document(bytes).expect("parse pdf");
+        let frame = rasterize_pdf_page_from_parsed(&pdf, 0, 1.0).expect("page 0 should render");
         assert!(frame.width >= 500 && frame.height >= 700);
         assert_eq!(frame.pixels.len(), (frame.width * frame.height * 4) as usize);
 
-        // Verify the rendered page is not completely uniform white (text + vector boxes drew).
         let non_white_pixels = frame
             .pixels
             .as_chunks::<4>()

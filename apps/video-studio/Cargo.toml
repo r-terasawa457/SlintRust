@@ -12,8 +12,10 @@ windows-gui-subsystem = []
 wgpu-preview = ["slint/renderer-femtovg-wgpu", "slint/unstable-wgpu-30"]
 
 [dependencies]
+ab_glyph = { workspace = true }
 app-core = { path = "../../crates/app-core" }
 desktop-integration = { path = "../../crates/desktop-integration" }
+fontdb = { workspace = true }
 gif = { workspace = true }
 image = { workspace = true }
 png = { workspace = true }

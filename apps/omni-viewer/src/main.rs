@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_core::settings::resolve_app_settings_path;
+use desktop_integration::clipboard::SystemClipboard;
 use desktop_integration::diagnostics::{DiagnosticLogger, install_panic_diagnostic_hook};
 use desktop_integration::single_instance::{InstanceAcquireResult, SingleInstanceGuard};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -160,11 +161,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log_dir = DiagnosticLogger::default_log_dir("OmniViewer");
     install_panic_diagnostic_hook(log_dir.clone(), "omni-viewer");
 
-    let _single_instance = if opts.perf_probe || opts.allow_multiple {
+    let forward_args: Vec<String> = opts
+        .open_path
+        .as_ref()
+        .map(|p| vec![p.to_string_lossy().to_string()])
+        .unwrap_or_default();
+    let single_instance = if opts.perf_probe || opts.allow_multiple {
         None
     } else {
-        match SingleInstanceGuard::acquire(APP_ID, Vec::new()) {
-            Ok(InstanceAcquireResult::Primary(guard)) => Some(guard),
+        match SingleInstanceGuard::acquire(APP_ID, forward_args) {
+            Ok(InstanceAcquireResult::Primary(guard)) => Some(Rc::new(guard)),
             Ok(InstanceAcquireResult::Secondary { forwarded }) => {
                 println!("SINGLE_INSTANCE role=secondary forwarded={forwarded}");
                 return Ok(());
@@ -188,12 +194,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             settings_path: resolve_app_settings_path("OmniViewer", "omni-viewer.toml"),
             logger: DiagnosticLogger::new(log_dir.join("omni-viewer.log"), 512 * 1024, 128),
             tokio_handle: Some(rt.handle().clone()),
+            clipboard: Arc::new(SystemClipboard::new()),
         },
     );
     let startup_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(path) = opts.open_path.as_deref() {
-        let _ = controller.open_path_direct(&ui, path);
+        if path.is_dir() {
+            let _ = controller.open_folder_direct(&ui, path);
+        } else {
+            let _ = controller.open_path_direct(&ui, path);
+        }
+    }
+
+    let activation_timer = Timer::default();
+    if let Some(guard) = single_instance.clone() {
+        let ui_weak = ui.as_weak();
+        let ctrl = controller.clone();
+        activation_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            let msgs = guard.drain_activations();
+            if msgs.is_empty() {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else { return };
+            for msg in msgs {
+                for raw in msg.args {
+                    let p = PathBuf::from(&raw);
+                    if p.is_dir() {
+                        let _ = ctrl.open_folder_direct(&ui, &p);
+                    } else if p.exists() {
+                        let _ = ctrl.open_path_direct(&ui, &p);
+                    }
+                }
+            }
+            let _ = ui.show();
+        });
     }
 
     if opts.perf_probe {

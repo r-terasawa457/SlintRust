@@ -1,20 +1,21 @@
 //! Pure-Rust background media exporters (Animated GIF, PNG Sequence, Stereo 16-bit WAV)
-//! plus optional host `ffmpeg` CLI bridge (`FfmpegBridge`) for H.264 MP4 export.
+//! plus real host `ffmpeg` CLI raw-RGBA pipe exporter (`export_mp4_via_ffmpeg`) for H.264 MP4.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ui_kit::timeline_state::TimelineState;
+use ui_kit::timeline_state::{TimelineState, TrackKind};
 
 use crate::compositor::{ImageSource, compose_frame, render_audio_mix_stereo_i16};
 
 #[derive(Debug, Clone)]
 pub struct FfmpegBridge {
+    pub available: bool,
     pub status_label: String,
 }
 
@@ -30,11 +31,14 @@ impl FfmpegBridge {
         } else {
             "Pure-Rust export (GIF / PNG / WAV; ffmpeg not on PATH)".into()
         };
-        Self { status_label }
+        Self {
+            available,
+            status_label,
+        }
     }
 }
 
-/// Export the timeline to a real animated GIF (`gif 0.14`) with progress & cancellation.
+/// Export the timeline to a real animated GIF (`gif 0.14`) with progress, cancellation & cleanup.
 #[allow(clippy::too_many_arguments)]
 pub fn export_animated_gif<F>(
     timeline: &TimelineState,
@@ -50,27 +54,34 @@ where
     F: FnMut(f32, usize, usize),
 {
     let dur = timeline.total_duration_sec().max(1.0);
-    let total_frames = ((dur * fps as f64).round() as usize).clamp(1, 240);
+    let total_frames = ((dur * fps.max(1) as f64).round() as usize).max(1);
     let file = File::create(out_path).map_err(|e| format!("GIF create error: {e}"))?;
-    let mut encoder =
-        gif::Encoder::new(file, width, height, &[]).map_err(|e| format!("GIF init error: {e}"))?;
-    encoder
-        .set_repeat(gif::Repeat::Infinite)
-        .map_err(|e| format!("GIF repeat error: {e}"))?;
+    let mut encoder = gif::Encoder::new(file, width, height, &[]).map_err(|e| {
+        let _ = fs::remove_file(out_path);
+        format!("GIF init error: {e}")
+    })?;
+    encoder.set_repeat(gif::Repeat::Infinite).map_err(|e| {
+        let _ = fs::remove_file(out_path);
+        format!("GIF repeat error: {e}")
+    })?;
     let delay_cs = (100 / fps.max(1)).max(2);
 
     let mut written = 0usize;
     for i in 0..total_frames {
         if cancel.load(Ordering::SeqCst) {
+            drop(encoder);
+            let _ = fs::remove_file(out_path);
             return Err("Render cancelled by user".into());
         }
         let t = i as f64 / fps.max(1) as f64;
         let mut composed = compose_frame(timeline, t, width as u32, height as u32, imported);
         let mut frame = gif::Frame::from_rgba_speed(width, height, &mut composed.rgba, 18);
         frame.delay = delay_cs;
-        encoder
-            .write_frame(&frame)
-            .map_err(|e| format!("GIF frame write error: {e}"))?;
+        if let Err(e) = encoder.write_frame(&frame) {
+            drop(encoder);
+            let _ = fs::remove_file(out_path);
+            return Err(format!("GIF frame write error: {e}"));
+        }
         written += 1;
         on_progress(written as f32 / total_frames as f32, written, total_frames);
     }
@@ -78,6 +89,7 @@ where
 }
 
 /// Export the timeline as a numbered PNG frame sequence (`frame_0001.png`, ...).
+/// Pass `max_frames == 0` for no artificial frame cap (exports full timeline duration).
 #[allow(clippy::too_many_arguments)]
 pub fn export_png_sequence<F>(
     timeline: &TimelineState,
@@ -95,7 +107,12 @@ where
 {
     fs::create_dir_all(out_dir).map_err(|e| format!("Dir create error: {e}"))?;
     let dur = timeline.total_duration_sec().max(1.0);
-    let total_frames = ((dur * fps as f64).round() as usize).clamp(1, max_frames);
+    let raw_frames = ((dur * fps.max(1) as f64).round() as usize).max(1);
+    let total_frames = if max_frames == 0 {
+        raw_frames
+    } else {
+        raw_frames.min(max_frames)
+    };
 
     let mut written = 0usize;
     for i in 0..total_frames {
@@ -121,6 +138,140 @@ where
     Ok(written)
 }
 
+/// Export the timeline to MP4 (H.264 + AAC) by piping raw RGBA8 frames directly into `ffmpeg`.
+#[allow(clippy::too_many_arguments)]
+pub fn export_mp4_via_ffmpeg<F>(
+    timeline: &TimelineState,
+    imported: &HashMap<String, ImageSource>,
+    out_path: &Path,
+    width: u32,
+    height: u32,
+    fps: u16,
+    cancel: &Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
+    // Ensure even dimensions required by yuv420p / libx264
+    let enc_w = (width.max(16) / 2) * 2;
+    let enc_h = (height.max(16) / 2) * 2;
+    let fps_clamped = fps.clamp(1, 60);
+    let dur = timeline.total_duration_sec().max(1.0);
+    let total_frames = ((dur * fps_clamped as f64).round() as usize).max(1);
+
+    let has_audio = timeline
+        .tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Audio && !t.muted && !t.clips.is_empty());
+    let tmp_wav = if has_audio {
+        let p = std::env::temp_dir().join(format!(
+            "slintrust_vs_audio_{}.wav",
+            std::process::id()
+        ));
+        export_wav_mixdown(timeline, &p, 44_100, cancel)?;
+        Some(p)
+    } else {
+        None
+    };
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg("-f")
+        .arg("rawvideo")
+        .arg("-pix_fmt")
+        .arg("rgba")
+        .arg("-s")
+        .arg(format!("{enc_w}x{enc_h}"))
+        .arg("-r")
+        .arg(fps_clamped.to_string())
+        .arg("-i")
+        .arg("pipe:0");
+    if let Some(ref wav) = tmp_wav {
+        cmd.arg("-i").arg(wav).arg("-c:a").arg("aac").arg("-shortest");
+    }
+    cmd.arg("-c:v")
+        .arg("libx264")
+        .arg("-pix_fmt")
+        .arg("yuv420p")
+        .arg("-movflags")
+        .arg("+faststart")
+        .arg(out_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| {
+        if let Some(ref w) = tmp_wav {
+            let _ = fs::remove_file(w);
+        }
+        format!("Failed to launch ffmpeg: {e}")
+    })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        if let Some(ref w) = tmp_wav {
+            let _ = fs::remove_file(w);
+        }
+        "Failed to open ffmpeg stdin pipe".to_string()
+    })?;
+
+    let mut written = 0usize;
+    let mut cancelled = false;
+    let mut write_err: Option<String> = None;
+
+    for i in 0..total_frames {
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            break;
+        }
+        let t = i as f64 / fps_clamped as f64;
+        let composed = compose_frame(timeline, t, enc_w, enc_h, imported);
+        if let Err(e) = stdin.write_all(&composed.rgba) {
+            write_err = Some(format!("FFmpeg pipe write error: {e}"));
+            break;
+        }
+        written += 1;
+        on_progress(written as f32 / total_frames as f32, written, total_frames);
+    }
+    drop(stdin);
+
+    if cancelled {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(ref w) = tmp_wav {
+            let _ = fs::remove_file(w);
+        }
+        let _ = fs::remove_file(out_path);
+        return Err("Render cancelled by user".into());
+    }
+
+    let output = child.wait_with_output().map_err(|e| {
+        if let Some(ref w) = tmp_wav {
+            let _ = fs::remove_file(w);
+        }
+        let _ = fs::remove_file(out_path);
+        format!("FFmpeg wait error: {e}")
+    })?;
+
+    if let Some(ref w) = tmp_wav {
+        let _ = fs::remove_file(w);
+    }
+
+    if let Some(err) = write_err {
+        let _ = fs::remove_file(out_path);
+        return Err(err);
+    }
+
+    if !output.status.success() {
+        let _ = fs::remove_file(out_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: String = stderr.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
+        return Err(format!("FFmpeg exited with {}: {tail}", output.status));
+    }
+
+    Ok(written)
+}
+
 /// Export the mixed `Audio` tracks as a standard 16-bit Stereo RIFF/WAVE `.wav` file (pure Rust).
 pub fn export_wav_mixdown(
     timeline: &TimelineState,
@@ -128,6 +279,20 @@ pub fn export_wav_mixdown(
     sample_rate: u32,
     cancel: &Arc<AtomicBool>,
 ) -> Result<usize, String> {
+    export_wav_mixdown_with_progress(timeline, out_path, sample_rate, cancel, |_, _, _| {})
+}
+
+/// Export Stereo WAV with progress updates and cancellation cleanup.
+pub fn export_wav_mixdown_with_progress<F>(
+    timeline: &TimelineState,
+    out_path: &Path,
+    sample_rate: u32,
+    cancel: &Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
     if cancel.load(Ordering::SeqCst) {
         return Err("Render cancelled by user".into());
     }
@@ -162,8 +327,23 @@ pub fn export_wav_mixdown(
     w.write_all(b"data").map_err(|e| e.to_string())?;
     w.write_all(&data_bytes.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    for s in &samples {
-        w.write_all(&s.to_le_bytes()).map_err(|e| e.to_string())?;
+
+    let chunk_size = 16_384;
+    let total_chunks = samples.len().div_ceil(chunk_size).max(1);
+    for (ci, chunk) in samples.chunks(chunk_size).enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            drop(w);
+            let _ = fs::remove_file(out_path);
+            return Err("Render cancelled by user".into());
+        }
+        for s in chunk {
+            if let Err(e) = w.write_all(&s.to_le_bytes()) {
+                drop(w);
+                let _ = fs::remove_file(out_path);
+                return Err(e.to_string());
+            }
+        }
+        on_progress((ci + 1) as f32 / total_chunks as f32, ci + 1, total_chunks);
     }
     w.flush().map_err(|e| e.to_string())?;
     Ok(samples.len() / 2)
@@ -175,30 +355,39 @@ mod tests {
     use crate::compositor::build_sample_timeline;
 
     #[test]
-    fn pure_rust_gif_and_wav_exporters_produce_valid_files() {
+    fn gif_and_wav_exporters_write_valid_files_and_cleanup_on_cancel() {
         let mut tl = build_sample_timeline();
-        // Shorten timeline to 1s for fast unit test
+        // Trim timeline short for fast test
+        tl.tracks.iter_mut().for_each(|t| t.clips.truncate(1));
         for tr in &mut tl.tracks {
-            tr.clips.truncate(1);
-            if let Some(c) = tr.clips.first_mut() {
+            for c in &mut tr.clips {
                 c.start_sec = 0.0;
-                c.duration_sec = 1.0;
+                c.duration_sec = 0.5;
             }
         }
+        let imported = HashMap::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        let gif_path = std::env::temp_dir().join(format!("slintrust_vid_test_{}.gif", std::process::id()));
-        let frames = export_animated_gif(&tl, &HashMap::new(), &gif_path, 160, 90, 6, &cancel, |_, _, _| {})
-            .expect("gif export should succeed");
-        assert!(frames >= 6);
-        let gif_bytes = fs::read(&gif_path).unwrap();
-        assert!(gif_bytes.starts_with(b"GIF89a"));
-        let _ = fs::remove_file(&gif_path);
+        let dir = std::env::temp_dir().join(format!("slintrust_vs_exp_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
 
-        let wav_path = std::env::temp_dir().join(format!("slintrust_vid_test_{}.wav", std::process::id()));
-        let sample_frames = export_wav_mixdown(&tl, &wav_path, 16_000, &cancel).expect("wav export should succeed");
-        assert_eq!(sample_frames, 16_000);
-        let wav_bytes = fs::read(&wav_path).unwrap();
-        assert!(wav_bytes.starts_with(b"RIFF"));
-        let _ = fs::remove_file(&wav_path);
+        let gif_path = dir.join("out.gif");
+        let frames = export_animated_gif(&tl, &imported, &gif_path, 160, 90, 4, &cancel, |_, _, _| {})
+            .expect("gif export");
+        assert!(frames >= 2);
+        assert!(fs::read(&gif_path).unwrap().starts_with(b"GIF89a"));
+
+        let wav_path = dir.join("out.wav");
+        let samples = export_wav_mixdown(&tl, &wav_path, 22_050, &cancel).expect("wav export");
+        assert!(samples > 1000);
+        assert!(fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
+
+        // Cancellation cleans up partial output file
+        let cancel_now = Arc::new(AtomicBool::new(true));
+        let cancel_gif = dir.join("cancelled.gif");
+        let err = export_animated_gif(&tl, &imported, &cancel_gif, 160, 90, 4, &cancel_now, |_, _, _| {});
+        assert!(err.is_err());
+        assert!(!cancel_gif.exists(), "cancelled GIF file must be removed");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

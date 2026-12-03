@@ -355,3 +355,99 @@ fn ui_wave1_shortcut_overlay_close_guard_and_split_persistence() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_wave2b_isolated_undo_writer_text_undo_and_save_load() {
+    let (ui, ctrl, dir) = setup_ui("wave2b_office_io");
+
+    // Writer text edit records Undo + sets dirty without writing back to TextInput
+    ui.invoke_writer_update_text("日本語インライン編集テスト".into());
+    tick();
+    assert!(ui.get_can_undo(), "Writer text edit must push Undo");
+    assert!(ctrl.has_unsaved_changes());
+
+    // Switch to Calc: Calc undo stack must be isolated (empty)
+    ui.invoke_set_mode("calc".into());
+    tick();
+    assert!(!ui.get_can_undo(), "Calc undo stack must be isolated from Writer");
+    ui.invoke_calc_select_cell(1, 1);
+    ui.invoke_calc_commit_formula("54321".into());
+    tick();
+    assert!(ui.get_can_undo());
+    // Undo in Calc stays in Calc and does not jump back to Writer
+    ui.invoke_undo();
+    tick();
+    assert_eq!(ui.get_active_mode().as_str(), "calc");
+
+    // Save & reload Writer JSON and Markdown
+    ui.invoke_set_mode("writer".into());
+    tick();
+    let json_path = dir.join("doc.json");
+    ctrl.save_writer_to_path(&ui, &json_path).expect("save writer json");
+    ctrl.load_writer_from_path(&ui, &json_path).expect("load writer json");
+    tick();
+    assert_eq!(
+        ui.get_writer_blocks().row_data(0).unwrap().text.as_str(),
+        "日本語インライン編集テスト"
+    );
+
+    let md_path = dir.join("doc.md");
+    ctrl.save_writer_to_path(&ui, &md_path).expect("save writer md");
+    ctrl.load_writer_from_path(&ui, &md_path).expect("load writer md");
+    tick();
+    assert!(ui.get_writer_blocks().row_count() >= 5);
+
+    // Save & reload Slides JSON
+    ui.invoke_set_mode("slides".into());
+    tick();
+    let slides_path = dir.join("deck.json");
+    ctrl.save_slides_to_path(&ui, &slides_path).expect("save slides json");
+    ctrl.load_slides_from_path(&ui, &slides_path).expect("load slides json");
+    tick();
+    assert_eq!(ui.get_slide_total_count(), 3);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_wave2b_calc_format_col_resize_and_slides_style_zorder() {
+    let (ui, _ctrl, dir) = setup_ui("wave2b_office_ops");
+
+    // Calc: comma format, bold, column resize without losing cell data
+    ui.invoke_set_mode("calc".into());
+    tick();
+    ui.invoke_calc_select_cell(1, 1);
+    ui.invoke_calc_set_format("comma".into());
+    ui.invoke_calc_toggle_bold();
+    ui.invoke_calc_resize_col(1, 180.0);
+    tick();
+    assert!((ui.get_calc_headers().row_data(1).unwrap().width_px - 180.0).abs() < 1.0);
+    let cell = ui
+        .get_calc_rows()
+        .row_data(1)
+        .unwrap()
+        .cells
+        .row_data(1)
+        .unwrap();
+    assert!(cell.bold);
+    assert!(cell.is_numeric);
+    assert!(cell.text.as_str().contains(','));
+
+    // Slides: style, z-order, duplicate, nudge, and text edit Undo
+    ui.invoke_set_mode("slides".into());
+    tick();
+    let before_count = ui.get_slide_elements().row_count();
+    ui.invoke_slide_duplicate_element();
+    tick();
+    assert_eq!(ui.get_slide_elements().row_count(), before_count + 1);
+    let old_x = ui.get_slide_elem_x();
+    ui.invoke_slide_nudge_element(10.0, 0.0);
+    tick();
+    assert_eq!(ui.get_slide_elem_x(), old_x + 10);
+    ui.invoke_slide_set_elem_font(26);
+    ui.invoke_slide_zorder("bottom".into());
+    tick();
+    assert_eq!(ui.get_slide_elem_font(), 26);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

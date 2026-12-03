@@ -13,6 +13,7 @@ windows-gui-subsystem = []
 [dependencies]
 app-core = { path = "../../crates/app-core" }
 desktop-integration = { path = "../../crates/desktop-integration" }
+fontdb = { workspace = true }
 gif = { workspace = true }
 hayro = { workspace = true }
 image = { workspace = true }

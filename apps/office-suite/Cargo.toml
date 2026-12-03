@@ -15,6 +15,8 @@ app-core = { path = "../../crates/app-core" }
 calamine = { workspace = true }
 csv = { workspace = true }
 desktop-integration = { path = "../../crates/desktop-integration" }
+flate2 = { workspace = true }
+fontdb = { workspace = true }
 pdf-writer = { workspace = true }
 png = { workspace = true }
 rfd = { workspace = true }
@@ -23,6 +25,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 tokio = { workspace = true }
+ttf-parser = { workspace = true }
 ui-kit = { path = "../../crates/ui-kit" }
 
 [dev-dependencies]

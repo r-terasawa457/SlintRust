@@ -5,8 +5,11 @@
 //! color grading (`brightness`, `contrast`, `saturation`, `temperature`, `vignette`).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use tiny_skia::{Color as SkColor, Paint, Pixmap as SkPixmap, Rect as SkRect, Transform};
 use ui_kit::timeline_state::{
     ColorGrade, GradePreset, TimelineClip, TimelineState, TrackKind, TransitionKind,
@@ -227,8 +230,6 @@ pub fn compose_frame(
     }
 
     let active = timeline.active_clips_at(time_sec);
-    let mut vu_l = 0.0_f32;
-    let mut vu_r = 0.0_f32;
 
     // 1. Main video (track_id == 1 -> V1 Main) first, then V2 PiP (track_id == 0)
     let mut video_samples: Vec<_> = active
@@ -293,16 +294,7 @@ pub fn compose_frame(
     }
 
     // 3. Instantaneous Audio VU levels
-    for sample in active.iter().filter(|s| s.track_kind == TrackKind::Audio) {
-        let t = sample.local_time_sec as f32;
-        let base = if sample.clip.source_id == "audio_pulse" {
-            (0.45 + 0.45 * (t * 6.0).sin().abs()) * sample.clip.volume
-        } else {
-            (0.35 + 0.40 * (t * 3.2).cos().abs()) * sample.clip.volume
-        };
-        vu_l = (vu_l + base).clamp(0.0, 1.0);
-        vu_r = (vu_r + base * (0.9 + 0.1 * (t * 4.7).sin())).clamp(0.0, 1.0);
-    }
+    let (vu_l, vu_r) = compute_audio_vu(timeline, time_sec);
 
     let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
     ComposedFrame {
@@ -315,6 +307,25 @@ pub fn compose_frame(
     }
 }
 
+/// Lightweight audio VU computation used by both CPU compositor and WGPU preview mode
+/// (avoids running full CPU frame synthesis when WGPU shader rendering is active).
+pub fn compute_audio_vu(timeline: &TimelineState, time_sec: f64) -> (f32, f32) {
+    let active = timeline.active_clips_at(time_sec);
+    let mut vu_l = 0.0_f32;
+    let mut vu_r = 0.0_f32;
+    for sample in active.iter().filter(|s| s.track_kind == TrackKind::Audio) {
+        let t = sample.local_time_sec as f32;
+        let base = if sample.clip.source_id == "audio_pulse" {
+            (0.45 + 0.45 * (t * 6.0).sin().abs()) * sample.clip.volume
+        } else {
+            (0.35 + 0.40 * (t * 3.2).cos().abs()) * sample.clip.volume
+        };
+        vu_l = (vu_l + base).clamp(0.0, 1.0);
+        vu_r = (vu_r + base * (0.9 + 0.1 * (t * 4.7).sin())).clamp(0.0, 1.0);
+    }
+    (vu_l, vu_r)
+}
+
 fn render_source_into(
     source_id: &str,
     t: f32,
@@ -324,15 +335,50 @@ fn render_source_into(
     out: &mut [u8],
 ) {
     if let Some(img) = imported_images.get(source_id) {
-        // Nearest-neighbor fast blit from imported image
-        for y in 0..h {
-            let sy = (y * img.height / h.max(1)).min(img.height.saturating_sub(1));
-            for x in 0..w {
-                let sx = (x * img.width / w.max(1)).min(img.width.saturating_sub(1));
-                let src = ((sy * img.width + sx) * 4) as usize;
-                let dst = ((y * w + x) * 4) as usize;
-                if src + 4 <= img.rgba.len() {
-                    out[dst..dst + 4].copy_from_slice(&img.rgba[src..src + 4]);
+        // Aspect-ratio-preserving letterbox contain with bilinear sampling.
+        for px in out.as_chunks_mut::<4>().0 {
+            px[0] = 10;
+            px[1] = 14;
+            px[2] = 22;
+            px[3] = 255;
+        }
+        if img.width == 0 || img.height == 0 || w == 0 || h == 0 {
+            return;
+        }
+        let scale = (w as f32 / img.width as f32).min(h as f32 / img.height as f32);
+        let draw_w = ((img.width as f32 * scale).round() as u32).clamp(1, w);
+        let draw_h = ((img.height as f32 * scale).round() as u32).clamp(1, h);
+        let ox = (w - draw_w) / 2;
+        let oy = (h - draw_h) / 2;
+        let sw = img.width as usize;
+        let sh = img.height as usize;
+
+        for y in 0..draw_h {
+            let fy = ((y as f32 + 0.5) / draw_h as f32 * img.height as f32 - 0.5)
+                .clamp(0.0, (img.height.saturating_sub(1)) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(sh - 1);
+            let wy = fy - y0 as f32;
+            for x in 0..draw_w {
+                let fx = ((x as f32 + 0.5) / draw_w as f32 * img.width as f32 - 0.5)
+                    .clamp(0.0, (img.width.saturating_sub(1)) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(sw - 1);
+                let wx = fx - x0 as f32;
+
+                let i00 = (y0 * sw + x0) * 4;
+                let i10 = (y0 * sw + x1) * 4;
+                let i01 = (y1 * sw + x0) * 4;
+                let i11 = (y1 * sw + x1) * 4;
+                let dst = (((oy + y) * w + (ox + x)) * 4) as usize;
+                if i11 + 4 <= img.rgba.len() && dst + 4 <= out.len() {
+                    for c in 0..4 {
+                        let top = img.rgba[i00 + c] as f32 * (1.0 - wx)
+                            + img.rgba[i10 + c] as f32 * wx;
+                        let bot = img.rgba[i01 + c] as f32 * (1.0 - wx)
+                            + img.rgba[i11 + c] as f32 * wx;
+                        out[dst + c] = (top * (1.0 - wy) + bot * wy).clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
         }
@@ -591,19 +637,129 @@ fn blit_inset_with_border(
     }
 }
 
-/// Draw a vector lower-third title bar using `tiny-skia` over the RGBA8 frame.
+struct CachedGlyph {
+    min_x: i32,
+    min_y: i32,
+    width: usize,
+    height: usize,
+    advance: f32,
+    alpha: Vec<u8>,
+}
+
+static TITLE_FONT: OnceLock<Option<FontVec>> = OnceLock::new();
+static GLYPH_CACHE: OnceLock<Mutex<HashMap<(char, u16), CachedGlyph>>> = OnceLock::new();
+
+fn load_title_font() -> Option<FontVec> {
+    let preferred: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/truetype/ipafont-gothic/ipag.ttf",
+        "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ];
+    let mut fallback: Option<FontVec> = None;
+    for p in preferred {
+        let path = Path::new(p);
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0)
+        {
+            if font.glyph_id('あ').0 != 0 {
+                return Some(font);
+            }
+            if fallback.is_none() {
+                fallback = Some(font);
+            }
+        }
+    }
+
+    let mut db = fontdb::Database::new();
+    for dir in system_font_dirs() {
+        if dir.is_dir() {
+            db.load_fonts_dir(&dir);
+        }
+    }
+    for face in db.faces() {
+        let fontdb::Source::File(ref path) = face.source else {
+            continue;
+        };
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(font) = FontVec::try_from_vec_and_index(bytes, face.index)
+        {
+            if font.glyph_id('あ').0 != 0 {
+                return Some(font);
+            }
+            if fallback.is_none() {
+                fallback = Some(font);
+            }
+        }
+    }
+    fallback
+}
+
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+    }
+    dirs
+}
+
+fn title_font() -> Option<&'static FontVec> {
+    TITLE_FONT.get_or_init(load_title_font).as_ref()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_pixel(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || a <= 0.002 {
+        return;
+    }
+    let di = ((y as u32 * w + x as u32) * 4) as usize;
+    if di + 4 > canvas.len() {
+        return;
+    }
+    let a = a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    canvas[di] = (canvas[di] as f32 * inv + r as f32 * a) as u8;
+    canvas[di + 1] = (canvas[di + 1] as f32 * inv + g as f32 * a) as u8;
+    canvas[di + 2] = (canvas[di + 2] as f32 * inv + b as f32 * a) as u8;
+    canvas[di + 3] = 255;
+}
+
+/// Draw a vector lower-third title bar with real anti-aliased Japanese/Latin font rendering.
 fn draw_title_lower_third(canvas: &mut [u8], w: u32, h: u32, text: &str, alpha: f32) {
     if alpha <= 0.01 || text.is_empty() {
         return;
     }
-    let bar_h = (h / 7).max(34);
-    let bar_w = (w * 72 / 100).max(180);
+    let bar_h = (h / 7).max(36);
+    let bar_w = (w * 78 / 100).max(200).min(w.saturating_sub(32));
     let Some(mut sk_pix) = SkPixmap::new(bar_w, bar_h) else {
         return;
     };
 
     let mut bg_paint = Paint::default();
-    bg_paint.set_color(SkColor::from_rgba8(15, 23, 42, (220.0 * alpha) as u8));
+    bg_paint.set_color(SkColor::from_rgba8(15, 23, 42, (224.0 * alpha) as u8));
     if let Some(r) = SkRect::from_xywh(0.0, 0.0, bar_w as f32, bar_h as f32) {
         sk_pix.fill_rect(r, &bg_paint, Transform::identity(), None);
     }
@@ -620,10 +776,14 @@ fn draw_title_lower_third(canvas: &mut [u8], w: u32, h: u32, text: &str, alpha: 
     let sk_data = sk_pix.data();
     for y in 0..bar_h {
         let dy = oy + y;
-        if dy >= h { continue; }
+        if dy >= h {
+            continue;
+        }
         for x in 0..bar_w {
             let dx = ox + x;
-            if dx >= w { continue; }
+            if dx >= w {
+                continue;
+            }
             let si = ((y * bar_w + x) * 4) as usize;
             let di = ((dy * w + dx) * 4) as usize;
             let sa = sk_data[si + 3] as f32 / 255.0;
@@ -634,27 +794,82 @@ fn draw_title_lower_third(canvas: &mut [u8], w: u32, h: u32, text: &str, alpha: 
         }
     }
 
-    // Crisp minimal 5x7 pixel-block indicator strip representing title text length
-    let glyph_y = oy + bar_h / 2 - 3;
-    for (ci, ch) in text.chars().take(42).enumerate() {
-        if ch.is_whitespace() {
-            continue;
-        }
-        let gx = ox + 16 + (ci as u32) * 8;
-        if gx + 5 >= ox + bar_w {
+    // Render real anti-aliased glyphs with soft drop shadow using ab_glyph + glyph cache.
+    let Some(font) = title_font() else {
+        return;
+    };
+    let font_px = ((bar_h as f32) * 0.46).clamp(14.0, 44.0);
+    let scale_key = (font_px * 2.0).round() as u16;
+    let scaled = font.as_scaled(PxScale::from(font_px));
+    let baseline_y = oy as f32 + (bar_h as f32 + scaled.ascent() + scaled.descent()) * 0.5;
+    let max_x = (ox + bar_w).saturating_sub(14) as f32;
+    let mut pen_x = (ox + 16) as f32;
+
+    let cache_mutex = GLYPH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 1024 {
+        cache.clear();
+    }
+
+    for ch in text.chars() {
+        if pen_x >= max_x {
             break;
         }
-        for py in 0..6u32 {
-            for px in 0..5u32 {
-                let hash = ((ch as u32).wrapping_mul(31) + px * 7 + py * 13) % 5;
-                if hash != 0 && glyph_y + py < h && gx + px < w {
-                    let di = (((glyph_y + py) * w + (gx + px)) * 4) as usize;
-                    canvas[di] = 241;
-                    canvas[di + 1] = 245;
-                    canvas[di + 2] = 249;
+        let glyph_entry = cache.entry((ch, scale_key)).or_insert_with(|| {
+            let gid = font.glyph_id(ch);
+            let adv = scaled.h_advance(gid);
+            let glyph = gid.with_scale_and_position(PxScale::from(font_px), point(0.0, 0.0));
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bb = outlined.px_bounds();
+                let gw = (bb.width().ceil() as usize).max(1);
+                let gh = (bb.height().ceil() as usize).max(1);
+                let mut alpha_buf = vec![0u8; gw * gh];
+                outlined.draw(|gx, gy, cov| {
+                    let idx = (gy as usize) * gw + (gx as usize);
+                    if idx < alpha_buf.len() {
+                        alpha_buf[idx] = (cov.clamp(0.0, 1.0) * 255.0) as u8;
+                    }
+                });
+                CachedGlyph {
+                    min_x: bb.min.x.floor() as i32,
+                    min_y: bb.min.y.floor() as i32,
+                    width: gw,
+                    height: gh,
+                    advance: adv,
+                    alpha: alpha_buf,
+                }
+            } else {
+                CachedGlyph {
+                    min_x: 0,
+                    min_y: 0,
+                    width: 0,
+                    height: 0,
+                    advance: adv,
+                    alpha: Vec::new(),
                 }
             }
+        });
+
+        let gx0 = pen_x.round() as i32 + glyph_entry.min_x;
+        let gy0 = baseline_y.round() as i32 + glyph_entry.min_y;
+        for gy in 0..glyph_entry.height {
+            for gx in 0..glyph_entry.width {
+                let cov = glyph_entry.alpha[gy * glyph_entry.width + gx] as f32 / 255.0;
+                if cov <= 0.01 {
+                    continue;
+                }
+                let px = gx0 + gx as i32;
+                let py = gy0 + gy as i32;
+                if px >= (ox + bar_w) as i32 {
+                    continue;
+                }
+                // Drop shadow
+                blend_pixel(canvas, w, h, px + 1, py + 1, 2, 6, 23, cov * alpha * 0.65);
+                // Crisp white text
+                blend_pixel(canvas, w, h, px, py, 248, 250, 252, cov * alpha);
+            }
         }
+        pen_x += glyph_entry.advance;
     }
 }
 

@@ -3715,6 +3715,8 @@ dependencies = [
  "calamine",
  "csv",
  "desktop-integration",
+ "flate2",
+ "fontdb",
  "i-slint-backend-testing",
  "pdf-writer",
  "png",
@@ -3725,6 +3727,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "ttf-parser",
  "ui-kit",
  "winresource",
 ]
@@ -3735,6 +3738,7 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "desktop-integration",
+ "fontdb",
  "gif",
  "hayro",
  "i-slint-backend-testing",
@@ -5770,8 +5774,10 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "video-studio"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "app-core",
  "desktop-integration",
+ "fontdb",
  "gif",
  "i-slint-backend-testing",
  "image",

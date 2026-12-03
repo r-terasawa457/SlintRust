@@ -3,8 +3,10 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use app_core::settings::ThemeMode;
+use desktop_integration::clipboard::MemoryClipboard;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
@@ -75,6 +77,7 @@ pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             settings_path: out_dir.join("snapshot-settings.toml"),
             logger: DiagnosticLogger::new(out_dir.join("diag.log"), 4096, 32),
             tokio_handle: None,
+            clipboard: Arc::new(MemoryClipboard::new("")),
         },
     );
     ui.show()?;

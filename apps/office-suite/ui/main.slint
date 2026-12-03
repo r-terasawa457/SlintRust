@@ -21,6 +21,7 @@ export struct WriterBlockItem {
     italic: bool,
     font-size-px: length,
     align-mode: string,
+    color-hex: color,
     selected: bool,
 }
 
@@ -36,6 +37,7 @@ export struct CalcCellItem {
     bold: bool,
     is-formula: bool,
     is-error: bool,
+    is-numeric: bool,
     selected: bool,
 }
 
@@ -77,11 +79,11 @@ component PresentationOverlay inherits Rectangle {
     callback next-slide();
     callback exit-presenting();
 
-    property <float> pres-scale: Math.clamp(
-        Math.min((self.width - 48px) / 960px, (self.height - 96px) / 540px),
-        0.35,
-        1.0
+    property <float> pres-scale: Math.max(
+        0.4,
+        Math.min((self.width - 32px) / 960px, (self.height - 56px) / 540px)
     );
+    property <bool> blackout: false;
 
     width: 100%;
     height: 100%;
@@ -102,28 +104,39 @@ component PresentationOverlay inherits Rectangle {
 
         capture-key-pressed(ev) => {
             if ev.text == Key.Escape {
+                root.blackout = false;
                 root.exit-presenting();
                 return accept;
             }
-            if ev.text == Key.RightArrow || ev.text == " " {
+            if ev.text == "b" || ev.text == "B" {
+                root.blackout = !root.blackout;
+                return accept;
+            }
+            if ev.text == Key.RightArrow || ev.text == Key.PageDown || ev.text == " " || ev.text == Key.Return {
+                root.blackout = false;
                 root.next-slide();
                 return accept;
             }
-            if ev.text == Key.LeftArrow {
+            if ev.text == Key.LeftArrow || ev.text == Key.PageUp {
+                root.blackout = false;
                 root.prev-slide();
                 return accept;
             }
             reject
         }
 
-        Rectangle {
+        if !root.blackout: Rectangle {
             width: 960px * root.pres-scale;
             height: 540px * root.pres-scale;
             x: (parent.width - self.width) / 2;
-            y: Math.max(16px, (parent.height - 64px - self.height) / 2);
+            y: Math.max(12px, (parent.height - self.height) / 2);
             background: root.slide-bg-color;
-            border-radius: 8px;
+            border-radius: 6px;
             clip: true;
+
+            TouchArea {
+                clicked => { root.next-slide(); }
+            }
 
             for el in root.slide-elements: Rectangle {
                 x: el.x-px * root.pres-scale;
@@ -148,17 +161,33 @@ component PresentationOverlay inherits Rectangle {
             }
         }
 
-        // Bottom presentation controls
+        if root.blackout: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000;
+            Text {
+                text: "Blackout (Press B to resume, Esc to exit)";
+                color: #334155;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+                y: -16px;
+            }
+            TouchArea { clicked => { root.blackout = false; } }
+        }
+
+        // Bottom presentation controls (auto-dimmed when not hovered)
         Rectangle {
-            width: 320px; height: 36px;
+            width: 350px; height: 36px;
             x: (parent.width - self.width) / 2;
-            y: parent.height - 48px;
+            y: parent.height - 46px;
             border-radius: 18px;
             background: #1e293bee;
             border-width: 1px;
             border-color: #475569;
+            opacity: ctrl-hover.has-hover ? 0.96 : 0.28;
 
-            TouchArea { }
+            ctrl-hover := TouchArea { }
 
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
@@ -175,6 +204,11 @@ component PresentationOverlay inherits Rectangle {
                     width: 48px; height: 24px; border-radius: 4px; background: #334155;
                     Text { text: "Next"; color: #f8fafc; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea { mouse-cursor: pointer; clicked => { root.next-slide(); } }
+                }
+                Rectangle {
+                    width: 34px; height: 24px; border-radius: 4px; background: root.blackout ? #0f172a : #334155;
+                    Text { text: "B"; color: #f8fafc; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.blackout = !root.blackout; } }
                 }
                 Rectangle {
                     width: 58px; height: 24px; border-radius: 4px; background: #ef4444;
@@ -218,6 +252,7 @@ export component OfficeSuiteWindow inherits Window {
     in-out property <string> locale-code: "ja";
     in-out property <string> active-mode: "writer"; // "writer" | "calc" | "slides"
     in-out property <string> status-text: "Ready";
+    in-out property <string> active-doc-label: "Untitled";
     in-out property <bool> can-undo: false;
     in-out property <bool> can-redo: false;
 
@@ -230,6 +265,7 @@ export component OfficeSuiteWindow inherits Window {
     in-out property <bool> writer-edit-bold: false;
     in-out property <bool> writer-edit-italic: false;
     in-out property <string> writer-edit-align: "left";
+    in-out property <int> writer-edit-font-size: 13;
     in property <[WriterBlockItem]> writer-blocks: [];
 
     // Calc state
@@ -240,6 +276,12 @@ export component OfficeSuiteWindow inherits Window {
     in-out property <int> calc-selected-row: 7;
     in-out property <int> calc-selected-col: 5;
     in-out property <length> calc-scroll-x: 0px;
+    in-out property <length> calc-total-width: 1296px;
+    in-out property <bool> calc-editing: false;
+    in-out property <int> calc-editing-row: -1;
+    in-out property <int> calc-editing-col: -1;
+    in-out property <string> calc-editing-text: "";
+    property <bool> calc-shift-held: false;
     in property <[CalcHeaderItem]> calc-headers: [];
     in property <[CalcRowItem]> calc-rows: [];
     in property <[BarChartItem]> calc-chart-bars: [];
@@ -256,6 +298,8 @@ export component OfficeSuiteWindow inherits Window {
     in-out property <int> slide-elem-w: 200;
     in-out property <int> slide-elem-h: 80;
     in-out property <int> slide-elem-font: 16;
+    in-out property <bool> slide-inline-editing: false;
+    in-out property <string> slide-hover-cursor: "default";
     in-out property <bool> presenting: false;
     in property <[SlideThumbItem]> slide-thumbs: [];
     in property <[SlideElementItem]> slide-elements: [];
@@ -285,6 +329,9 @@ export component OfficeSuiteWindow inherits Window {
 
     // Global callbacks
     callback set-mode(string);
+    callback open-document();
+    callback save-document();
+    callback set-presenting(bool);
     callback toggle-theme();
     callback toggle-locale();
     callback undo();
@@ -300,7 +347,11 @@ export component OfficeSuiteWindow inherits Window {
     // Writer callbacks
     callback writer-select-block(int);
     callback writer-update-text(string);
+    callback writer-update-title(string);
     callback writer-add-block(string);
+    callback writer-set-block-kind(string);
+    callback writer-set-font-size(int);
+    callback writer-set-color(string);
     callback writer-delete-block();
     callback writer-move-block(int);
     callback writer-toggle-bold();
@@ -312,6 +363,10 @@ export component OfficeSuiteWindow inherits Window {
     // Calc callbacks
     callback calc-select-cell(int, int);
     callback calc-commit-formula(string);
+    callback calc-clear-cell();
+    callback calc-set-format(string);
+    callback calc-toggle-bold();
+    callback calc-resize-col(int, length);
     callback calc-import-xlsx();
     callback calc-export-xlsx();
     callback calc-export-csv();
@@ -328,8 +383,16 @@ export component OfficeSuiteWindow inherits Window {
     callback slide-stage-pointer-down(float, float);
     callback slide-stage-pointer-move(float, float);
     callback slide-stage-pointer-up();
+    callback slide-stage-double-click(float, float);
+    callback slide-stage-hover(float, float);
     callback slide-update-elem-text(string);
     callback slide-bring-forward();
+    callback slide-zorder(string);
+    callback slide-duplicate-element();
+    callback slide-nudge-element(float, float);
+    callback slide-set-elem-font(int);
+    callback slide-set-elem-color(string, string);
+    callback slide-set-meta(string, string);
     callback slide-delete-element();
     callback slide-export-pdf();
     callback slide-prev();
@@ -340,6 +403,7 @@ export component OfficeSuiteWindow inherits Window {
         height: 100%;
 
         capture-key-pressed(ev) => {
+            root.calc-shift-held = ev.modifiers.shift;
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
                 if !root.presenting {
                     if root.command-palette-open {
@@ -350,18 +414,26 @@ export component OfficeSuiteWindow inherits Window {
                 }
                 return accept;
             }
+            if ev.modifiers.control && (ev.text == "s" || ev.text == "S") && !root.presenting {
+                root.save-document();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "o" || ev.text == "O") && !root.presenting {
+                root.open-document();
+                return accept;
+            }
             if ev.text == Key.F5 && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if !root.presenting {
                     if root.active-mode != "slides" {
                         root.set-mode("slides");
                     }
-                    root.presenting = true;
+                    root.set-presenting(true);
                 }
                 return accept;
             }
             if ev.text == Key.Escape {
                 if root.presenting {
-                    root.presenting = false;
+                    root.set-presenting(false);
                     root-scope.focus();
                     return accept;
                 }
@@ -383,8 +455,20 @@ export component OfficeSuiteWindow inherits Window {
                     root-scope.focus();
                     return accept;
                 }
+                if root.slide-inline-editing {
+                    root.slide-inline-editing = false;
+                    root-scope.focus();
+                    return accept;
+                }
+                if root.calc-editing {
+                    root.calc-editing = false;
+                    root.calc-editing-row = -1;
+                    root.calc-editing-col = -1;
+                    root-scope.focus();
+                    return accept;
+                }
             }
-            if !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            if !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open && !root.calc-editing && !root.slide-inline-editing {
                 if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
                     root.redo();
                     return accept;
@@ -401,10 +485,43 @@ export component OfficeSuiteWindow inherits Window {
             reject
         }
 
+        key-released(ev) => {
+            root.calc-shift-held = ev.modifiers.shift;
+            reject
+        }
+
         key-pressed(ev) => {
-            if ev.text == "?" && !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
-                root.open-shortcuts();
-                return accept;
+            if !root.presenting && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                if ev.text == "?" {
+                    root.open-shortcuts();
+                    return accept;
+                }
+                if root.active-mode == "slides" && !root.slide-inline-editing && root.slide-selected-elem-id >= 0 {
+                    if ev.modifiers.control && (ev.text == "d" || ev.text == "D") {
+                        root.slide-duplicate-element();
+                        return accept;
+                    }
+                    if ev.text == Key.Delete || ev.text == Key.Backspace {
+                        root.slide-delete-element();
+                        return accept;
+                    }
+                    if ev.text == Key.LeftArrow {
+                        root.slide-nudge-element(ev.modifiers.shift ? -10.0 : -2.0, 0.0);
+                        return accept;
+                    }
+                    if ev.text == Key.RightArrow {
+                        root.slide-nudge-element(ev.modifiers.shift ? 10.0 : 2.0, 0.0);
+                        return accept;
+                    }
+                    if ev.text == Key.UpArrow {
+                        root.slide-nudge-element(0.0, ev.modifiers.shift ? -10.0 : -2.0);
+                        return accept;
+                    }
+                    if ev.text == Key.DownArrow {
+                        root.slide-nudge-element(0.0, ev.modifiers.shift ? 10.0 : 2.0);
+                        return accept;
+                    }
+                }
             }
             reject
         }
@@ -496,67 +613,90 @@ export component OfficeSuiteWindow inherits Window {
 
                     Rectangle { width: 1px; height: 24px; y: 14px; background: UiTokens.border-subtle; }
 
+                    // Open / Save (Ctrl+O / Ctrl+S)
+                    Rectangle {
+                        width: 48px; height: 28px; y: 12px; border-radius: 6px;
+                        background: open-doc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Open"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        open-doc-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-document(); } }
+                    }
+                    Rectangle {
+                        width: 48px; height: 28px; y: 12px; border-radius: 6px;
+                        background: save-doc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Save"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        save-doc-ta := TouchArea { mouse-cursor: pointer; clicked => { root.save-document(); } }
+                    }
+
                     // Undo / Redo
                     Rectangle {
-                        width: 58px; height: 28px; y: 12px; border-radius: 6px;
+                        width: 52px; height: 28px; y: 12px; border-radius: 6px;
                         background: undo-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         opacity: root.can-undo ? 1.0 : 0.45;
                         Text { text: @tr("Undo"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        undo-ta := TouchArea { clicked => { root.undo(); } }
+                        undo-ta := TouchArea { mouse-cursor: pointer; clicked => { root.undo(); } }
                     }
                     Rectangle {
-                        width: 58px; height: 28px; y: 12px; border-radius: 6px;
+                        width: 52px; height: 28px; y: 12px; border-radius: 6px;
                         background: redo-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         opacity: root.can-redo ? 1.0 : 0.45;
                         Text { text: @tr("Redo"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        redo-ta := TouchArea { clicked => { root.redo(); } }
+                        redo-ta := TouchArea { mouse-cursor: pointer; clicked => { root.redo(); } }
                     }
 
                     // Contextual primary export button
                     if root.active-mode == "writer": Rectangle {
-                        width: 92px; height: 28px; y: 12px; border-radius: 6px;
+                        width: 86px; height: 28px; y: 12px; border-radius: 6px;
                         background: UiTokens.accent;
                         Text { text: @tr("Export PDF"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.writer-export-pdf(); } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.writer-export-pdf(); } }
                     }
 
                     if root.active-mode == "calc": HorizontalLayout {
                         spacing: 6px;
                         Rectangle {
-                            width: 86px; height: 28px; y: 12px; border-radius: 6px;
+                            width: 82px; height: 28px; y: 12px; border-radius: 6px;
                             background: UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: @tr("Import XLSX"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.calc-import-xlsx(); } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.calc-import-xlsx(); } }
                         }
                         Rectangle {
-                            width: 88px; height: 28px; y: 12px; border-radius: 6px;
+                            width: 82px; height: 28px; y: 12px; border-radius: 6px;
                             background: #059669;
                             Text { text: @tr("Export XLSX"); color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.calc-export-xlsx(); } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.calc-export-xlsx(); } }
                         }
                     }
 
                     if root.active-mode == "slides": HorizontalLayout {
                         spacing: 6px;
                         Rectangle {
-                            width: 84px; height: 28px; y: 12px; border-radius: 6px;
+                            width: 78px; height: 28px; y: 12px; border-radius: 6px;
                             background: #7c3aed;
                             Text { text: @tr("Present"); color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.presenting = true; } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.set-presenting(true); } }
                         }
                         Rectangle {
-                            width: 88px; height: 28px; y: 12px; border-radius: 6px;
+                            width: 84px; height: 28px; y: 12px; border-radius: 6px;
                             background: UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: @tr("Export PDF"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.slide-export-pdf(); } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.slide-export-pdf(); } }
                         }
                     }
 
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text {
+                        text: root.active-doc-label;
+                        color: UiTokens.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
 
                     Rectangle {
                         width: 64px; height: 28px; y: 12px; border-radius: 6px;
@@ -629,81 +769,160 @@ export component OfficeSuiteWindow inherits Window {
                                 for kind_btn in [
                                     { id: "h1", lbl: "+H1" },
                                     { id: "h2", lbl: "+H2" },
+                                    { id: "h3", lbl: "+H3" },
                                     { id: "paragraph", lbl: "+Para" },
                                     { id: "callout", lbl: "+Callout" },
                                     { id: "bullet", lbl: "+Bullet" },
                                     { id: "table", lbl: "+Table" },
-                                    { id: "pagebreak", lbl: "+PageBreak" },
+                                    { id: "pagebreak", lbl: "+Break" },
                                 ]: Rectangle {
-                                    width: 68px; height: 26px; y: 6px; border-radius: 4px;
+                                    width: 56px; height: 26px; y: 6px; border-radius: 4px;
                                     background: add-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                                     border-width: 1px; border-color: UiTokens.border-subtle;
-                                    Text { text: kind_btn.lbl; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                                    add-ta := TouchArea { clicked => { root.writer-add-block(kind_btn.id); } }
+                                    Text { text: kind_btn.lbl; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                    add-ta := TouchArea { mouse-cursor: pointer; clicked => { root.writer-add-block(kind_btn.id); } }
                                 }
 
                                 Rectangle { width: 1px; height: 20px; y: 9px; background: UiTokens.border-subtle; }
 
                                 Rectangle {
-                                    width: 30px; height: 26px; y: 6px; border-radius: 4px;
+                                    width: 28px; height: 26px; y: 6px; border-radius: 4px;
                                     background: root.writer-edit-bold ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
                                     border-width: 1px; border-color: root.writer-edit-bold ? UiTokens.accent : UiTokens.border-subtle;
                                     Text { text: "B"; color: UiTokens.text-primary; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-                                    TouchArea { clicked => { root.writer-toggle-bold(); } }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.writer-toggle-bold(); } }
                                 }
                                 Rectangle {
-                                    width: 30px; height: 26px; y: 6px; border-radius: 4px;
+                                    width: 28px; height: 26px; y: 6px; border-radius: 4px;
                                     background: root.writer-edit-italic ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
                                     border-width: 1px; border-color: root.writer-edit-italic ? UiTokens.accent : UiTokens.border-subtle;
                                     Text { text: "I"; color: UiTokens.text-primary; font-size: 12px; font-italic: true; horizontal-alignment: center; vertical-alignment: center; }
-                                    TouchArea { clicked => { root.writer-toggle-italic(); } }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.writer-toggle-italic(); } }
                                 }
                                 for al in ["left", "center", "right"]: Rectangle {
-                                    width: 44px; height: 26px; y: 6px; border-radius: 4px;
+                                    width: 40px; height: 26px; y: 6px; border-radius: 4px;
                                     background: root.writer-edit-align == al ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
                                     border-width: 1px; border-color: root.writer-edit-align == al ? UiTokens.accent : UiTokens.border-subtle;
                                     Text { text: al; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                                    TouchArea { clicked => { root.writer-set-align(al); } }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.writer-set-align(al); } }
                                 }
                             }
                         }
 
-                        // A4 Paper Sheet Card
+                        // A4 Centered Paper Sheet Card (Direct inline TextInput editing on active block)
                         Rectangle {
                             vertical-stretch: 1;
-                            background: UiTokens.bg-elevated;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: UiTokens.border;
+                            background: transparent;
 
-                            ListView {
-                                width: 100%;
-                                height: 100%;
-                                for blk in root.writer-blocks: Rectangle {
-                                    background: blk.selected ? UiTokens.bg-selected : (blk.kind == "callout" ? UiTokens.badge-info-bg : (blk.kind == "table" ? UiTokens.bg-surface-alt : transparent));
-                                    border-width: blk.selected ? 1px : 0px;
-                                    border-color: UiTokens.accent;
-                                    border-radius: 4px;
+                            Rectangle {
+                                width: Math.min(parent.width, 760px);
+                                height: parent.height;
+                                x: (parent.width - self.width) / 2;
+                                background: UiTokens.bg-elevated;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: UiTokens.border;
 
-                                    VerticalLayout {
-                                        padding-left: 28px;
-                                        padding-right: 28px;
-                                        padding-top: blk.kind == "h1" ? 14px : 8px;
-                                        padding-bottom: 8px;
+                                VerticalLayout {
+                                    padding-top: 10px;
+                                    spacing: 4px;
 
-                                        Text {
-                                            text: blk.kind == "bullet" ? ("•  " + blk.text) : blk.text;
-                                            color: blk.kind == "pagebreak" ? UiTokens.text-muted : (blk.kind == "callout" ? UiTokens.badge-info-fg : UiTokens.text-primary);
-                                            font-size: blk.font-size-px;
-                                            font-weight: blk.bold ? 700 : 400;
-                                            font-italic: blk.italic;
-                                            horizontal-alignment: blk.align-mode == "center" ? center : (blk.align-mode == "right" ? right : left);
-                                            wrap: word-wrap;
+                                    // Editable document title bar on paper
+                                    Rectangle {
+                                        height: 30px;
+                                        HorizontalLayout {
+                                            padding-left: 28px;
+                                            padding-right: 28px;
+                                            TextInput {
+                                                text: root.writer-doc-title;
+                                                color: UiTokens.text-muted;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                edited => { root.writer-update-title(self.text); }
+                                            }
                                         }
+                                        Rectangle { y: parent.height - 1px; height: 1px; background: UiTokens.border-subtle; }
                                     }
 
-                                    TouchArea {
-                                        clicked => { root.writer-select-block(blk.block-index); }
+                                    ListView {
+                                        vertical-stretch: 1;
+                                        for blk in root.writer-blocks: Rectangle {
+                                            background: blk.selected ? UiTokens.bg-selected : (blk.kind == "callout" ? UiTokens.badge-info-bg : (blk.kind == "table" ? UiTokens.bg-surface-alt : transparent));
+                                            border-width: blk.selected ? 1px : 0px;
+                                            border-color: UiTokens.focus-ring;
+                                            border-radius: 4px;
+
+                                            if !blk.selected || blk.kind == "pagebreak": VerticalLayout {
+                                                padding-left: 28px;
+                                                padding-right: 28px;
+                                                padding-top: blk.kind == "h1" ? 14px : 8px;
+                                                padding-bottom: 8px;
+
+                                                Text {
+                                                    text: blk.kind == "bullet" ? ("•  " + blk.text) : (blk.text == "" ? " " : blk.text);
+                                                    color: blk.kind == "pagebreak" ? UiTokens.text-muted : (blk.kind == "callout" ? UiTokens.badge-info-fg : blk.color-hex);
+                                                    font-size: blk.font-size-px;
+                                                    font-weight: blk.bold ? 700 : 400;
+                                                    font-italic: blk.italic;
+                                                    horizontal-alignment: blk.align-mode == "center" ? center : (blk.align-mode == "right" ? right : left);
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            if !blk.selected || blk.kind == "pagebreak": TouchArea {
+                                                mouse-cursor: text;
+                                                clicked => { root.writer-select-block(blk.block-index); }
+                                            }
+
+                                            if blk.selected && blk.kind != "pagebreak": HorizontalLayout {
+                                                padding-left: 28px;
+                                                padding-right: 28px;
+                                                padding-top: blk.kind == "h1" ? 14px : 8px;
+                                                padding-bottom: 8px;
+                                                spacing: 6px;
+
+                                                if blk.kind == "bullet": Text {
+                                                    text: "•";
+                                                    color: blk.color-hex;
+                                                    font-size: blk.font-size-px;
+                                                    font-weight: 700;
+                                                }
+
+                                                active-blk-input := TextInput {
+                                                    horizontal-stretch: 1;
+                                                    single-line: false;
+                                                    wrap: word-wrap;
+                                                    text: blk.text;
+                                                    color: blk.kind == "callout" ? UiTokens.badge-info-fg : blk.color-hex;
+                                                    font-size: blk.font-size-px;
+                                                    font-weight: blk.bold ? 700 : 400;
+                                                    font-italic: blk.italic;
+                                                    horizontal-alignment: blk.align-mode == "center" ? center : (blk.align-mode == "right" ? right : left);
+                                                    init => { self.focus(); }
+                                                    edited => { root.writer-update-text(self.text); }
+                                                    key-pressed(ev) => {
+                                                        if ev.modifiers.control && ev.text == Key.Return {
+                                                            root.writer-add-block("paragraph");
+                                                            return accept;
+                                                        }
+                                                        if ev.modifiers.control && (ev.text == "b" || ev.text == "B") {
+                                                            root.writer-toggle-bold();
+                                                            return accept;
+                                                        }
+                                                        if ev.modifiers.control && (ev.text == "i" || ev.text == "I") {
+                                                            root.writer-toggle-italic();
+                                                            return accept;
+                                                        }
+                                                        if ev.text == Key.Backspace && self.text == "" && root.writer-blocks.length > 1 {
+                                                            root.writer-delete-block();
+                                                            return accept;
+                                                        }
+                                                        reject
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -718,7 +937,7 @@ export component OfficeSuiteWindow inherits Window {
                     }
                 }
 
-                // Right Block Editor & Document Stats
+                // Right Block Style & Document Inspector (direct editing happens on paper)
                 Rectangle {
                     width: root.writer-inspector-width;
                     background: UiTokens.bg-surface;
@@ -728,14 +947,65 @@ export component OfficeSuiteWindow inherits Window {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 10px;
+                        alignment: start;
 
                         Text { text: "Selected Block Inspector"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; }
                         Text { text: "Block #" + (root.writer-selected-idx + 1) + " (" + root.writer-edit-kind + ")"; color: UiTokens.text-primary; font-size: 12px; font-weight: 600; }
 
-                        TextEdit {
-                            vertical-stretch: 1;
-                            text <=> root.writer-edit-text;
-                            edited(t) => { root.writer-update-text(t); }
+                        Text { text: "Convert Block Type"; color: UiTokens.text-muted; font-size: 10px; font-weight: 600; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for bk in [
+                                { id: "paragraph", lbl: "P" },
+                                { id: "h1", lbl: "H1" },
+                                { id: "h2", lbl: "H2" },
+                                { id: "h3", lbl: "H3" },
+                                { id: "callout", lbl: "Note" },
+                                { id: "bullet", lbl: "List" },
+                                { id: "table", lbl: "Tbl" },
+                            ]: Rectangle {
+                                horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                background: root.writer-edit-kind == bk.id ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                                border-width: 1px; border-color: root.writer-edit-kind == bk.id ? UiTokens.accent : UiTokens.border-subtle;
+                                Text { text: bk.lbl; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-set-block-kind(bk.id); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Font Size:"; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
+                            Rectangle {
+                                width: 26px; height: 24px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "-"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-set-font-size(root.writer-edit-font-size - 1); } }
+                            }
+                            Text { text: root.writer-edit-font-size + "px"; color: UiTokens.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            Rectangle {
+                                width: 26px; height: 24px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "+"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-set-font-size(root.writer-edit-font-size + 1); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Color:"; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
+                            for sw in [
+                                { hex: "#0f172a", col: #0f172a },
+                                { hex: "#334155", col: #334155 },
+                                { hex: "#1e40af", col: #1e40af },
+                                { hex: "#047857", col: #047857 },
+                                { hex: "#b91c1c", col: #b91c1c },
+                                { hex: "#6d28d9", col: #6d28d9 },
+                            ]: Rectangle {
+                                width: 20px; height: 20px; border-radius: 10px;
+                                background: sw.col;
+                                border-width: 1px; border-color: UiTokens.border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-set-color(sw.hex); } }
+                            }
                         }
 
                         HorizontalLayout {
@@ -744,19 +1014,19 @@ export component OfficeSuiteWindow inherits Window {
                                 horizontal-stretch: 1; height: 28px; border-radius: 4px;
                                 background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                                 Text { text: "Move Up"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.writer-move-block(-1); } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-move-block(-1); } }
                             }
                             Rectangle {
                                 horizontal-stretch: 1; height: 28px; border-radius: 4px;
                                 background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                                 Text { text: "Move Down"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.writer-move-block(1); } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-move-block(1); } }
                             }
                             Rectangle {
                                 horizontal-stretch: 1; height: 28px; border-radius: 4px;
                                 background: UiTokens.badge-error-bg; border-width: 1px; border-color: UiTokens.badge-error-fg;
                                 Text { text: "Delete"; color: UiTokens.badge-error-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.writer-delete-block(); } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.writer-delete-block(); } }
                             }
                         }
 
@@ -764,7 +1034,7 @@ export component OfficeSuiteWindow inherits Window {
                             height: 28px; border-radius: 4px;
                             background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                             Text { text: "Export Markdown (.md)"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.writer-export-markdown(); } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.writer-export-markdown(); } }
                         }
 
                         Rectangle {
@@ -777,6 +1047,7 @@ export component OfficeSuiteWindow inherits Window {
                                 spacing: 4px;
                                 Text { text: "Document Metrics"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; }
                                 Text { text: root.writer-stats-text; color: UiTokens.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                Text { text: "Tip: Click any block on paper to edit directly. Ctrl+Enter adds next paragraph."; color: UiTokens.text-muted; font-size: 10px; wrap: word-wrap; }
                             }
                         }
                     }
@@ -811,21 +1082,54 @@ export component OfficeSuiteWindow inherits Window {
                         horizontal-stretch: 1;
                         text <=> root.calc-formula-input;
                         placeholder-text: "Enter value or formula (e.g. =SUM(B2:E2), =IF(F2>=H2, \"OK\", \"LOW\"))";
-                        accepted(t) => { root.calc-commit-formula(t); }
+                        accepted(t) => {
+                            root.calc-editing = false;
+                            root.calc-editing-row = -1;
+                            root.calc-editing-col = -1;
+                            root.calc-commit-formula(t);
+                        }
                     }
 
                     Rectangle {
-                        width: 72px; border-radius: 6px;
+                        width: 58px; border-radius: 6px;
                         background: #059669;
                         Text { text: "Apply"; color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.calc-commit-formula(root.calc-formula-input); } }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.calc-editing = false;
+                                root.calc-editing-row = -1;
+                                root.calc-editing-col = -1;
+                                root.calc-commit-formula(root.calc-formula-input);
+                            }
+                        }
+                    }
+
+                    // Format Bar (General, Comma, Currency, Percent, Fixed2, Bold)
+                    for fmt_btn in [
+                        { id: "general", lbl: "Gen" },
+                        { id: "comma", lbl: "," },
+                        { id: "currency", lbl: "¥" },
+                        { id: "percent", lbl: "%" },
+                        { id: "fixed2", lbl: ".00" },
+                    ]: Rectangle {
+                        width: 30px; border-radius: 4px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: fmt_btn.lbl; color: UiTokens.text-primary; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-set-format(fmt_btn.id); } }
+                    }
+                    Rectangle {
+                        width: 28px; border-radius: 4px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "B"; color: UiTokens.text-primary; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-toggle-bold(); } }
                     }
 
                     Rectangle {
-                        width: 82px; border-radius: 6px;
+                        width: 74px; border-radius: 6px;
                         background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                         Text { text: "Export CSV"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.calc-export-csv(); } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-export-csv(); } }
                     }
 
                     Text { text: root.calc-recalc-badge; color: UiTokens.text-muted; font-size: 11px; vertical-alignment: center; }
@@ -836,11 +1140,11 @@ export component OfficeSuiteWindow inherits Window {
                     vertical-stretch: 1;
                     spacing: 10px;
 
-                    // Virtualized 2D Grid
+                    // Virtualized 2D Grid with Keyboard Navigation & Direct Inline Editing
                     calc-grid-box := Rectangle {
                         property <length> calc-max-scroll-x: Math.max(
                             0px,
-                            root.calc-headers.length * 108px - Math.max(1px, self.width - 44px)
+                            root.calc-total-width - Math.max(1px, self.width - 44px)
                         );
                         horizontal-stretch: 1;
                         background: UiTokens.bg-elevated;
@@ -849,53 +1153,86 @@ export component OfficeSuiteWindow inherits Window {
                         border-color: UiTokens.border;
                         clip: true;
 
-                        VerticalLayout {
-                            spacing: 0px;
+                        calc-grid-scope := FocusScope {
+                            width: 100%;
+                            height: 100%;
 
-                            // Sticky Column Header Row (frozen '#' gutter + scrollable A..N)
-                            Rectangle {
-                                height: 28px;
-                                background: UiTokens.bg-surface-alt;
-                                border-width: 1px;
-                                border-color: UiTokens.border-subtle;
-                                clip: true;
-
-                                HorizontalLayout {
-                                    spacing: 0px;
-
-                                    Rectangle {
-                                        width: 44px;
-                                        background: UiTokens.bg-surface-alt;
-                                        border-width: 1px;
-                                        border-color: UiTokens.border-subtle;
-                                        Text { text: "#"; color: UiTokens.text-muted; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                    }
-
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        clip: true;
-
-                                        HorizontalLayout {
-                                            x: -Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x);
-                                            spacing: 0px;
-
-                                            for hdr in root.calc-headers: Rectangle {
-                                                width: hdr.width-px;
-                                                border-width: 1px;
-                                                border-color: UiTokens.border-subtle;
-                                                background: hdr.col-idx == root.calc-selected-col ? UiTokens.bg-selected : transparent;
-                                                Text { text: hdr.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
+                            key-pressed(ev) => {
+                                if root.calc-editing {
+                                    return reject;
                                 }
+                                let max-r = Math.max(0, root.calc-rows.length - 1);
+                                let max-c = Math.max(0, root.calc-headers.length - 1);
+                                if ev.text == Key.UpArrow {
+                                    root.calc-select-cell(Math.max(0, root.calc-selected-row - 1), root.calc-selected-col);
+                                    return accept;
+                                }
+                                if ev.text == Key.DownArrow {
+                                    root.calc-select-cell(Math.min(max-r, root.calc-selected-row + 1), root.calc-selected-col);
+                                    return accept;
+                                }
+                                if ev.text == Key.LeftArrow {
+                                    root.calc-select-cell(root.calc-selected-row, Math.max(0, root.calc-selected-col - 1));
+                                    return accept;
+                                }
+                                if ev.text == Key.RightArrow {
+                                    root.calc-select-cell(root.calc-selected-row, Math.min(max-c, root.calc-selected-col + 1));
+                                    return accept;
+                                }
+                                if ev.text == Key.Tab {
+                                    if ev.modifiers.shift {
+                                        root.calc-select-cell(root.calc-selected-row, Math.max(0, root.calc-selected-col - 1));
+                                    } else {
+                                        root.calc-select-cell(root.calc-selected-row, Math.min(max-c, root.calc-selected-col + 1));
+                                    }
+                                    return accept;
+                                }
+                                if ev.text == Key.Backtab {
+                                    root.calc-select-cell(root.calc-selected-row, Math.max(0, root.calc-selected-col - 1));
+                                    return accept;
+                                }
+                                if ev.text == Key.Home {
+                                    root.calc-select-cell(root.calc-selected-row, 0);
+                                    return accept;
+                                }
+                                if ev.text == Key.End {
+                                    root.calc-select-cell(root.calc-selected-row, max-c);
+                                    return accept;
+                                }
+                                if ev.text == Key.Delete || ev.text == Key.Backspace {
+                                    root.calc-clear-cell();
+                                    return accept;
+                                }
+                                if ev.text == Key.F2 || ev.text == Key.Return {
+                                    root.calc-editing = true;
+                                    root.calc-editing-row = root.calc-selected-row;
+                                    root.calc-editing-col = root.calc-selected-col;
+                                    root.calc-editing-text = root.calc-formula-input;
+                                    return accept;
+                                }
+                                if !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta
+                                    && ev.text != "" && ev.text != Key.Escape && ev.text != Key.Shift
+                                    && ev.text != Key.Control && ev.text != Key.Alt && ev.text != Key.Meta
+                                {
+                                    root.calc-editing = true;
+                                    root.calc-editing-row = root.calc-selected-row;
+                                    root.calc-editing-col = root.calc-selected-col;
+                                    root.calc-editing-text = ev.text;
+                                    root.calc-formula-input = ev.text;
+                                    return accept;
+                                }
+                                reject
                             }
 
-                            // Virtualized Rows (frozen row-number gutter + scrollable cells)
-                            ListView {
-                                vertical-stretch: 1;
-                                for row in root.calc-rows: Rectangle {
+                            VerticalLayout {
+                                spacing: 0px;
+
+                                // Sticky Column Header Row (frozen '#' gutter + resizable A..N)
+                                Rectangle {
                                     height: 28px;
+                                    background: UiTokens.bg-surface-alt;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
                                     clip: true;
 
                                     HorizontalLayout {
@@ -903,10 +1240,10 @@ export component OfficeSuiteWindow inherits Window {
 
                                         Rectangle {
                                             width: 44px;
-                                            background: row.row-idx == root.calc-selected-row ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                                            background: UiTokens.bg-surface-alt;
                                             border-width: 1px;
                                             border-color: UiTokens.border-subtle;
-                                            Text { text: row.row-label; color: UiTokens.text-muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                            Text { text: "#"; color: UiTokens.text-muted; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                                         }
 
                                         Rectangle {
@@ -917,60 +1254,257 @@ export component OfficeSuiteWindow inherits Window {
                                                 x: -Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x);
                                                 spacing: 0px;
 
-                                                for cell in row.cells: Rectangle {
-                                                    width: 108px;
-                                                    background: cell.selected ? UiTokens.bg-selected : (cell.is-error ? UiTokens.badge-error-bg : (row.row-idx == 0 ? UiTokens.bg-surface : transparent));
-                                                    border-width: cell.selected ? 2px : 1px;
-                                                    border-color: cell.selected ? UiTokens.accent : UiTokens.border-subtle;
+                                                for hdr in root.calc-headers: Rectangle {
+                                                    width: hdr.width-px;
+                                                    border-width: 1px;
+                                                    border-color: UiTokens.border-subtle;
+                                                    background: hdr.col-idx == root.calc-selected-col ? UiTokens.bg-selected : transparent;
+                                                    Text { text: hdr.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
 
-                                                    Text {
-                                                        x: 6px;
-                                                        width: parent.width - 12px;
+                                                    // Column resize handle (right 6px)
+                                                    Rectangle {
+                                                        x: parent.width - 4px;
+                                                        y: 0px;
+                                                        width: 6px;
                                                         height: parent.height;
-                                                        text: cell.text;
-                                                        color: cell.is-error ? UiTokens.badge-error-fg : (cell.is-formula ? UiTokens.accent : UiTokens.text-primary);
-                                                        font-size: 11px;
-                                                        font-weight: cell.bold ? 700 : 400;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-
-                                                    TouchArea {
-                                                        clicked => { root.calc-select-cell(row.row-idx, cell.col-idx); }
+                                                        background: col-rz-ta.has-hover || col-rz-ta.pressed ? UiTokens.accent : transparent;
+                                                        property <length> drag-start-w: 108px;
+                                                        property <length> drag-start-x: 0px;
+                                                        col-rz-ta := TouchArea {
+                                                            mouse-cursor: col-resize;
+                                                            pointer-event(ev) => {
+                                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                                    parent.drag-start-w = hdr.width-px;
+                                                                    parent.drag-start-x = self.mouse-x;
+                                                                }
+                                                            }
+                                                            moved => {
+                                                                if self.pressed {
+                                                                    let next-w = clamp(parent.drag-start-w + (self.mouse-x - parent.drag-start-x), 56px, 360px);
+                                                                    root.calc-resize-col(hdr.col-idx, next-w);
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
 
-                            // Horizontal Scroll Controls (always mounted to avoid Slint 1.19 binding loop)
-                            Rectangle {
-                                height: 24px;
-                                background: UiTokens.bg-surface-alt;
-                                border-width: 1px;
-                                border-color: UiTokens.border-subtle;
+                                // Virtualized Rows (frozen row-number gutter + scrollable cells)
+                                ListView {
+                                    vertical-stretch: 1;
+                                    for row in root.calc-rows: Rectangle {
+                                        height: 28px;
+                                        clip: true;
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 8px;
-                                    alignment: start;
+                                        HorizontalLayout {
+                                            spacing: 0px;
 
-                                    Rectangle {
-                                        width: 56px; height: 18px; y: 3px; border-radius: 3px;
-                                        background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
-                                        Text { text: "< Scroll"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-scroll-x = Math.max(0px, Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x) - 160px); } }
+                                            Rectangle {
+                                                width: 44px;
+                                                background: row.row-idx == root.calc-selected-row ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                                                border-width: 1px;
+                                                border-color: UiTokens.border-subtle;
+                                                Text { text: row.row-label; color: UiTokens.text-muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                clip: true;
+
+                                                HorizontalLayout {
+                                                    x: -Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x);
+                                                    spacing: 0px;
+
+                                                    for cell in row.cells: Rectangle {
+                                                        property <bool> is-cell-editing: root.calc-editing
+                                                            && root.calc-editing-row == row.row-idx
+                                                            && root.calc-editing-col == cell.col-idx;
+                                                        width: cell.col-idx < root.calc-headers.length ? root.calc-headers[cell.col-idx].width-px : 108px;
+                                                        background: cell.selected ? UiTokens.bg-selected : (cell.is-error ? UiTokens.badge-error-bg : (row.row-idx == 0 ? UiTokens.bg-surface : transparent));
+                                                        border-width: cell.selected ? 2px : 1px;
+                                                        border-color: cell.selected ? UiTokens.focus-ring : UiTokens.border-subtle;
+
+                                                        if !self.is-cell-editing: Text {
+                                                            x: 6px;
+                                                            width: parent.width - 12px;
+                                                            height: parent.height;
+                                                            text: cell.text;
+                                                            color: cell.is-error ? UiTokens.badge-error-fg : (cell.is-formula ? UiTokens.accent : UiTokens.text-primary);
+                                                            font-size: 11px;
+                                                            font-weight: cell.bold ? 700 : 400;
+                                                            horizontal-alignment: cell.is-numeric ? right : left;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        if !self.is-cell-editing: TouchArea {
+                                                            scroll-event(ev) => {
+                                                                if calc-grid-box.calc-max-scroll-x > 0px {
+                                                                    if ev.delta-x != 0px {
+                                                                        root.calc-scroll-x = clamp(root.calc-scroll-x - ev.delta-x, 0px, calc-grid-box.calc-max-scroll-x);
+                                                                        return accept;
+                                                                    }
+                                                                    if root.calc-shift-held && ev.delta-y != 0px {
+                                                                        root.calc-scroll-x = clamp(root.calc-scroll-x - ev.delta-y, 0px, calc-grid-box.calc-max-scroll-x);
+                                                                        return accept;
+                                                                    }
+                                                                }
+                                                                reject
+                                                            }
+                                                            clicked => {
+                                                                if root.calc-editing {
+                                                                    root.calc-editing = false;
+                                                                    root.calc-editing-row = -1;
+                                                                    root.calc-editing-col = -1;
+                                                                }
+                                                                calc-grid-scope.focus();
+                                                                root.calc-select-cell(row.row-idx, cell.col-idx);
+                                                            }
+                                                            double-clicked => {
+                                                                root.calc-select-cell(row.row-idx, cell.col-idx);
+                                                                root.calc-editing = true;
+                                                                root.calc-editing-row = row.row-idx;
+                                                                root.calc-editing-col = cell.col-idx;
+                                                                root.calc-editing-text = root.calc-formula-input;
+                                                            }
+                                                        }
+
+                                                        if self.is-cell-editing: TextInput {
+                                                            x: 4px;
+                                                            y: 2px;
+                                                            width: parent.width - 8px;
+                                                            height: parent.height - 4px;
+                                                            text: root.calc-editing-text;
+                                                            color: UiTokens.text-primary;
+                                                            font-size: 11px;
+                                                            vertical-alignment: center;
+                                                            init => { self.focus(); }
+                                                            edited => {
+                                                                root.calc-editing-text = self.text;
+                                                                root.calc-formula-input = self.text;
+                                                            }
+                                                            key-pressed(ev) => {
+                                                                let max-r = Math.max(0, root.calc-rows.length - 1);
+                                                                let max-c = Math.max(0, root.calc-headers.length - 1);
+                                                                if ev.text == Key.Return {
+                                                                    let val = self.text;
+                                                                    root.calc-editing = false;
+                                                                    root.calc-editing-row = -1;
+                                                                    root.calc-editing-col = -1;
+                                                                    root.calc-commit-formula(val);
+                                                                    let next-r = ev.modifiers.shift ? Math.max(0, row.row-idx - 1) : Math.min(max-r, row.row-idx + 1);
+                                                                    root.calc-select-cell(next-r, cell.col-idx);
+                                                                    calc-grid-scope.focus();
+                                                                    return accept;
+                                                                }
+                                                                if ev.text == Key.Tab || ev.text == Key.Backtab {
+                                                                    let val = self.text;
+                                                                    root.calc-editing = false;
+                                                                    root.calc-editing-row = -1;
+                                                                    root.calc-editing-col = -1;
+                                                                    root.calc-commit-formula(val);
+                                                                    let next-c = (ev.text == Key.Backtab || ev.modifiers.shift) ? Math.max(0, cell.col-idx - 1) : Math.min(max-c, cell.col-idx + 1);
+                                                                    root.calc-select-cell(row.row-idx, next-c);
+                                                                    calc-grid-scope.focus();
+                                                                    return accept;
+                                                                }
+                                                                if ev.text == Key.Escape {
+                                                                    root.calc-editing = false;
+                                                                    root.calc-editing-row = -1;
+                                                                    root.calc-editing-col = -1;
+                                                                    calc-grid-scope.focus();
+                                                                    return accept;
+                                                                }
+                                                                reject
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    Rectangle {
-                                        width: 56px; height: 18px; y: 3px; border-radius: 3px;
-                                        background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
-                                        Text { text: "Scroll >"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { root.calc-scroll-x = Math.min(calc-grid-box.calc-max-scroll-x, Math.min(root.calc-scroll-x, calc-grid-box.calc-max-scroll-x) + 160px); } }
+                                }
+
+                                // Draggable Horizontal Scrollbar + Sheet Name
+                                Rectangle {
+                                    height: 24px;
+                                    background: UiTokens.bg-surface-alt;
+                                    border-width: 1px;
+                                    border-color: UiTokens.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
+                                        alignment: stretch;
+
+                                        Text { text: "Sheet: " + root.calc-sheet-name; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
+
+                                        // Draggable horizontal scrollbar track
+                                        calc-hscroll-track := Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 12px;
+                                            y: 6px;
+                                            border-radius: 6px;
+                                            background: UiTokens.bg-surface;
+                                            border-width: 1px;
+                                            border-color: UiTokens.border-subtle;
+
+                                            property <float> visible-ratio: Math.clamp(
+                                                Math.max(1px, calc-grid-box.width - 44px) / Math.max(1px, root.calc-total-width),
+                                                0.12,
+                                                1.0
+                                            );
+                                            property <length> thumb-w: Math.max(32px, self.width * self.visible-ratio);
+                                            property <length> track-range: Math.max(1px, self.width - self.thumb-w);
+                                            property <float> scroll-ratio: calc-grid-box.calc-max-scroll-x > 0px
+                                                ? Math.clamp(root.calc-scroll-x / calc-grid-box.calc-max-scroll-x, 0.0, 1.0)
+                                                : 0.0;
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if calc-grid-box.calc-max-scroll-x > 0px {
+                                                        let r = Math.clamp((self.mouse-x - calc-hscroll-track.thumb-w / 2) / calc-hscroll-track.track-range, 0.0, 1.0);
+                                                        root.calc-scroll-x = calc-grid-box.calc-max-scroll-x * r;
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                x: calc-hscroll-track.track-range * calc-hscroll-track.scroll-ratio;
+                                                y: 1px;
+                                                width: calc-hscroll-track.thumb-w;
+                                                height: parent.height - 2px;
+                                                border-radius: 5px;
+                                                background: hthumb-ta.pressed ? UiTokens.accent : (hthumb-ta.has-hover ? UiTokens.text-secondary : UiTokens.border);
+                                                property <length> drag-start-scroll: 0px;
+                                                property <length> drag-start-x: 0px;
+                                                hthumb-ta := TouchArea {
+                                                    mouse-cursor: grab;
+                                                    pointer-event(ev) => {
+                                                        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                            parent.drag-start-scroll = root.calc-scroll-x;
+                                                            parent.drag-start-x = self.mouse-x;
+                                                        }
+                                                    }
+                                                    moved => {
+                                                        if self.pressed && calc-grid-box.calc-max-scroll-x > 0px {
+                                                            let delta-r = (self.mouse-x - parent.drag-start-x) / calc-hscroll-track.track-range;
+                                                            root.calc-scroll-x = clamp(
+                                                                parent.drag-start-scroll + calc-grid-box.calc-max-scroll-x * delta-r,
+                                                                0px,
+                                                                calc-grid-box.calc-max-scroll-x
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    Text { text: "Sheet: " + root.calc-sheet-name; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
                                 }
                             }
                         }
@@ -1192,28 +1726,38 @@ export component OfficeSuiteWindow inherits Window {
                                         vertical-alignment: center;
                                     }
 
-                                    // Visual bottom-right resize handle (hit-tested by stationary stage TouchArea)
-                                    if el.selected: Rectangle {
-                                        x: parent.width - 10px;
-                                        y: parent.height - 10px;
-                                        width: 12px;
-                                        height: 12px;
-                                        border-radius: 2px;
-                                        background: #38bdf8;
-                                        border-width: 1px;
-                                        border-color: #ffffff;
-                                    }
+                                    // 8-point visual resize handles (hit-tested by stationary stage TouchArea)
+                                    if el.selected: Rectangle { x: -4px; y: -4px; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: (parent.width - 8px) / 2; y: -4px; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: parent.width - 4px; y: -4px; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: parent.width - 4px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: parent.width - 10px; y: parent.height - 10px; width: 12px; height: 12px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: (parent.width - 8px) / 2; y: parent.height - 4px; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: -4px; y: parent.height - 4px; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
+                                    if el.selected: Rectangle { x: -4px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: #38bdf8; border-width: 1px; border-color: #ffffff; }
                                 }
 
                                 // Stationary stage-level TouchArea: immune to element model updates & local-coord oscillation
                                 stage-ta := TouchArea {
                                     width: 100%;
                                     height: 100%;
-                                    mouse-cursor: self.pressed ? grabbing : pointer;
+                                    mouse-cursor: self.pressed ? grabbing
+                                        : (root.slide-hover-cursor == "nwse" ? nwse-resize
+                                        : (root.slide-hover-cursor == "nesw" ? nesw-resize
+                                        : (root.slide-hover-cursor == "ns" ? ns-resize
+                                        : (root.slide-hover-cursor == "ew" ? ew-resize
+                                        : (root.slide-hover-cursor == "move" ? grab : default)))));
                                     accessible-role: groupbox;
                                     accessible-label: "Slide Canvas Stage";
+                                    double-clicked => {
+                                        root.slide-stage-double-click(
+                                            (self.mouse-x / 1px) / stage-host.stage-scale,
+                                            (self.mouse-y / 1px) / stage-host.stage-scale,
+                                        );
+                                    }
                                     pointer-event(ev) => {
                                         if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                            root.slide-inline-editing = false;
                                             root-scope.focus();
                                             root.slide-stage-pointer-down(
                                                 (self.mouse-x / 1px) / stage-host.stage-scale,
@@ -1236,6 +1780,45 @@ export component OfficeSuiteWindow inherits Window {
                                                 (self.mouse-x / 1px) / stage-host.stage-scale,
                                                 (self.mouse-y / 1px) / stage-host.stage-scale,
                                             );
+                                        } else {
+                                            root.slide-stage-hover(
+                                                (self.mouse-x / 1px) / stage-host.stage-scale,
+                                                (self.mouse-y / 1px) / stage-host.stage-scale,
+                                            );
+                                        }
+                                    }
+                                }
+
+                                // Direct on-canvas inline TextInput overlay on double-click
+                                if root.slide-inline-editing && root.slide-selected-elem-id >= 0: Rectangle {
+                                    x: root.slide-elem-x * 1px * stage-host.stage-scale;
+                                    y: root.slide-elem-y * 1px * stage-host.stage-scale;
+                                    width: Math.max(80px, root.slide-elem-w * 1px * stage-host.stage-scale);
+                                    height: Math.max(40px, root.slide-elem-h * 1px * stage-host.stage-scale);
+                                    background: #0f172ae6;
+                                    border-radius: 4px;
+                                    border-width: 2px;
+                                    border-color: UiTokens.focus-ring;
+
+                                    TextInput {
+                                        x: 6px;
+                                        y: 4px;
+                                        width: parent.width - 12px;
+                                        height: parent.height - 8px;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        text: root.slide-elem-text;
+                                        color: #ffffff;
+                                        font-size: Math.max(11px, root.slide-elem-font * 1px * stage-host.stage-scale);
+                                        init => { self.focus(); }
+                                        edited => { root.slide-update-elem-text(self.text); }
+                                        key-pressed(ev) => {
+                                            if ev.text == Key.Escape {
+                                                root.slide-inline-editing = false;
+                                                root-scope.focus();
+                                                return accept;
+                                            }
+                                            reject
                                         }
                                     }
                                 }
@@ -1251,7 +1834,7 @@ export component OfficeSuiteWindow inherits Window {
                     }
                 }
 
-                // Right Element Property Inspector
+                // Right Element & Slide Style Inspector
                 Rectangle {
                     width: root.slides-inspector-width;
                     background: UiTokens.bg-surface;
@@ -1259,36 +1842,129 @@ export component OfficeSuiteWindow inherits Window {
                     border-color: UiTokens.border-subtle;
 
                     VerticalLayout {
-                        padding: 12px;
-                        spacing: 10px;
+                        padding: 10px;
+                        spacing: 8px;
                         alignment: start;
+
+                        Text { text: "Slide Attributes"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; }
+                        LineEdit {
+                            text: root.slide-title;
+                            placeholder-text: "Slide title";
+                            edited(t) => { root.slide-set-meta(t, ""); }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "BG:"; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
+                            for sbg in [
+                                { hex: "#0f172a", col: #0f172a },
+                                { hex: "#111827", col: #111827 },
+                                { hex: "#1e3a8a", col: #1e3a8a },
+                                { hex: "#f8fafc", col: #f8fafc },
+                                { hex: "#fefce8", col: #fefce8 },
+                                { hex: "#064e3b", col: #064e3b },
+                            ]: Rectangle {
+                                width: 18px; height: 18px; border-radius: 9px;
+                                background: sbg.col; border-width: 1px; border-color: UiTokens.border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-set-meta("", sbg.hex); } }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: UiTokens.border-subtle; }
 
                         Text { text: "Element Properties"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; }
                         Text {
-                            text: root.slide-selected-elem-id >= 0 ? ("ID #" + root.slide-selected-elem-id + "  (" + root.slide-elem-x + ", " + root.slide-elem-y + ")  " + root.slide-elem-w + "x" + root.slide-elem-h) : "Click an element on the slide";
+                            text: root.slide-selected-elem-id >= 0 ? ("ID #" + root.slide-selected-elem-id + "  (" + root.slide-elem-x + ", " + root.slide-elem-y + ")  " + root.slide-elem-w + "x" + root.slide-elem-h) : "Click or double-click an element";
                             color: UiTokens.text-primary;
                             font-size: 11px;
                         }
 
                         TextEdit {
-                            height: 120px;
-                            text <=> root.slide-elem-text;
+                            height: 86px;
+                            text: root.slide-elem-text;
                             edited(t) => { root.slide-update-elem-text(t); }
                         }
 
                         HorizontalLayout {
                             spacing: 6px;
+                            Text { text: "Font:"; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
                             Rectangle {
-                                horizontal-stretch: 1; height: 28px; border-radius: 4px;
+                                width: 24px; height: 22px; border-radius: 4px;
                                 background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
-                                Text { text: "Bring Forward"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.slide-bring-forward(); } }
+                                Text { text: "-"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-set-elem-font(root.slide-elem-font - 2); } }
+                            }
+                            Text { text: root.slide-elem-font + "px"; color: UiTokens.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            Rectangle {
+                                width: 24px; height: 22px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "+"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-set-elem-font(root.slide-elem-font + 2); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Text { text: "Fill:"; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
+                            for fc in [
+                                { hex: "#1e3a8a", col: #1e3a8a },
+                                { hex: "#1e293b", col: #1e293b },
+                                { hex: "#4f46e5", col: #4f46e5 },
+                                { hex: "#059669", col: #059669 },
+                                { hex: "#eff6ff", col: #eff6ff },
+                                { hex: "#00000000", col: Colors.transparent },
+                            ]: Rectangle {
+                                width: 18px; height: 18px; border-radius: 4px;
+                                background: fc.col; border-width: 1px; border-color: UiTokens.border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-set-elem-color("fill", fc.hex); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Text { text: "Text:"; color: UiTokens.text-muted; font-size: 10px; vertical-alignment: center; }
+                            for tc in [
+                                { hex: "#ffffff", col: #ffffff },
+                                { hex: "#0f172a", col: #0f172a },
+                                { hex: "#38bdf8", col: #38bdf8 },
+                                { hex: "#34d399", col: #34d399 },
+                                { hex: "#facc15", col: #facc15 },
+                                { hex: "#f43f5e", col: #f43f5e },
+                            ]: Rectangle {
+                                width: 18px; height: 18px; border-radius: 4px;
+                                background: tc.col; border-width: 1px; border-color: UiTokens.border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-set-elem-color("text", tc.hex); } }
+                            }
+                        }
+
+                        // Z-Order 4 buttons
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for zo in [
+                                { id: "front", lbl: "Front" },
+                                { id: "forward", lbl: "Fwd" },
+                                { id: "backward", lbl: "Back" },
+                                { id: "bottom", lbl: "Bot" },
+                            ]: Rectangle {
+                                horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: zo.lbl; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-zorder(zo.id); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                horizontal-stretch: 1; height: 26px; border-radius: 4px;
+                                background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "Duplicate"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-duplicate-element(); } }
                             }
                             Rectangle {
-                                horizontal-stretch: 1; height: 28px; border-radius: 4px;
+                                horizontal-stretch: 1; height: 26px; border-radius: 4px;
                                 background: UiTokens.badge-error-bg; border-width: 1px; border-color: UiTokens.badge-error-fg;
                                 Text { text: "Delete"; color: UiTokens.badge-error-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.slide-delete-element(); } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.slide-delete-element(); } }
                             }
                         }
                     }
@@ -1359,7 +2035,7 @@ export component OfficeSuiteWindow inherits Window {
         prev-slide => { root.slide-prev(); }
         next-slide => { root.slide-next(); }
         exit-presenting => {
-            root.presenting = false;
+            root.set-presenting(false);
             root-scope.focus();
         }
     }

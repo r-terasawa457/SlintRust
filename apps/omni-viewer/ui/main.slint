@@ -1,4 +1,4 @@
-import { AboutSlint, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { AboutSlint, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import {
     UiTokens,
     ZoomableViewport,
@@ -78,6 +78,8 @@ export component OmniViewerWindow inherits Window {
     in-out property <length> md-scroll-y: 0px;
     in-out property <string> locale-code: "ja";
     in-out property <string> active-filter: "ALL";
+    in-out property <string> library-search-query: "";
+    in-out property <string> library-sort-mode: "name"; // "name" | "size" | "type"
     in-out property <string> active-mode: "pdf"; // "pdf" | "image" | "markdown" | "video"
     in-out property <string> active-title: "";
     in-out property <string> viewport-badge: "";
@@ -86,11 +88,24 @@ export component OmniViewerWindow inherits Window {
     in-out property <float> zoom-scale: 1.0;
     in-out property <length> pan-x: 0px;
     in-out property <length> pan-y: 0px;
-    in-out property <length> base-img-width: 595px;
-    in-out property <length> base-img-height: 842px;
+    in-out property <float> frame-logical-w: 595.0;
+    in-out property <float> frame-logical-h: 842.0;
+    property <float> fit-scale-factor: min(1.0, min(
+        max(320.0, (actual-viewport-width / 1px) - 24.0) / max(1.0, frame-logical-w),
+        max(240.0, (actual-viewport-height / 1px) - 24.0) / max(1.0, frame-logical-h)
+    ));
+    out property <length> base-img-width: frame-logical-w * fit-scale-factor * 1px;
+    out property <length> base-img-height: frame-logical-h * fit-scale-factor * 1px;
+    out property <length> actual-viewport-width: center-viewport-host.width;
+    out property <length> actual-viewport-height: center-viewport-host.height;
     in-out property <int> current-page: 0;
     in-out property <int> total-pages: 1;
+    in-out property <string> page-jump-input: "1";
     in-out property <int> rotation-deg: 0;
+    in-out property <bool> fullscreen: false;
+    in-out property <bool> left-pane-collapsed: false;
+    in-out property <bool> right-pane-collapsed: false;
+    property <bool> input-focused: false;
 
     // Video transport state
     in-out property <bool> video-playing: false;
@@ -132,14 +147,23 @@ export component OmniViewerWindow inherits Window {
     callback toggle-theme();
     callback toggle-locale();
     callback open-file-dialog();
+    callback open-folder-dialog();
     callback select-filter(string);
+    callback update-library-search(string);
+    callback set-library-sort(string);
     callback select-media(int);
+    callback prev-media();
+    callback next-media();
     callback select-page(int);
+    callback jump-to-page(string);
     callback prev-page();
     callback next-page();
     callback set-zoom(float);
     callback fit-width();
+    callback set-fit-mode(string);
     callback rotate-cw();
+    callback copy-current-to-clipboard();
+    callback toggle-fullscreen();
     callback clear-cache();
     callback video-toggle-play();
     callback video-jump-start();
@@ -170,11 +194,35 @@ export component OmniViewerWindow inherits Window {
                 }
                 return accept;
             }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "o" || ev.text == "O") && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.open-folder-dialog();
+                return accept;
+            }
             if ev.modifiers.control && (ev.text == "o" || ev.text == "O") && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 root.open-file-dialog();
                 return accept;
             }
+            if ev.modifiers.control && (ev.text == "c" || ev.text == "C") && !root.input-focused && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.copy-current-to-clipboard();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "b" || ev.text == "B") && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.left-pane-collapsed = !root.left-pane-collapsed;
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "i" || ev.text == "I") && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.right-pane-collapsed = !root.right-pane-collapsed;
+                return accept;
+            }
+            if ev.text == Key.F11 && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+                root.toggle-fullscreen();
+                return accept;
+            }
             if ev.text == Key.Escape {
+                if root.fullscreen {
+                    root.toggle-fullscreen();
+                    return accept;
+                }
                 if root.command-palette-open {
                     root.close-palette();
                     return accept;
@@ -203,12 +251,24 @@ export component OmniViewerWindow inherits Window {
                     root.open-shortcuts();
                     return accept;
                 }
-                if ev.text == Key.LeftArrow {
-                    if root.active-mode == "video" { root.video-step-back(); } else { root.prev-page(); }
+                if ev.text == Key.LeftArrow || ev.text == Key.PageUp {
+                    if root.active-mode == "video" {
+                        root.video-step-back();
+                    } else if root.active-mode == "image" {
+                        root.prev-media();
+                    } else {
+                        root.prev-page();
+                    }
                     return accept;
                 }
-                if ev.text == Key.RightArrow {
-                    if root.active-mode == "video" { root.video-step-forward(); } else { root.next-page(); }
+                if ev.text == Key.RightArrow || ev.text == Key.PageDown {
+                    if root.active-mode == "video" {
+                        root.video-step-forward();
+                    } else if root.active-mode == "image" {
+                        root.next-media();
+                    } else {
+                        root.next-page();
+                    }
                     return accept;
                 }
                 if ev.text == " " && root.active-mode == "video" {
@@ -256,55 +316,112 @@ export component OmniViewerWindow inherits Window {
                     Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
 
                     Rectangle {
-                        width: 96px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 78px; height: 30px; y: 9px; border-radius: 6px;
                         background: UiTokens.accent;
-                        Text { text: @tr("Open File"); color: UiTokens.accent-fg; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.open-file-dialog(); } }
+                        Text { text: @tr("Open File"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-file-dialog(); } }
                     }
 
                     Rectangle {
-                        width: 78px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 82px; height: 30px; y: 9px; border-radius: 6px;
+                        background: fld-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: @tr("Open Folder"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        fld-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-folder-dialog(); } }
+                    }
+
+                    Rectangle {
+                        width: 68px; height: 30px; y: 9px; border-radius: 6px;
                         background: rot-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: @tr("Rotate 90°"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        rot-ta := TouchArea { clicked => { root.rotate-cw(); } }
+                        rot-ta := TouchArea { mouse-cursor: pointer; clicked => { root.rotate-cw(); } }
                     }
 
                     Rectangle {
-                        width: 76px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 42px; height: 30px; y: 9px; border-radius: 6px;
                         background: fit-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: @tr("Fit Width"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                        fit-ta := TouchArea { clicked => { root.fit-width(); } }
+                        Text { text: "Fit"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        fit-ta := TouchArea { mouse-cursor: pointer; clicked => { root.fit-width(); } }
+                    }
+
+                    Rectangle {
+                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        background: fitw-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Fit W"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        fitw-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set-fit-mode("width"); } }
+                    }
+
+                    Rectangle {
+                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        background: act-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "100%"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        act-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set-fit-mode("actual"); } }
                     }
 
                     if root.active-mode == "pdf": HorizontalLayout {
                         spacing: 4px;
                         alignment: center;
                         Rectangle {
-                            width: 28px; height: 28px; y: 10px; border-radius: 4px;
+                            width: 26px; height: 28px; y: 10px; border-radius: 4px;
                             background: pprev-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: "<"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            pprev-ta := TouchArea { clicked => { root.prev-page(); } }
+                            pprev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.prev-page(); } }
+                        }
+                        LineEdit {
+                            width: 48px;
+                            height: 28px;
+                            text <=> root.page-jump-input;
+                            changed has-focus => { root.input-focused = self.has-focus; }
+                            accepted(t) => {
+                                root.jump-to-page(t);
+                                root-scope.focus();
+                            }
                         }
                         Text {
-                            text: (root.current-page + 1) + " / " + root.total-pages;
+                            text: "/ " + root.total-pages;
                             color: UiTokens.text-primary;
                             font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
                         Rectangle {
-                            width: 28px; height: 28px; y: 10px; border-radius: 4px;
+                            width: 26px; height: 28px; y: 10px; border-radius: 4px;
                             background: pnext-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: ">"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            pnext-ta := TouchArea { clicked => { root.next-page(); } }
+                            pnext-ta := TouchArea { mouse-cursor: pointer; clicked => { root.next-page(); } }
                         }
                     }
 
                     Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    // Pane collapse & Fullscreen toggles
+                    Rectangle {
+                        width: 26px; height: 28px; y: 10px; border-radius: 5px;
+                        background: root.left-pane-collapsed ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "["; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.left-pane-collapsed = !root.left-pane-collapsed; } }
+                    }
+                    Rectangle {
+                        width: 26px; height: 28px; y: 10px; border-radius: 5px;
+                        background: root.right-pane-collapsed ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "]"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.right-pane-collapsed = !root.right-pane-collapsed; } }
+                    }
+                    Rectangle {
+                        width: 34px; height: 28px; y: 10px; border-radius: 5px;
+                        background: root.fullscreen ? UiTokens.accent : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "F11"; color: root.fullscreen ? UiTokens.accent-fg : UiTokens.text-secondary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-fullscreen(); } }
+                    }
 
                     Rectangle {
                         width: 72px; height: 28px; y: 10px; border-radius: 6px;
@@ -353,8 +470,8 @@ export component OmniViewerWindow inherits Window {
                 vertical-stretch: 1;
                 spacing: 0px;
 
-                // Left Sidebar: Library + Thumbnails
-                Rectangle {
+                // Left Sidebar: Library + Search/Sort + Thumbnails (collapsible)
+                if !root.left-pane-collapsed: Rectangle {
                     width: root.left-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;
@@ -362,13 +479,45 @@ export component OmniViewerWindow inherits Window {
 
                     VerticalLayout {
                         padding: 10px;
-                        spacing: 8px;
+                        spacing: 6px;
 
                         Text {
                             text: @tr("Documents & Media");
                             color: UiTokens.text-secondary;
                             font-size: 11px;
                             font-weight: 700;
+                        }
+
+                        LineEdit {
+                            text <=> root.library-search-query;
+                            placeholder-text: "Search files...";
+                            changed has-focus => { root.input-focused = self.has-focus; }
+                            edited(q) => { root.update-library-search(q); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for s_opt in [
+                                { id: "name", lbl: "Name" },
+                                { id: "size", lbl: "Size" },
+                                { id: "type", lbl: "Type" },
+                            ]: Rectangle {
+                                height: 20px;
+                                horizontal-stretch: 1;
+                                border-radius: 4px;
+                                background: root.library-sort-mode == s_opt.id ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                                border-width: 1px;
+                                border-color: root.library-sort-mode == s_opt.id ? UiTokens.accent : UiTokens.border-subtle;
+                                Text {
+                                    text: s_opt.lbl;
+                                    color: UiTokens.text-secondary;
+                                    font-size: 9px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.set-library-sort(s_opt.id); } }
+                            }
                         }
 
                         HorizontalLayout {
@@ -465,7 +614,7 @@ export component OmniViewerWindow inherits Window {
                     }
                 }
 
-                VerticalSplitHandle {
+                if !root.left-pane-collapsed: VerticalSplitHandle {
                     dragged(delta) => {
                         root.left-pane-width = clamp(root.left-pane-width + delta, 160px, 440px);
                         root.pane-layout-changed("left", root.left-pane-width);
@@ -500,18 +649,57 @@ export component OmniViewerWindow inherits Window {
                             }
                         }
 
-                        if root.active-mode != "markdown": ZoomableViewport {
+                        center-viewport-host := Rectangle {
                             vertical-stretch: 1;
-                            source-image: root.viewport-image;
-                            has-image: root.has-viewport-image;
-                            overlay-badge: root.viewport-badge;
-                            zoom <=> root.zoom-scale;
-                            pan-x <=> root.pan-x;
-                            pan-y <=> root.pan-y;
-                            base-width: root.base-img-width;
-                            base-height: root.base-img-height;
-                            zoom-changed(z) => { root.set-zoom(z); }
-                            reset-view => { root.fit-width(); }
+                            background: transparent;
+
+                            if root.active-mode != "markdown": ZoomableViewport {
+                                width: 100%;
+                                height: 100%;
+                                source-image: root.viewport-image;
+                                has-image: root.has-viewport-image;
+                                overlay-badge: root.viewport-badge;
+                                zoom <=> root.zoom-scale;
+                                pan-x <=> root.pan-x;
+                                pan-y <=> root.pan-y;
+                                base-width: root.base-img-width;
+                                base-height: root.base-img-height;
+                                zoom-changed(z) => { root.set-zoom(z); }
+                                reset-view => { root.fit-width(); }
+                            }
+
+                            if root.active-mode == "markdown": Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                background: UiTokens.bg-surface;
+                                border-radius: UiTokens.radius-md;
+                                border-width: 1px;
+                                border-color: UiTokens.border-subtle;
+
+                                ListView {
+                                    width: 100%;
+                                    height: 100%;
+                                    content-y <=> root.md-scroll-y;
+                                    for blk in root.markdown-blocks: Rectangle {
+                                        background: blk.kind == "code" ? UiTokens.bg-surface-alt : (blk.kind == "quote" ? UiTokens.bg-selected : transparent);
+                                        border-radius: 4px;
+                                        VerticalLayout {
+                                            padding-left: 18px;
+                                            padding-right: 18px;
+                                            padding-top: blk.kind == "heading" ? 12px : 5px;
+                                            padding-bottom: 5px;
+                                            Text {
+                                                text: blk.text;
+                                                color: blk.kind == "heading" ? UiTokens.text-primary : (blk.kind == "code" ? UiTokens.accent : UiTokens.text-secondary);
+                                                font-family: blk.kind == "code" ? UiTokens.font-mono : "";
+                                                font-size: blk.kind == "heading" ? (blk.level == 1 ? 20px : (blk.level == 2 ? 16px : 14px)) : (blk.kind == "code" ? 11px : 13px);
+                                                font-weight: blk.kind == "heading" ? 700 : 400;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if root.active-mode == "video": MediaTransportBar {
@@ -530,49 +718,18 @@ export component OmniViewerWindow inherits Window {
                             cycle-speed => { root.video-cycle-speed(); }
                             toggle-loop => { root.video-toggle-loop(); }
                         }
-
-                        if root.active-mode == "markdown": Rectangle {
-                            vertical-stretch: 1;
-                            background: UiTokens.bg-surface;
-                            border-radius: UiTokens.radius-md;
-                            border-width: 1px;
-                            border-color: UiTokens.border-subtle;
-
-                            ListView {
-                                width: 100%;
-                                height: 100%;
-                                content-y <=> root.md-scroll-y;
-                                for blk in root.markdown-blocks: Rectangle {
-                                    background: blk.kind == "code" ? UiTokens.bg-surface-alt : (blk.kind == "quote" ? UiTokens.bg-selected : transparent);
-                                    border-radius: 4px;
-                                    VerticalLayout {
-                                        padding-left: 18px;
-                                        padding-right: 18px;
-                                        padding-top: blk.kind == "heading" ? 12px : 5px;
-                                        padding-bottom: 5px;
-                                        Text {
-                                            text: blk.text;
-                                            color: blk.kind == "heading" ? UiTokens.text-primary : (blk.kind == "code" ? UiTokens.accent : UiTokens.text-secondary);
-                                            font-size: blk.kind == "heading" ? (blk.level == 1 ? 20px : (blk.level == 2 ? 16px : 14px)) : (blk.kind == "code" ? 11px : 13px);
-                                            font-weight: blk.kind == "heading" ? 700 : 400;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 
-                VerticalSplitHandle {
+                if !root.right-pane-collapsed: VerticalSplitHandle {
                     dragged(delta) => {
                         root.right-pane-width = clamp(root.right-pane-width - delta, 200px, 520px);
                         root.pane-layout-changed("right", root.right-pane-width);
                     }
                 }
 
-                // Right Inspector Panel
-                Rectangle {
+                // Right Inspector Panel (collapsible)
+                if !root.right-pane-collapsed: Rectangle {
                     width: root.right-pane-width;
                     background: UiTokens.bg-surface;
                     border-width: 1px;

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::lru_cache::ByteBudgetLruCache;
 use app_core::settings::{
@@ -23,15 +23,19 @@ use ui_kit::timeline_state::{
 use ui_kit::undo_stack::UndoStack;
 
 use crate::compositor::{
-    ComposedFrame, ImageSource, build_sample_timeline, compose_frame, generate_waveform_peaks,
+    ComposedFrame, ImageSource, build_sample_timeline, compose_frame, compute_audio_vu,
+    generate_waveform_peaks,
 };
 use crate::exporter::{
-    FfmpegBridge, export_animated_gif, export_png_sequence, export_wav_mixdown,
+    FfmpegBridge, export_animated_gif, export_mp4_via_ffmpeg, export_png_sequence,
+    export_wav_mixdown_with_progress,
 };
 use crate::{
     CommandPaletteItem, MediaBinItem, RulerTickItem, ShortcutRowItem, TimelineClipItem,
     TimelineTrackItem, UiTokens, VideoStudioWindow,
 };
+
+const INSPECTOR_UNDO_COALESCE: Duration = Duration::from_millis(800);
 
 thread_local! {
     static ACTIVE_VS_STATE: RefCell<Option<Weak<RefCell<NleState>>>> = const { RefCell::new(None) };
@@ -48,9 +52,33 @@ pub struct VideoStudioServices {
     pub gpu_params: Option<Arc<std::sync::Mutex<GpuPreviewParams>>>,
 }
 
+#[derive(Debug, Clone)]
+enum ClipDragMode {
+    Move {
+        track_id: usize,
+        clip_id: u64,
+        drag_offset_px: f32,
+    },
+    TrimLeft {
+        track_id: usize,
+        clip_id: u64,
+        start_mouse_x: f32,
+        orig_start_sec: f64,
+    },
+    TrimRight {
+        track_id: usize,
+        clip_id: u64,
+        start_mouse_x: f32,
+        orig_end_sec: f64,
+    },
+    Pan {
+        start_mouse_x: f32,
+        orig_scroll_x_sec: f64,
+    },
+}
+
 struct ClipDragSession {
-    clip_id: u64,
-    drag_offset_px: f32,
+    mode: ClipDragMode,
     before: TimelineState,
     moved_any: bool,
 }
@@ -58,6 +86,7 @@ struct ClipDragSession {
 struct NleState {
     timeline: TimelineState,
     tracks_model: Rc<VecModel<TimelineTrackItem>>,
+    media_bin_model: Rc<VecModel<MediaBinItem>>,
     active_drag: Option<ClipDragSession>,
     imported: HashMap<String, ImageSource>,
     frame_cache: ByteBudgetLruCache<u64, ComposedFrame>,
@@ -69,7 +98,9 @@ struct NleState {
     playing: bool,
     looping: bool,
     speed: f32,
+    playback_last_tick: Option<Instant>,
     undo: UndoStack<TimelineState>,
+    inspector_undo_coalesce: Option<(u64, &'static str, Instant)>,
     commands: CommandRegistry,
     playback_timer: Timer,
     render_cancel: Arc<AtomicBool>,
@@ -96,7 +127,11 @@ impl VideoStudioController {
         let _ = slint::select_bundled_translation("ja");
 
         let ffmpeg = FfmpegBridge::detect();
+        ui.set_ffmpeg_available(ffmpeg.available);
         ui.set_ffmpeg_status_text(ffmpeg.status_label.into());
+        if ffmpeg.available {
+            ui.set_export_format("mp4".into());
+        }
 
         let mut commands = CommandRegistry::new();
         for (id, title, cat, shortcut, desc) in [
@@ -104,6 +139,8 @@ impl VideoStudioController {
             ("split", "Split Selected Clip at Playhead", "Edit", "S", "Cut clip at current playhead"),
             ("duplicate", "Duplicate Selected Clip", "Edit", "", "Clone selected clip on track"),
             ("delete", "Delete Selected Clip", "Edit", "Del", "Remove selected clip"),
+            ("ripple-delete", "Ripple Delete Selected Clip", "Edit", "Shift+Del", "Delete clip and close gap"),
+            ("export-dialog", "Export Settings (MP4 / GIF / PNG / WAV)", "Export", "", "Configure resolution, FPS and format"),
             ("export-gif", "Export Animated GIF", "Export", "", "Pure-Rust gif 0.14 background export"),
             ("export-png", "Export PNG Sequence", "Export", "", "Numbered RGBA8 PNG frames"),
             ("export-wav", "Export Stereo WAV Audio", "Export", "", "44.1 kHz 16-bit PCM mixdown"),
@@ -160,7 +197,8 @@ impl VideoStudioController {
                 color_swatch: parse_color("#16a34a"),
             },
         ];
-        ui.set_media_bin(ModelRc::new(VecModel::from(bin_items)));
+        let media_bin_model = Rc::new(VecModel::from(bin_items));
+        ui.set_media_bin(ModelRc::from(media_bin_model.clone()));
 
         let tracks_model = Rc::new(VecModel::default());
         ui.set_tracks(ModelRc::from(tracks_model.clone()));
@@ -174,6 +212,7 @@ impl VideoStudioController {
         let state = Rc::new(RefCell::new(NleState {
             timeline: build_sample_timeline(),
             tracks_model,
+            media_bin_model,
             active_drag: None,
             imported: HashMap::new(),
             frame_cache: ByteBudgetLruCache::new(32 * 1024 * 1024, 48),
@@ -185,7 +224,9 @@ impl VideoStudioController {
             playing: false,
             looping: true,
             speed: 1.0,
+            playback_last_tick: None,
             undo: UndoStack::new(128),
+            inspector_undo_coalesce: None,
             commands,
             playback_timer: Timer::default(),
             render_cancel: Arc::new(AtomicBool::new(false)),
@@ -274,6 +315,35 @@ impl VideoStudioController {
         Self::sync_playhead_and_preview(ui, &self.state);
     }
 
+    fn record_coalesced_inspector_undo(
+        s: &mut NleState,
+        clip_id: u64,
+        tag: &'static str,
+        label: &str,
+        before: TimelineState,
+    ) {
+        let now = Instant::now();
+        let should_push = !matches!(
+            s.inspector_undo_coalesce,
+            Some((last_cid, last_tag, last_at))
+                if last_cid == clip_id
+                    && last_tag == tag
+                    && now.duration_since(last_at) <= INSPECTOR_UNDO_COALESCE
+        );
+        if should_push {
+            let after = s.timeline.clone();
+            s.undo.push(label, before, after);
+        }
+        s.inspector_undo_coalesce = Some((clip_id, tag, now));
+    }
+
+    fn max_scroll_sec(ui: &VideoStudioWindow, tl: &TimelineState) -> f64 {
+        let view_w = ui.get_timeline_lane_width().max(640.0) as f64;
+        let view_sec = (view_w / tl.px_per_sec.max(1.0) as f64).max(1.0);
+        let span = (tl.total_duration_sec() + 6.0).max(view_sec);
+        (span - view_sec).max(0.0)
+    }
+
     fn wire_callbacks(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
         {
             let st = state.clone();
@@ -315,6 +385,7 @@ impl VideoStudioController {
                         s.timeline.scroll_x_sec = scroll;
                         s.timeline.snap_enabled = snap;
                         s.timeline.set_playhead(ph);
+                        s.inspector_undo_coalesce = None;
                         s.cache_epoch += 1;
                         s.frame_cache.clear();
                     }
@@ -340,6 +411,7 @@ impl VideoStudioController {
                         s.timeline.scroll_x_sec = scroll;
                         s.timeline.snap_enabled = snap;
                         s.timeline.set_playhead(ph);
+                        s.inspector_undo_coalesce = None;
                         s.cache_epoch += 1;
                         s.frame_cache.clear();
                     }
@@ -387,6 +459,7 @@ impl VideoStudioController {
                                     let src_id = format!("img_{name}");
                                     {
                                         let mut s = st_rc.borrow_mut();
+                                        let already_in_bin = s.imported.contains_key(&src_id);
                                         s.imported.insert(
                                             src_id.clone(),
                                             ImageSource {
@@ -395,8 +468,19 @@ impl VideoStudioController {
                                                 rgba: rgba.into_raw(),
                                             },
                                         );
+                                        if !already_in_bin {
+                                            s.media_bin_model.push(MediaBinItem {
+                                                source_id: src_id.clone().into(),
+                                                label: name.clone().into(),
+                                                kind: "Video".into(),
+                                                duration_text: "4.0s".into(),
+                                                color_swatch: parse_color("#db2777"),
+                                            });
+                                        }
                                         if s.timeline.tracks.get(1).is_some_and(|t| t.locked) {
-                                            ui.set_status_text("Track V1 is locked — unlock (L) to import".into());
+                                            ui.set_status_text(
+                                                "Added to Media Bin (Track V1 locked)".into(),
+                                            );
                                             return;
                                         }
                                         let start = s.timeline.total_duration_sec();
@@ -427,7 +511,7 @@ impl VideoStudioController {
                                         let _ = save_settings_atomic(&s.settings_path, &s.settings);
                                     }
                                     Self::sync_all(&ui, &st_rc);
-                                    ui.set_status_text("Imported image onto V1 timeline".into());
+                                    ui.set_status_text("Imported image to Media Bin & V1".into());
                                 }
                                 Err(e) => ui.set_status_text(format!("Import error: {e}").into()),
                             }
@@ -445,8 +529,14 @@ impl VideoStudioController {
                     let mut s = st.borrow_mut();
                     let (track_id, dur, color, peaks, overlay_text) = match kind.as_str() {
                         "Overlay" => (0, 4.0, "#7c3aed", Vec::new(), String::new()),
-                        "Title" => (2, 3.0, "#0891b2", Vec::new(), "NEW LOWER-THIRD TITLE".into()),
-                        "Audio" => (3, 5.0, "#16a34a", generate_waveform_peaks(src_id.as_str(), 24), String::new()),
+                        "Title" => (2, 3.0, "#0891b2", Vec::new(), "日本語タイトルテロップ".into()),
+                        "Audio" => (
+                            3,
+                            5.0,
+                            "#16a34a",
+                            generate_waveform_peaks(src_id.as_str(), 24),
+                            String::new(),
+                        ),
                         _ => (1, 4.0, "#2563eb", Vec::new(), String::new()),
                     };
                     if s.timeline.tracks.get(track_id).is_some_and(|t| t.locked) {
@@ -499,12 +589,15 @@ impl VideoStudioController {
                     s.playing = !s.playing;
                     let mut rewound = false;
                     if s.playing {
+                        s.playback_last_tick = Some(Instant::now());
                         let dur = s.timeline.total_duration_sec().max(1.0);
                         let half_frame = 0.5 / s.timeline.fps.max(1.0);
                         if s.timeline.playhead_sec >= dur - half_frame {
                             s.timeline.set_playhead(0.0);
                             rewound = true;
                         }
+                    } else {
+                        s.playback_last_tick = None;
                     }
                     (s.playing, rewound)
                 };
@@ -579,7 +672,8 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
-                    let sec = (x_px.max(0.0) / s.timeline.px_per_sec.max(1.0)) as f64 + s.timeline.scroll_x_sec;
+                    let sec = (x_px.max(0.0) / s.timeline.px_per_sec.max(1.0)) as f64
+                        + s.timeline.scroll_x_sec;
                     s.timeline.set_playhead(sec);
                 }
                 Self::sync_playhead_and_preview(&ui, &st);
@@ -621,7 +715,7 @@ impl VideoStudioController {
             });
         }
 
-        // Timeline editing
+        // Timeline zoom, scroll & pan
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
@@ -630,7 +724,51 @@ impl VideoStudioController {
                 let ph_x = {
                     let mut s = st.borrow_mut();
                     s.timeline.set_zoom(z);
-                    ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32) * s.timeline.px_per_sec
+                    // Preserve scroll_x_sec == 0.0 (keeps existing playhead_x = t * pps behavior).
+                    if s.timeline.scroll_x_sec > 0.0 {
+                        let max_s = Self::max_scroll_sec(&ui, &s.timeline);
+                        s.timeline.scroll_x_sec = s.timeline.scroll_x_sec.clamp(0.0, max_s);
+                    }
+                    ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32)
+                        * s.timeline.px_per_sec
+                };
+                ui.set_playhead_x(ph_x);
+                Self::sync_timeline_ui(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_scroll_timeline_sec(move |sec| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let ph_x = {
+                    let mut s = st.borrow_mut();
+                    let max_s = Self::max_scroll_sec(&ui, &s.timeline);
+                    s.timeline.scroll_x_sec = (sec as f64).clamp(0.0, max_s);
+                    ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32)
+                        * s.timeline.px_per_sec
+                };
+                ui.set_playhead_x(ph_x);
+                Self::sync_timeline_ui(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_zoom_timeline_at(move |delta_y, mouse_x| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let ph_x = {
+                    let mut s = st.borrow_mut();
+                    let old_pps = s.timeline.px_per_sec.max(1.0);
+                    let anchor_t = s.timeline.scroll_x_sec + (mouse_x.max(0.0) / old_pps) as f64;
+                    let factor = if delta_y > 0.0 { 1.18 } else { 1.0 / 1.18 };
+                    let next_pps = (old_pps * factor).clamp(28.0, 180.0);
+                    s.timeline.set_zoom(next_pps);
+                    let desired_scroll = anchor_t - (mouse_x.max(0.0) / next_pps) as f64;
+                    let max_s = Self::max_scroll_sec(&ui, &s.timeline);
+                    s.timeline.scroll_x_sec = desired_scroll.clamp(0.0, max_s);
+                    ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32)
+                        * s.timeline.px_per_sec
                 };
                 ui.set_playhead_x(ph_x);
                 Self::sync_timeline_ui(&ui, &st);
@@ -654,9 +792,69 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_select_clip(move |id| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                st.borrow_mut().timeline.selected_clip_id = if id >= 0 { Some(id as u64) } else { None };
+                {
+                    let mut s = st.borrow_mut();
+                    s.timeline.selected_clip_id = if id >= 0 { Some(id as u64) } else { None };
+                    s.inspector_undo_coalesce = None;
+                }
                 Self::sync_timeline_ui(&ui, &st);
                 Self::sync_inspector(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_timeline_lane_hover(move |track_id, mouse_x| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if track_id < 0 {
+                    return;
+                }
+                let (on_edge, on_clip) = {
+                    let s = st.borrow();
+                    let scroll_x = s.timeline.scroll_x_sec;
+                    let pps = s.timeline.px_per_sec;
+                    let mut edge = false;
+                    let mut inside = false;
+                    if let Some(tr) = s.timeline.tracks.get(track_id as usize)
+                        && !tr.locked
+                    {
+                        for c in tr.clips.iter().rev() {
+                            let cx = ((c.start_sec - scroll_x) as f32) * pps;
+                            let cw = ((c.duration_sec as f32) * pps).max(24.0);
+                            if mouse_x >= cx && mouse_x <= cx + cw {
+                                inside = true;
+                                let edge_px = (cw * 0.25).clamp(6.0, 10.0);
+                                if mouse_x <= cx + edge_px || mouse_x >= cx + cw - edge_px {
+                                    edge = true;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    (edge, inside)
+                };
+                if ui.get_hover_edge_resize() != on_edge {
+                    ui.set_hover_edge_resize(on_edge);
+                }
+                if ui.get_hover_clip_move() != on_clip {
+                    ui.set_hover_clip_move(on_clip);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            ui.on_timeline_lane_middle_down(move |mouse_x| {
+                let mut s = st.borrow_mut();
+                let before = s.timeline.clone();
+                let orig_scroll = s.timeline.scroll_x_sec;
+                s.active_drag = Some(ClipDragSession {
+                    mode: ClipDragMode::Pan {
+                        start_mouse_x: mouse_x,
+                        orig_scroll_x_sec: orig_scroll,
+                    },
+                    before,
+                    moved_any: false,
+                });
             });
         }
         {
@@ -667,33 +865,56 @@ impl VideoStudioController {
                 if track_id < 0 {
                     return;
                 }
+                let tid = track_id as usize;
                 let mut locked_msg = false;
                 {
                     let mut s = st.borrow_mut();
                     s.active_drag = None;
                     let scroll_x = s.timeline.scroll_x_sec;
                     let px_per_sec = s.timeline.px_per_sec;
-                    let hit = s.timeline.tracks.get(track_id as usize).and_then(|tr| {
+                    let hit = s.timeline.tracks.get(tid).and_then(|tr| {
                         let locked = tr.locked;
                         tr.clips.iter().rev().find_map(|c| {
                             let cx = ((c.start_sec - scroll_x) as f32) * px_per_sec;
                             let cw = ((c.duration_sec as f32) * px_per_sec).max(24.0);
                             if mouse_x >= cx && mouse_x <= cx + cw {
-                                Some((c.id, cx, locked))
+                                Some((c.id, cx, cw, c.start_sec, c.end_sec(), locked))
                             } else {
                                 None
                             }
                         })
                     });
-                    if let Some((cid, cx, locked)) = hit {
+                    if let Some((cid, cx, cw, start_sec, end_sec, locked)) = hit {
                         s.timeline.selected_clip_id = Some(cid);
+                        s.inspector_undo_coalesce = None;
                         if locked {
                             locked_msg = true;
                         } else {
+                            let edge_px = (cw * 0.25).clamp(6.0, 10.0);
                             let before = s.timeline.clone();
+                            let mode = if mouse_x <= cx + edge_px {
+                                ClipDragMode::TrimLeft {
+                                    track_id: tid,
+                                    clip_id: cid,
+                                    start_mouse_x: mouse_x,
+                                    orig_start_sec: start_sec,
+                                }
+                            } else if mouse_x >= cx + cw - edge_px {
+                                ClipDragMode::TrimRight {
+                                    track_id: tid,
+                                    clip_id: cid,
+                                    start_mouse_x: mouse_x,
+                                    orig_end_sec: end_sec,
+                                }
+                            } else {
+                                ClipDragMode::Move {
+                                    track_id: tid,
+                                    clip_id: cid,
+                                    drag_offset_px: mouse_x - cx,
+                                }
+                            };
                             s.active_drag = Some(ClipDragSession {
-                                clip_id: cid,
-                                drag_offset_px: mouse_x - cx,
+                                mode,
                                 before,
                                 moved_any: false,
                             });
@@ -714,41 +935,109 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_timeline_lane_pointer_move(move |mouse_x| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let changed = {
-                    let mut s = st.borrow_mut();
-                    let Some(drag_info) = s
-                        .active_drag
-                        .as_ref()
-                        .map(|d| (d.clip_id, d.drag_offset_px))
-                    else {
-                        return;
+                let mode_opt = st.borrow().active_drag.as_ref().map(|d| d.mode.clone());
+                let Some(mode) = mode_opt else {
+                    return;
+                };
+
+                if let ClipDragMode::Pan {
+                    start_mouse_x,
+                    orig_scroll_x_sec,
+                } = mode
+                {
+                    let ph_x = {
+                        let mut s = st.borrow_mut();
+                        let delta_sec =
+                            ((start_mouse_x - mouse_x) / s.timeline.px_per_sec.max(1.0)) as f64;
+                        let max_s = Self::max_scroll_sec(&ui, &s.timeline);
+                        s.timeline.scroll_x_sec = (orig_scroll_x_sec + delta_sec).clamp(0.0, max_s);
+                        ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32)
+                            * s.timeline.px_per_sec
                     };
-                    let target_x = (mouse_x - drag_info.1).max(0.0);
-                    let sec = (target_x / s.timeline.px_per_sec.max(1.0)) as f64
-                        + s.timeline.scroll_x_sec;
-                    let prev_start = s.timeline.find_clip(drag_info.0).map(|c| c.start_sec);
-                    if s.timeline.move_clip(drag_info.0, sec) {
-                        let new_start = s.timeline.find_clip(drag_info.0).map(|c| c.start_sec);
-                        let actually_moved = match (prev_start, new_start) {
-                            (Some(a), Some(b)) => (a - b).abs() > 1e-6,
-                            _ => false,
-                        };
-                        if actually_moved {
-                            if let Some(d) = s.active_drag.as_mut() {
-                                d.moved_any = true;
-                            }
-                            s.cache_epoch += 1;
-                            s.frame_cache.clear();
-                            true
-                        } else {
-                            false
+                    ui.set_playhead_x(ph_x);
+                    Self::sync_timeline_ui(&ui, &st);
+                    return;
+                }
+
+                let (changed_track, snap_guide_x): (Option<usize>, Option<f32>) = {
+                    let mut s = st.borrow_mut();
+                    let pps = s.timeline.px_per_sec.max(1.0);
+                    let scroll_x = s.timeline.scroll_x_sec;
+                    let (tid, snap_res) = match mode {
+                        ClipDragMode::Move {
+                            track_id,
+                            clip_id,
+                            drag_offset_px,
+                        } => {
+                            let target_x = (mouse_x - drag_offset_px).max(0.0);
+                            let sec = (target_x / pps) as f64 + scroll_x;
+                            let res = s.timeline.move_clip_snapped(clip_id, sec);
+                            (track_id, res)
                         }
+                        ClipDragMode::TrimLeft {
+                            track_id,
+                            clip_id,
+                            start_mouse_x,
+                            orig_start_sec,
+                        } => {
+                            let desired_start =
+                                orig_start_sec + ((mouse_x - start_mouse_x) / pps) as f64;
+                            let cur_start = s
+                                .timeline
+                                .find_clip(clip_id)
+                                .map(|c| c.start_sec)
+                                .unwrap_or(orig_start_sec);
+                            let res = s
+                                .timeline
+                                .trim_clip_left_snapped(clip_id, desired_start - cur_start);
+                            (track_id, res)
+                        }
+                        ClipDragMode::TrimRight {
+                            track_id,
+                            clip_id,
+                            start_mouse_x,
+                            orig_end_sec,
+                        } => {
+                            let desired_end =
+                                orig_end_sec + ((mouse_x - start_mouse_x) / pps) as f64;
+                            let cur_end = s
+                                .timeline
+                                .find_clip(clip_id)
+                                .map(|c| c.end_sec())
+                                .unwrap_or(orig_end_sec);
+                            let res = s
+                                .timeline
+                                .trim_clip_right_snapped(clip_id, desired_end - cur_end);
+                            (track_id, res)
+                        }
+                        ClipDragMode::Pan { .. } => unreachable!(),
+                    };
+
+                    let guide_px = snap_res
+                        .snap_guide_sec
+                        .map(|g| ((g - scroll_x) as f32) * pps);
+
+                    if snap_res.changed {
+                        if let Some(d) = s.active_drag.as_mut() {
+                            d.moved_any = true;
+                        }
+                        s.cache_epoch += 1;
+                        s.frame_cache.clear();
+                        (Some(tid), guide_px)
                     } else {
-                        false
+                        (None, guide_px)
                     }
                 };
-                if changed {
-                    Self::sync_timeline_ui(&ui, &st);
+
+                if let Some(gx) = snap_guide_x {
+                    ui.set_snap_guide_x(gx);
+                    ui.set_snap_guide_visible(true);
+                } else {
+                    ui.set_snap_guide_visible(false);
+                }
+
+                if let Some(tid) = changed_track {
+                    Self::sync_single_track_row(&ui, &st, tid);
                     Self::sync_inspector(&ui, &st);
                     Self::sync_playhead_and_preview(&ui, &st);
                 }
@@ -759,23 +1048,31 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_timeline_lane_pointer_up(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let pushed = {
+                ui.set_snap_guide_visible(false);
+                let action_label = {
                     let mut s = st.borrow_mut();
                     if let Some(drag) = s.active_drag.take()
                         && drag.moved_any
                     {
+                        let label = match drag.mode {
+                            ClipDragMode::Move { .. } => "Move clip",
+                            ClipDragMode::TrimLeft { .. } => "Trim clip left",
+                            ClipDragMode::TrimRight { .. } => "Trim clip right",
+                            ClipDragMode::Pan { .. } => return,
+                        };
                         let after = s.timeline.clone();
-                        s.undo.push("Move clip", drag.before, after);
-                        true
+                        s.undo.push(label, drag.before, after);
+                        Some(label)
                     } else {
-                        false
+                        None
                     }
                 };
-                if pushed {
+                if let Some(label) = action_label {
+                    Self::sync_timeline_ui(&ui, &st);
                     let s = st.borrow();
                     ui.set_can_undo(s.undo.can_undo());
                     ui.set_can_redo(s.undo.can_redo());
-                    ui.set_status_text("Moved clip on timeline".into());
+                    ui.set_status_text(format!("{label} completed").into());
                 }
             });
         }
@@ -786,7 +1083,8 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
-                    let sec = (new_x_px.max(0.0) / s.timeline.px_per_sec.max(1.0)) as f64 + s.timeline.scroll_x_sec;
+                    let sec = (new_x_px.max(0.0) / s.timeline.px_per_sec.max(1.0)) as f64
+                        + s.timeline.scroll_x_sec;
                     if s.timeline.move_clip(id as u64, sec) {
                         s.cache_epoch += 1;
                         s.frame_cache.clear();
@@ -800,7 +1098,6 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_trim_clip_left(move |id, delta| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if id < 0 { return; }
                 {
                     let mut s = st.borrow_mut();
                     let before = s.timeline.clone();
@@ -819,7 +1116,6 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_trim_clip_right(move |id, delta| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if id < 0 { return; }
                 {
                     let mut s = st.borrow_mut();
                     let before = s.timeline.clone();
@@ -840,14 +1136,11 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 let outcome = {
                     let mut s = st.borrow_mut();
-                    let locked = s.timeline.selected_clip().is_some_and(|c| {
-                        s.timeline
-                            .tracks
-                            .get(c.track_id)
-                            .is_some_and(|t| t.locked)
+                    let is_locked = s.timeline.selected_clip().is_some_and(|c| {
+                        s.timeline.tracks.get(c.track_id).is_some_and(|t| t.locked)
                     });
-                    if locked {
-                        Err("Selected clip's track is locked")
+                    if is_locked {
+                        Err("Track is locked — unlock (L) to split clip")
                     } else {
                         let before = s.timeline.clone();
                         if s.timeline.split_selected_at_playhead().is_some() {
@@ -915,6 +1208,34 @@ impl VideoStudioController {
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
+            ui.on_ripple_delete_selected_clip(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let ok = {
+                    let mut s = st.borrow_mut();
+                    if let Some(cid) = s.timeline.selected_clip_id {
+                        let before = s.timeline.clone();
+                        if s.timeline.ripple_delete_clip(cid) {
+                            let after = s.timeline.clone();
+                            s.undo.push("Ripple delete clip", before, after);
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if ok {
+                    Self::sync_all(&ui, &st);
+                    ui.set_status_text("Ripple-deleted clip and closed gap".into());
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
             ui.on_toggle_track_mute(move |tid| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if tid >= 0 {
@@ -938,13 +1259,15 @@ impl VideoStudioController {
             });
         }
 
-        // Inspector updates
+        // Inspector updates (all wired with Undo coalescing)
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_set_transition(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if idx < 0 { return; }
+                if idx < 0 {
+                    return;
+                }
                 let locked = {
                     let mut s = st.borrow_mut();
                     let is_locked = s.timeline.selected_clip().is_some_and(|c| {
@@ -958,11 +1281,14 @@ impl VideoStudioController {
                             && let Some(clip) = s.timeline.find_clip_mut(cid)
                         {
                             clip.transition_in = TransitionKind::from_index(idx as usize);
-                            if clip.transition_in != TransitionKind::None && clip.transition_dur_sec < 0.2 {
+                            if clip.transition_in != TransitionKind::None
+                                && clip.transition_dur_sec < 0.2
+                            {
                                 clip.transition_dur_sec = 0.8;
                             }
                             let after = s.timeline.clone();
                             s.undo.push("Set transition", before, after);
+                            s.inspector_undo_coalesce = None;
                             s.cache_epoch += 1;
                             s.frame_cache.clear();
                         }
@@ -979,9 +1305,51 @@ impl VideoStudioController {
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
+            ui.on_update_transition_dur(move |dur| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let changed = {
+                    let mut s = st.borrow_mut();
+                    if s.suppress_inspector_sync {
+                        return;
+                    }
+                    if let Some(cid) = s.timeline.selected_clip_id {
+                        let before = s.timeline.clone();
+                        if let Some(clip) = s.timeline.find_clip_mut(cid) {
+                            clip.transition_dur_sec = (dur as f64).clamp(0.0, 2.0);
+                            Self::record_coalesced_inspector_undo(
+                                &mut s,
+                                cid,
+                                "trans_dur",
+                                "Adjust transition duration",
+                                before,
+                            );
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    drop(s);
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
             ui.on_set_grade_preset(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if idx < 0 { return; }
+                if idx < 0 {
+                    return;
+                }
                 let locked = {
                     let mut s = st.borrow_mut();
                     let is_locked = s.timeline.selected_clip().is_some_and(|c| {
@@ -994,9 +1362,11 @@ impl VideoStudioController {
                         if let Some(cid) = s.timeline.selected_clip_id
                             && let Some(clip) = s.timeline.find_clip_mut(cid)
                         {
-                            clip.grade = ColorGrade::from_preset(GradePreset::from_index(idx as usize));
+                            clip.grade =
+                                ColorGrade::from_preset(GradePreset::from_index(idx as usize));
                             let after = s.timeline.clone();
                             s.undo.push("Set color grade", before, after);
+                            s.inspector_undo_coalesce = None;
                             s.cache_epoch += 1;
                             s.frame_cache.clear();
                         }
@@ -1026,16 +1396,24 @@ impl VideoStudioController {
                     if is_locked {
                         true
                     } else {
-                        if let Some(cid) = s.timeline.selected_clip_id
-                            && let Some(clip) = s.timeline.find_clip_mut(cid)
-                        {
-                            clip.grade.brightness = br;
-                            clip.grade.contrast = ct;
-                            clip.grade.saturation = sat;
-                            clip.grade.temperature = temp;
-                            clip.grade.vignette = vig;
-                            s.cache_epoch += 1;
-                            s.frame_cache.clear();
+                        if let Some(cid) = s.timeline.selected_clip_id {
+                            let before = s.timeline.clone();
+                            if let Some(clip) = s.timeline.find_clip_mut(cid) {
+                                clip.grade.brightness = br;
+                                clip.grade.contrast = ct;
+                                clip.grade.saturation = sat;
+                                clip.grade.temperature = temp;
+                                clip.grade.vignette = vig;
+                                Self::record_coalesced_inspector_undo(
+                                    &mut s,
+                                    cid,
+                                    "grade",
+                                    "Adjust color grade",
+                                    before,
+                                );
+                                s.cache_epoch += 1;
+                                s.frame_cache.clear();
+                            }
                         }
                         false
                     }
@@ -1044,6 +1422,90 @@ impl VideoStudioController {
                     Self::sync_inspector(&ui, &st);
                     ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
                 } else {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    drop(s);
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_update_clip_opacity(move |op| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let changed = {
+                    let mut s = st.borrow_mut();
+                    if s.suppress_inspector_sync {
+                        return;
+                    }
+                    if let Some(cid) = s.timeline.selected_clip_id {
+                        let before = s.timeline.clone();
+                        if let Some(clip) = s.timeline.find_clip_mut(cid) {
+                            clip.opacity = op.clamp(0.0, 1.0);
+                            Self::record_coalesced_inspector_undo(
+                                &mut s,
+                                cid,
+                                "opacity",
+                                "Adjust clip opacity",
+                                before,
+                            );
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    drop(s);
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_update_clip_volume(move |vol| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let changed = {
+                    let mut s = st.borrow_mut();
+                    if s.suppress_inspector_sync {
+                        return;
+                    }
+                    if let Some(cid) = s.timeline.selected_clip_id {
+                        let before = s.timeline.clone();
+                        if let Some(clip) = s.timeline.find_clip_mut(cid) {
+                            clip.volume = vol.clamp(0.0, 2.0);
+                            Self::record_coalesced_inspector_undo(
+                                &mut s,
+                                cid,
+                                "volume",
+                                "Adjust audio volume",
+                                before,
+                            );
+                            s.cache_epoch += 1;
+                            s.frame_cache.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    drop(s);
                     Self::sync_playhead_and_preview(&ui, &st);
                 }
             });
@@ -1064,12 +1526,20 @@ impl VideoStudioController {
                     if is_locked {
                         true
                     } else {
-                        if let Some(cid) = s.timeline.selected_clip_id
-                            && let Some(clip) = s.timeline.find_clip_mut(cid)
-                        {
-                            clip.overlay_text = txt.to_string();
-                            s.cache_epoch += 1;
-                            s.frame_cache.clear();
+                        if let Some(cid) = s.timeline.selected_clip_id {
+                            let before = s.timeline.clone();
+                            if let Some(clip) = s.timeline.find_clip_mut(cid) {
+                                clip.overlay_text = txt.to_string();
+                                Self::record_coalesced_inspector_undo(
+                                    &mut s,
+                                    cid,
+                                    "overlay_text",
+                                    "Edit title text",
+                                    before,
+                                );
+                                s.cache_epoch += 1;
+                                s.frame_cache.clear();
+                            }
                         }
                         false
                     }
@@ -1078,101 +1548,115 @@ impl VideoStudioController {
                     Self::sync_inspector(&ui, &st);
                     ui.set_status_text("Track is locked — unlock (L) to edit clip".into());
                 } else {
+                    let s = st.borrow();
+                    ui.set_can_undo(s.undo.can_undo());
+                    ui.set_can_redo(s.undo.can_redo());
+                    drop(s);
                     Self::sync_playhead_and_preview(&ui, &st);
                 }
             });
         }
 
-        // Background Exporters
+        // Background Exporters (configured modal + quick buttons)
         {
             let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_start_configured_export(move |fmt, res_idx, fps_val| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let (w, h) = match res_idx {
+                    0 => (480u32, 270u32),
+                    2 => (1280u32, 720u32),
+                    3 => (1920u32, 1080u32),
+                    _ => (640u32, 360u32),
+                };
+                let fps = (fps_val.clamp(12, 30)) as u16;
+                let parent = ui.window().window_handle();
+                let fmt_str = fmt.to_string();
+                let dialog = match fmt_str.as_str() {
+                    "mp4" => rfd::AsyncFileDialog::new()
+                        .set_title("Export MP4 Video (H.264 / FFmpeg)")
+                        .set_parent(&parent)
+                        .add_filter("MP4 Video", &["mp4"])
+                        .set_file_name("video-studio-render.mp4"),
+                    "png" => rfd::AsyncFileDialog::new()
+                        .set_title("Export PNG Sequence Folder")
+                        .set_parent(&parent),
+                    "wav" => rfd::AsyncFileDialog::new()
+                        .set_title("Export Stereo WAV Audio")
+                        .set_parent(&parent)
+                        .add_filter("WAV Audio", &["wav"])
+                        .set_file_name("video-studio-mixdown.wav"),
+                    _ => rfd::AsyncFileDialog::new()
+                        .set_title("Export Animated GIF")
+                        .set_parent(&parent)
+                        .add_filter("Animated GIF", &["gif"])
+                        .set_file_name("video-studio-render.gif"),
+                };
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    let job_opt = match fmt_str.as_str() {
+                        "mp4" => dialog.save_file().await.map(|f| RenderJobKind::Mp4 {
+                            path: f.path().to_path_buf(),
+                            width: w,
+                            height: h,
+                            fps,
+                        }),
+                        "png" => dialog.pick_folder().await.map(|d| RenderJobKind::PngSeq {
+                            dir: d.path().to_path_buf(),
+                            width: w,
+                            height: h,
+                            fps,
+                        }),
+                        "wav" => dialog
+                            .save_file()
+                            .await
+                            .map(|f| RenderJobKind::Wav(f.path().to_path_buf())),
+                        _ => dialog.save_file().await.map(|f| RenderJobKind::Gif {
+                            path: f.path().to_path_buf(),
+                            width: w.min(1280) as u16,
+                            height: h.min(720) as u16,
+                            fps,
+                        }),
+                    };
+                    if let Some(job) = job_opt {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            Self::spawn_render_job(&ui, &st_rc, job);
+                        });
+                    }
+                });
+            });
+        }
+        {
             let ui_w = ui.as_weak();
             ui.on_export_gif(move || {
-                let Some(ui) = ui_w.upgrade() else { return };
-                let Some(handle) = st.borrow().tokio_handle.clone() else {
-                    return;
-                };
-                let parent = ui.window().window_handle();
-                let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Export Animated GIF")
-                    .set_parent(&parent)
-                    .add_filter("Animated GIF", &["gif"])
-                    .set_file_name("video-studio-render.gif");
-                let ui_w2 = ui_w.clone();
-                handle.spawn(async move {
-                    if let Some(file) = dialog.save_file().await {
-                        let path = file.path().to_path_buf();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let Some(ui) = ui_w2.upgrade() else { return };
-                            let Some(st_rc) = ACTIVE_VS_STATE
-                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
-                            else {
-                                return;
-                            };
-                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::Gif(path));
-                        });
-                    }
-                });
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.invoke_start_configured_export("gif".into(), 0, 12);
+                }
             });
         }
         {
-            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_export_png_seq(move || {
-                let Some(ui) = ui_w.upgrade() else { return };
-                let Some(handle) = st.borrow().tokio_handle.clone() else {
-                    return;
-                };
-                let parent = ui.window().window_handle();
-                let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Export PNG Sequence Folder")
-                    .set_parent(&parent);
-                let ui_w2 = ui_w.clone();
-                handle.spawn(async move {
-                    if let Some(dir) = dialog.pick_folder().await {
-                        let path = dir.path().to_path_buf();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let Some(ui) = ui_w2.upgrade() else { return };
-                            let Some(st_rc) = ACTIVE_VS_STATE
-                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
-                            else {
-                                return;
-                            };
-                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::PngSeq(path));
-                        });
-                    }
-                });
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.invoke_start_configured_export("png".into(), 1, 15);
+                }
             });
         }
         {
-            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_export_wav(move || {
-                let Some(ui) = ui_w.upgrade() else { return };
-                let Some(handle) = st.borrow().tokio_handle.clone() else {
-                    return;
-                };
-                let parent = ui.window().window_handle();
-                let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Export Stereo WAV Audio")
-                    .set_parent(&parent)
-                    .add_filter("WAV Audio", &["wav"])
-                    .set_file_name("video-studio-mixdown.wav");
-                let ui_w2 = ui_w.clone();
-                handle.spawn(async move {
-                    if let Some(file) = dialog.save_file().await {
-                        let path = file.path().to_path_buf();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let Some(ui) = ui_w2.upgrade() else { return };
-                            let Some(st_rc) = ACTIVE_VS_STATE
-                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
-                            else {
-                                return;
-                            };
-                            Self::spawn_render_job(&ui, &st_rc, RenderJobKind::Wav(path));
-                        });
-                    }
-                });
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.invoke_start_configured_export("wav".into(), 1, 15);
+                }
             });
         }
         {
@@ -1242,7 +1726,9 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_execute_command_index(move |idx| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                if idx < 0 { return; }
+                if idx < 0 {
+                    return;
+                }
                 let items = ui.get_command_items();
                 if let Some(found) = items.row_data(idx as usize) {
                     ui.invoke_execute_command(found.id);
@@ -1261,6 +1747,8 @@ impl VideoStudioController {
                     "split" => ui.invoke_split_at_playhead(),
                     "duplicate" => ui.invoke_duplicate_selected(),
                     "delete" => ui.invoke_delete_selected(),
+                    "ripple-delete" => ui.invoke_ripple_delete_selected_clip(),
+                    "export-dialog" => ui.set_export_dialog_open(true),
                     "export-gif" => ui.invoke_export_gif(),
                     "export-png" => ui.invoke_export_png_seq(),
                     "export-wav" => ui.invoke_export_wav(),
@@ -1277,8 +1765,9 @@ impl VideoStudioController {
 
     fn start_playback_timer(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
         let interval_ms = {
-            let s = state.borrow();
-            ((1000.0 / (s.timeline.fps * s.speed as f64)).round() as u64).clamp(16, 120)
+            let mut s = state.borrow_mut();
+            s.playback_last_tick = Some(Instant::now());
+            ((1000.0 / (s.timeline.fps * s.speed as f64)).round() as u64).clamp(16, 60)
         };
         let st = state.clone();
         let ui_w = ui.as_weak();
@@ -1287,12 +1776,19 @@ impl VideoStudioController {
             Duration::from_millis(interval_ms),
             move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let stop_now = {
+                let (stop_now, scrolled) = {
                     let mut s = st.borrow_mut();
-                    let dt = 1.0 / s.timeline.fps;
+                    let now = Instant::now();
+                    let elapsed = s
+                        .playback_last_tick
+                        .map(|prev| now.duration_since(prev).as_secs_f64())
+                        .unwrap_or(1.0 / s.timeline.fps)
+                        .clamp(0.001, 0.25);
+                    s.playback_last_tick = Some(now);
+                    let dt = elapsed * s.speed as f64;
                     let dur = s.timeline.total_duration_sec().max(1.0);
                     let next = s.timeline.playhead_sec + dt;
-                    if next < dur {
+                    let stop = if next < dur {
                         s.timeline.set_playhead(next);
                         false
                     } else if s.looping {
@@ -1301,9 +1797,28 @@ impl VideoStudioController {
                     } else {
                         s.timeline.set_playhead(dur);
                         s.playing = false;
+                        s.playback_last_tick = None;
                         true
+                    };
+
+                    // Auto-scroll timeline horizontally if playhead leaves visible viewport
+                    let view_w = ui.get_timeline_lane_width().max(640.0) as f64;
+                    let view_sec = (view_w / s.timeline.px_per_sec.max(1.0) as f64).max(1.0);
+                    let ph = s.timeline.playhead_sec;
+                    let mut scrolled = false;
+                    if ph > s.timeline.scroll_x_sec + view_sec * 0.92 {
+                        let max_s = Self::max_scroll_sec(&ui, &s.timeline);
+                        s.timeline.scroll_x_sec = (ph - view_sec * 0.15).clamp(0.0, max_s);
+                        scrolled = true;
+                    } else if ph < s.timeline.scroll_x_sec {
+                        s.timeline.scroll_x_sec = ph.max(0.0);
+                        scrolled = true;
                     }
+                    (stop, scrolled)
                 };
+                if scrolled {
+                    Self::sync_timeline_ui(&ui, &st);
+                }
                 if stop_now {
                     ui.set_playing(false);
                     st.borrow_mut().playback_timer.stop();
@@ -1340,7 +1855,10 @@ impl VideoStudioController {
             return;
         };
 
-        state.borrow_mut().logger.record("INFO", "export", "Starting background render job");
+        state
+            .borrow_mut()
+            .logger
+            .record("INFO", "export", "Starting background render job");
         ui.set_rendering(true);
         ui.set_render_progress(0.0);
         ui.set_render_status_text("Rendering...".into());
@@ -1349,13 +1867,44 @@ impl VideoStudioController {
         handle.spawn_blocking(move || {
             let ui_prog = ui_w.clone();
             let result: Result<String, String> = match job {
-                RenderJobKind::Gif(path) => export_animated_gif(
+                RenderJobKind::Mp4 {
+                    path,
+                    width,
+                    height,
+                    fps,
+                } => export_mp4_via_ffmpeg(
                     &tl,
                     &imported,
                     &path,
-                    480,
-                    270,
-                    12,
+                    width,
+                    height,
+                    fps,
+                    &cancel,
+                    |p, cur, tot| {
+                        let w = ui_prog.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w.upgrade() {
+                                ui.set_render_progress(p);
+                                ui.set_render_status_text(
+                                    format!("MP4 frame {cur}/{tot} ({:.0}%)", p * 100.0).into(),
+                                );
+                            }
+                        });
+                    },
+                )
+                .map(|n| format!("Exported {n} MP4 (H.264) frames to {}", path.display())),
+                RenderJobKind::Gif {
+                    path,
+                    width,
+                    height,
+                    fps,
+                } => export_animated_gif(
+                    &tl,
+                    &imported,
+                    &path,
+                    width,
+                    height,
+                    fps,
                     &cancel,
                     |p, cur, tot| {
                         let w = ui_prog.clone();
@@ -1370,14 +1919,19 @@ impl VideoStudioController {
                     },
                 )
                 .map(|n| format!("Exported {n} GIF frames to {}", path.display())),
-                RenderJobKind::PngSeq(dir) => export_png_sequence(
+                RenderJobKind::PngSeq {
+                    dir,
+                    width,
+                    height,
+                    fps,
+                } => export_png_sequence(
                     &tl,
                     &imported,
                     &dir,
-                    640,
-                    360,
-                    15,
-                    180,
+                    width,
+                    height,
+                    fps,
+                    0,
                     &cancel,
                     |p, cur, tot| {
                         let w = ui_prog.clone();
@@ -1392,8 +1946,24 @@ impl VideoStudioController {
                     },
                 )
                 .map(|n| format!("Exported {n} PNG frames to {}", dir.display())),
-                RenderJobKind::Wav(path) => export_wav_mixdown(&tl, &path, 44_100, &cancel)
-                    .map(|samples| format!("Exported {samples} stereo samples to {}", path.display())),
+                RenderJobKind::Wav(path) => export_wav_mixdown_with_progress(
+                    &tl,
+                    &path,
+                    44_100,
+                    &cancel,
+                    |p, _, _| {
+                        let w = ui_prog.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w.upgrade() {
+                                ui.set_render_progress(p);
+                                ui.set_render_status_text(
+                                    format!("WAV mixdown ({:.0}%)", p * 100.0).into(),
+                                );
+                            }
+                        });
+                    },
+                )
+                .map(|samples| format!("Exported {samples} stereo samples to {}", path.display())),
             };
 
             let _ = slint::invoke_from_event_loop(move || {
@@ -1442,14 +2012,80 @@ impl VideoStudioController {
         ui.set_can_redo(s.undo.can_redo());
     }
 
+    fn build_track_item(
+        tl: &TimelineState,
+        tr: &ui_kit::timeline_state::TimelineTrack,
+        vis_start: f64,
+        vis_end: f64,
+    ) -> TimelineTrackItem {
+        let clips: Vec<TimelineClipItem> = tr
+            .clips
+            .iter()
+            .filter(|c| c.end_sec() >= vis_start && c.start_sec <= vis_end)
+            .map(|c| {
+                let x_px = ((c.start_sec - tl.scroll_x_sec) as f32) * tl.px_per_sec;
+                let w_px = (c.duration_sec as f32) * tl.px_per_sec;
+                let badge = match c.transition_in {
+                    TransitionKind::None => "",
+                    TransitionKind::Crossfade => "FADE",
+                    TransitionKind::WipeLeft => "WIPE",
+                    TransitionKind::WipeUp => "UP",
+                    TransitionKind::DipToBlack => "DIP",
+                };
+                TimelineClipItem {
+                    clip_id: c.id as i32,
+                    label: c.label.clone().into(),
+                    x_px,
+                    w_px,
+                    clip_color: parse_color(&c.color_hex),
+                    selected: tl.selected_clip_id == Some(c.id),
+                    transition_badge: badge.into(),
+                    is_audio: tr.kind == TrackKind::Audio,
+                    waveform_bars: ModelRc::new(VecModel::from(c.waveform_peaks.clone())),
+                }
+            })
+            .collect();
+        TimelineTrackItem {
+            track_id: tr.id as i32,
+            name: tr.name.clone().into(),
+            kind: tr.kind.as_str().into(),
+            muted: tr.muted,
+            locked: tr.locked,
+            clips: ModelRc::new(VecModel::from(clips)),
+        }
+    }
+
+    fn sync_single_track_row(
+        ui: &VideoStudioWindow,
+        state: &Rc<RefCell<NleState>>,
+        track_id: usize,
+    ) {
+        let view_w = ui.get_timeline_lane_width().max(1100.0);
+        let s = state.borrow();
+        let tl = &s.timeline;
+        let view_sec = (view_w as f64) / (tl.px_per_sec.max(1.0) as f64);
+        let vis_start = (tl.scroll_x_sec - 0.5).max(0.0);
+        let vis_end = tl.scroll_x_sec + view_sec + 0.5;
+        if let Some(tr) = tl.tracks.get(track_id)
+            && track_id < s.tracks_model.row_count()
+        {
+            let item = Self::build_track_item(tl, tr, vis_start, vis_end);
+            s.tracks_model.set_row_data(track_id, item);
+        }
+        ui.set_total_duration_sec(tl.total_duration_sec() as f32);
+    }
+
     fn sync_timeline_ui(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
+        let view_w = ui.get_timeline_lane_width().max(1100.0);
         let s = state.borrow();
         let tl = &s.timeline;
         ui.set_px_per_sec(tl.px_per_sec);
+        ui.set_scroll_x_sec(tl.scroll_x_sec as f32);
+        ui.set_total_duration_sec(tl.total_duration_sec() as f32);
         ui.set_snap_enabled(tl.snap_enabled);
 
         let ticks: Vec<RulerTickItem> = tl
-            .ruler_ticks(2400.0)
+            .ruler_ticks(view_w)
             .into_iter()
             .map(|tk| RulerTickItem {
                 x_px: tk.x_px,
@@ -1459,45 +2095,14 @@ impl VideoStudioController {
             .collect();
         ui.set_ruler_ticks(ModelRc::new(VecModel::from(ticks)));
 
+        let view_sec = (view_w as f64) / (tl.px_per_sec.max(1.0) as f64);
+        let vis_start = (tl.scroll_x_sec - 0.5).max(0.0);
+        let vis_end = tl.scroll_x_sec + view_sec + 0.5;
+
         let track_items: Vec<TimelineTrackItem> = tl
             .tracks
             .iter()
-            .map(|tr| {
-                let clips: Vec<TimelineClipItem> = tr
-                    .clips
-                    .iter()
-                    .map(|c| {
-                        let x_px = ((c.start_sec - tl.scroll_x_sec) as f32) * tl.px_per_sec;
-                        let w_px = (c.duration_sec as f32) * tl.px_per_sec;
-                        let badge = match c.transition_in {
-                            TransitionKind::None => "",
-                            TransitionKind::Crossfade => "FADE",
-                            TransitionKind::WipeLeft => "WIPE",
-                            TransitionKind::WipeUp => "UP",
-                            TransitionKind::DipToBlack => "DIP",
-                        };
-                        TimelineClipItem {
-                            clip_id: c.id as i32,
-                            label: c.label.clone().into(),
-                            x_px,
-                            w_px,
-                            clip_color: parse_color(&c.color_hex),
-                            selected: tl.selected_clip_id == Some(c.id),
-                            transition_badge: badge.into(),
-                            is_audio: tr.kind == TrackKind::Audio,
-                            waveform_bars: ModelRc::new(VecModel::from(c.waveform_peaks.clone())),
-                        }
-                    })
-                    .collect();
-                TimelineTrackItem {
-                    track_id: tr.id as i32,
-                    name: tr.name.clone().into(),
-                    kind: tr.kind.as_str().into(),
-                    muted: tr.muted,
-                    locked: tr.locked,
-                    clips: ModelRc::new(VecModel::from(clips)),
-                }
-            })
+            .map(|tr| Self::build_track_item(tl, tr, vis_start, vis_end))
             .collect();
         if s.tracks_model.row_count() == track_items.len() {
             for (i, item) in track_items.into_iter().enumerate() {
@@ -1509,10 +2114,20 @@ impl VideoStudioController {
     }
 
     fn sync_inspector(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
-        let clip_opt = state.borrow().timeline.selected_clip().cloned();
+        let (clip_opt, track_kind_str) = {
+            let s = state.borrow();
+            let c = s.timeline.selected_clip().cloned();
+            let kind = c
+                .as_ref()
+                .and_then(|cl| s.timeline.tracks.get(cl.track_id))
+                .map(|tr| tr.kind.as_str())
+                .unwrap_or("");
+            (c, kind)
+        };
         state.borrow_mut().suppress_inspector_sync = true;
         if let Some(c) = clip_opt {
             ui.set_selected_clip_id(c.id as i32);
+            ui.set_sel_clip_track_kind(track_kind_str.into());
             ui.set_sel_clip_label(c.label.into());
             ui.set_sel_clip_timing(
                 format!(
@@ -1522,31 +2137,39 @@ impl VideoStudioController {
                 .into(),
             );
             ui.set_sel_transition_idx(c.transition_in.to_index() as i32);
+            ui.set_sel_transition_dur(c.transition_dur_sec as f32);
             ui.set_sel_grade_preset_idx(c.grade.preset.to_index() as i32);
             ui.set_sel_brightness(c.grade.brightness);
             ui.set_sel_contrast(c.grade.contrast);
             ui.set_sel_saturation(c.grade.saturation);
             ui.set_sel_temperature(c.grade.temperature);
             ui.set_sel_vignette(c.grade.vignette);
+            ui.set_sel_opacity(c.opacity);
+            ui.set_sel_volume(c.volume);
             ui.set_sel_clip_overlay_text(c.overlay_text.into());
         } else {
             ui.set_selected_clip_id(-1);
+            ui.set_sel_clip_track_kind("".into());
             ui.set_sel_clip_label("No clip selected".into());
             ui.set_sel_clip_timing("Click any clip on the timeline".into());
             ui.set_sel_transition_idx(0);
+            ui.set_sel_transition_dur(0.0);
             ui.set_sel_grade_preset_idx(0);
             ui.set_sel_brightness(0.0);
             ui.set_sel_contrast(1.0);
             ui.set_sel_saturation(1.0);
             ui.set_sel_temperature(0.0);
             ui.set_sel_vignette(0.0);
+            ui.set_sel_opacity(1.0);
+            ui.set_sel_volume(0.8);
             ui.set_sel_clip_overlay_text("".into());
         }
         state.borrow_mut().suppress_inspector_sync = false;
     }
 
     fn sync_playhead_and_preview(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
-        let (t, dur, fps, playhead_x, frame, from_cache) = {
+        let wgpu_active = ui.get_wgpu_active();
+        let (t, dur, fps, playhead_x, vu_l, vu_r, cpu_frame) = {
             let mut s = state.borrow_mut();
             let t = s.timeline.playhead_sec;
             let dur = s.timeline.total_duration_sec().max(1.0);
@@ -1582,14 +2205,22 @@ impl VideoStudioController {
                 }
             }
 
-            let frame_bucket = ((t * fps).round() as u64) | (s.cache_epoch << 32);
-            if let Some(hit) = s.frame_cache.get(&frame_bucket).cloned() {
-                (t, dur, fps, playhead_x, hit, true)
+            if wgpu_active {
+                // Skip redundant CPU full-frame synthesis when WGPU shader preview is active!
+                let (vl, vr) = compute_audio_vu(&s.timeline, t);
+                (t, dur, fps, playhead_x, vl, vr, None)
             } else {
-                let composed = compose_frame(&s.timeline, t, 640, 360, &s.imported);
-                let bytes = composed.rgba.len();
-                s.frame_cache.insert(frame_bucket, composed.clone(), bytes);
-                (t, dur, fps, playhead_x, composed, false)
+                let frame_bucket = ((t * fps).round() as u64) | (s.cache_epoch << 32);
+                if let Some(hit) = s.frame_cache.get(&frame_bucket).cloned() {
+                    let (vl, vr) = (hit.vu_left, hit.vu_right);
+                    (t, dur, fps, playhead_x, vl, vr, Some((hit, true)))
+                } else {
+                    let composed = compose_frame(&s.timeline, t, 640, 360, &s.imported);
+                    let (vl, vr) = (composed.vu_left, composed.vu_right);
+                    let bytes = composed.rgba.len();
+                    s.frame_cache.insert(frame_bucket, composed.clone(), bytes);
+                    (t, dur, fps, playhead_x, vl, vr, Some((composed, false)))
+                }
             }
         };
 
@@ -1597,17 +2228,20 @@ impl VideoStudioController {
         ui.set_position_ratio((t / dur).clamp(0.0, 1.0) as f32);
         ui.set_current_timecode(format_timecode(t, fps).into());
         ui.set_total_timecode(format_timecode(dur, fps).into());
-        ui.set_vu_left(frame.vu_left);
-        ui.set_vu_right(frame.vu_right);
+        ui.set_vu_left(vu_l);
+        ui.set_vu_right(vu_r);
 
-        if !ui.get_wgpu_active() {
+        if let Some((frame, from_cache)) = cpu_frame {
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width, frame.height);
             buf.make_mut_bytes().copy_from_slice(&frame.rgba);
             ui.set_preview_image(Image::from_rgba8(buf));
             let tag = if from_cache { "LRU HIT" } else { "CPU RGBA8" };
             ui.set_preview_hud_text(
-                format!("{}x{} | {} ({:.2} ms)", frame.width, frame.height, tag, frame.render_ms)
-                    .into(),
+                format!(
+                    "{}x{} | {} ({:.2} ms)",
+                    frame.width, frame.height, tag, frame.render_ms
+                )
+                .into(),
             );
         } else {
             ui.set_preview_hud_text("640x360 | WGPU 30 WGSL Zero-Copy Shader".into());
@@ -1617,8 +2251,24 @@ impl VideoStudioController {
 }
 
 enum RenderJobKind {
-    Gif(PathBuf),
-    PngSeq(PathBuf),
+    Mp4 {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        fps: u16,
+    },
+    Gif {
+        path: PathBuf,
+        width: u16,
+        height: u16,
+        fps: u16,
+    },
+    PngSeq {
+        dir: PathBuf,
+        width: u32,
+        height: u32,
+        fps: u16,
+    },
     Wav(PathBuf),
 }
 
