@@ -33,6 +33,21 @@ export struct SchemaTableItem {
     cols-summary: string,
 }
 
+export struct SchemaTreeRow {
+    is-table: bool,
+    table-name: string,
+    column-name: string,
+    label: string,
+    detail: string,
+    expanded: bool,
+    active: bool,
+}
+
+export struct ActiveFilterChip {
+    index: int,
+    label: string,
+}
+
 export struct QueryHistoryItem {
     sql: string,
     meta: string,
@@ -57,7 +72,9 @@ export component DataStudioWindow inherits Window {
 
     // Schema Explorer
     in property <[SchemaTableItem]> schema-tables;
+    in property <[SchemaTreeRow]> schema-tree-rows;
     in property <string> active-table-name: "";
+    in property <[string]> recent-files;
 
     // SQL Editor, Multi-Tabs & History
     in property <[TabBarItem]> sql-tabs;
@@ -97,8 +114,10 @@ export component DataStudioWindow inherits Window {
     in-out property <int> filter-column-index: 0;
     in-out property <int> filter-op-index: 0;
     in-out property <string> filter-value: "";
+    in property <[ActiveFilterChip]> active-filters;
 
-    // Column Stats & Histogram
+    // Column Stats & Histogram (independent column selector)
+    in-out property <int> stats-column-index: 0;
     in property <string> stats-title: "Column Stats";
     in property <string> stats-summary: "";
     in property <[BarChartItem]> histogram-bars;
@@ -128,6 +147,9 @@ export component DataStudioWindow inherits Window {
     callback export-json-clicked();
 
     callback schema-table-selected(string);
+    callback schema-tree-toggled(string);
+    callback schema-identifier-inserted(string);
+    callback open-recent-file(string);
     callback sql-tab-selected(int);
     callback sql-tab-closed(int);
     callback new-sql-tab-clicked();
@@ -136,12 +158,17 @@ export component DataStudioWindow inherits Window {
     callback cancel-sql-clicked();
     callback preset-sql-selected(int);
     callback history-item-clicked(string);
+    callback history-run-clicked(string);
 
     callback sort-column-clicked(int);
     callback column-resized(int, length);
     callback row-selected(int);
     callback cell-selected(int, int);
     callback copy-cell-requested(int, int);
+    callback copy-row-requested(int);
+    callback set-cell-null-requested(int, int);
+    callback insert-row-clicked();
+    callback delete-row-clicked(int);
     callback cell-edit-committed(int, int, string);
     callback cell-edit-cancelled();
     callback undo-edit-clicked();
@@ -151,6 +178,7 @@ export component DataStudioWindow inherits Window {
     callback inspector-apply-clicked();
     callback inspector-set-null-clicked();
     callback apply-filter-clicked();
+    callback remove-filter-clicked(int);
     callback clear-filter-clicked();
     callback stats-column-changed(int);
 
@@ -276,6 +304,16 @@ export component DataStudioWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         Button {
+                            text: "+ Row";
+                            enabled: root.active-table-name != "" && !root.query-running;
+                            clicked => { root.insert-row-clicked(); }
+                        }
+                        Button {
+                            text: "- Row";
+                            enabled: root.active-table-name != "" && root.selected-row >= 0 && !root.query-running;
+                            clicked => { root.delete-row-clicked(root.selected-row); }
+                        }
+                        Button {
                             text: @tr("Undo Edit");
                             enabled: root.can-undo-edit;
                             clicked => { root.undo-edit-clicked(); }
@@ -345,42 +383,136 @@ export component DataStudioWindow inherits Window {
 
                         ListView {
                             vertical-stretch: 1;
-                            for tbl in root.schema-tables: Rectangle {
-                                height: 54px;
+                            for node in root.schema-tree-rows: Rectangle {
+                                height: node.is-table ? 34px : 24px;
                                 border-radius: UiTokens.radius-sm;
-                                background: tbl.selected ? UiTokens.bg-selected : (sta.has-hover ? UiTokens.bg-hover : transparent);
+                                background: node.active ? UiTokens.bg-selected : (sta.has-hover ? UiTokens.bg-hover : transparent);
                                 accessible-role: AccessibleRole.list-item;
-                                accessible-label: tbl.name + " (" + tbl.col-count + " cols)";
+                                accessible-label: node.label + " " + node.detail;
 
-                                sta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.schema-table-selected(tbl.name); }
-                                }
+                                ContextMenuArea {
+                                    width: 100%;
+                                    height: 100%;
 
-                                VerticalLayout {
-                                    padding: 6px;
-                                    spacing: 2px;
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text {
-                                            text: tbl.name;
-                                            font-size: UiTokens.font-sm;
-                                            font-weight: tbl.selected ? 700 : 600;
-                                            color: UiTokens.text-primary;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
+                                    Menu {
+                                        MenuItem {
+                                            title: node.is-table ? "Open Table" : "Insert Column into SQL";
+                                            activated => {
+                                                if node.is-table {
+                                                    root.schema-table-selected(node.table-name);
+                                                } else {
+                                                    root.schema-identifier-inserted(node.column-name);
+                                                }
+                                            }
                                         }
-                                        Text {
-                                            text: tbl.col-count + "c · " + tbl.row-count + "r";
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            color: UiTokens.accent;
+                                        MenuItem {
+                                            title: "Insert Name into SQL";
+                                            activated => {
+                                                root.schema-identifier-inserted(node.is-table ? node.table-name : node.column-name);
+                                            }
+                                        }
+                                        if node.is-table: MenuItem {
+                                            title: "Export CSV";
+                                            activated => {
+                                                root.schema-table-selected(node.table-name);
+                                                root.export-csv-clicked();
+                                            }
                                         }
                                     }
+
+                                    sta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if node.is-table {
+                                                root.schema-table-selected(node.table-name);
+                                            } else {
+                                                root.schema-identifier-inserted(node.column-name);
+                                            }
+                                        }
+                                        double-clicked => {
+                                            root.schema-identifier-inserted(node.is-table ? node.table-name : node.column-name);
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: node.is-table ? 4px : 22px;
+                                        padding-right: 6px;
+                                        spacing: 4px;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            horizontal-stretch: 1;
+
+                                            if node.is-table: Rectangle {
+                                                width: 18px;
+                                                height: 22px;
+                                                border-radius: 3px;
+                                                background: exp-ta.has-hover ? UiTokens.bg-hover : transparent;
+                                                exp-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.schema-tree-toggled(node.table-name); }
+                                                }
+                                                Text {
+                                                    text: node.expanded ? "▾" : "▸";
+                                                    font-size: 11px;
+                                                    color: UiTokens.text-muted;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: node.label;
+                                                font-size: node.is-table ? UiTokens.font-sm : UiTokens.font-xs;
+                                                font-family: node.is-table ? "" : UiTokens.font-mono;
+                                                font-weight: node.active ? 700 : (node.is-table ? 600 : 400);
+                                                color: node.is-table ? UiTokens.text-primary : UiTokens.text-secondary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: node.detail;
+                                            font-size: 10px;
+                                            font-weight: node.is-table ? 700 : 500;
+                                            color: node.is-table ? UiTokens.accent : UiTokens.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.recent-files.length > 0: Rectangle { height: 1px; background: UiTokens.border-subtle; }
+                        if root.recent-files.length > 0: Text {
+                            text: "Recent Files";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                        }
+                        if root.recent-files.length > 0: VerticalLayout {
+                            spacing: 2px;
+                            for rf in root.recent-files: Rectangle {
+                                height: 22px;
+                                border-radius: 3px;
+                                background: rta.has-hover ? UiTokens.bg-hover : transparent;
+                                rta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-recent-file(rf); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
                                     Text {
-                                        text: tbl.cols-summary;
+                                        text: rf;
                                         font-size: 10px;
-                                        color: UiTokens.text-muted;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
                                         overflow: elide;
                                     }
                                 }
@@ -523,17 +655,16 @@ export component DataStudioWindow inherits Window {
                                 width: 136px;
                                 model: root.filter-column-names;
                                 current-index <=> root.filter-column-index;
-                                selected => { root.stats-column-changed(self.current-index); }
                             }
                             ComboBox {
-                                width: 96px;
-                                model: ["contains", "=", ">", "<", "IS NULL"];
+                                width: 106px;
+                                model: ["contains", "=", ">", "<", "IS NULL", "!=", ">=", "<=", "IS NOT NULL"];
                                 current-index <=> root.filter-op-index;
                             }
                             LineEdit {
                                 horizontal-stretch: 1;
                                 height: 26px;
-                                placeholder-text: "値で絞り込み...";
+                                placeholder-text: "値で絞り込み (AND 追加)...";
                                 text <=> root.filter-value;
                                 accepted => { root.apply-filter-clicked(); }
                             }
@@ -544,6 +675,51 @@ export component DataStudioWindow inherits Window {
                             Button {
                                 text: "Clear";
                                 clicked => { root.clear-filter-clicked(); }
+                            }
+                        }
+                    }
+
+                    if root.active-filters.length > 0: HorizontalLayout {
+                        height: 24px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        for chip in root.active-filters: Rectangle {
+                            height: 22px;
+                            border-radius: 11px;
+                            background: UiTokens.bg-selected;
+                            border-width: 1px;
+                            border-color: UiTokens.accent;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 6px;
+                                spacing: 4px;
+                                Text {
+                                    text: chip.label;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: UiTokens.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: 14px;
+                                    height: 14px;
+                                    border-radius: 7px;
+                                    background: fcta.has-hover ? UiTokens.bg-hover : transparent;
+                                    fcta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.remove-filter-clicked(chip.index); }
+                                    }
+                                    Text {
+                                        text: "×";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: UiTokens.text-secondary;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
                     }
@@ -559,11 +735,16 @@ export component DataStudioWindow inherits Window {
                         selected-col <=> root.selected-col;
                         editing-row <=> root.grid-editing-row;
                         editing-col <=> root.grid-editing-col;
+                        can-mutate-rows: root.active-table-name != "";
                         sort-column-clicked(c) => { root.sort-column-clicked(c); }
                         column-resized(c, d) => { root.column-resized(c, d); }
                         row-selected(r) => { root.row-selected(r); }
                         cell-selected(r, c) => { root.cell-selected(r, c); }
                         copy-cell-requested(r, c) => { root.copy-cell-requested(r, c); }
+                        copy-row-requested(r) => { root.copy-row-requested(r); }
+                        set-cell-null-requested(r, c) => { root.set-cell-null-requested(r, c); }
+                        insert-row-requested => { root.insert-row-clicked(); }
+                        delete-row-requested(r) => { root.delete-row-clicked(r); }
                         undo-requested => { root.undo-edit-clicked(); }
                         cell-edit-committed(r, c, v) => { root.cell-edit-committed(r, c, v); }
                         cell-edit-cancelled => { root.cell-edit-cancelled(); }
@@ -678,15 +859,28 @@ export component DataStudioWindow inherits Window {
 
                         Rectangle { height: 1px; background: UiTokens.border-subtle; }
 
-                        Text {
-                            text: @tr("Column Stats & Histogram");
-                            font-size: UiTokens.font-xs;
-                            font-weight: 700;
-                            color: UiTokens.text-muted;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 6px;
+                            Text {
+                                text: @tr("Column Stats & Histogram");
+                                font-size: UiTokens.font-xs;
+                                font-weight: 700;
+                                color: UiTokens.text-muted;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                width: 118px;
+                                model: root.filter-column-names;
+                                current-index <=> root.stats-column-index;
+                                selected => { root.stats-column-changed(self.current-index); }
+                            }
                         }
 
                         MiniBarChart {
-                            height: 176px;
+                            height: 186px;
+                            bar-spacing: 6px;
+                            chart-height: 102px;
                             title: root.stats-title;
                             subtitle: root.stats-summary;
                             bars: root.histogram-bars;
@@ -710,26 +904,50 @@ export component DataStudioWindow inherits Window {
                                 border-width: 1px;
                                 border-color: h.is-error ? UiTokens.badge-error-fg : UiTokens.border-subtle;
 
-                                hta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.history-item-clicked(h.sql); }
-                                }
-
-                                VerticalLayout {
+                                HorizontalLayout {
                                     padding: 6px;
-                                    spacing: 2px;
-                                    Text {
-                                        text: h.sql;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        color: UiTokens.text-primary;
-                                        overflow: elide;
+                                    spacing: 6px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        hta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.history-item-clicked(h.sql); }
+                                        }
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text {
+                                                text: h.sql;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: UiTokens.text-primary;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: h.meta;
+                                                font-size: 10px;
+                                                color: h.is-error ? UiTokens.badge-error-fg : UiTokens.text-muted;
+                                                overflow: elide;
+                                            }
+                                        }
                                     }
-                                    Text {
-                                        text: h.meta;
-                                        font-size: 10px;
-                                        color: h.is-error ? UiTokens.badge-error-fg : UiTokens.text-muted;
-                                        overflow: elide;
+
+                                    Rectangle {
+                                        width: 24px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        background: hrun-ta.has-hover ? UiTokens.accent : UiTokens.bg-surface-alt;
+                                        hrun-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.history-run-clicked(h.sql); }
+                                        }
+                                        Text {
+                                            text: "▶";
+                                            font-size: 10px;
+                                            color: hrun-ta.has-hover ? UiTokens.accent-fg : UiTokens.text-primary;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

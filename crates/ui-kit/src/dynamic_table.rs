@@ -181,6 +181,10 @@ pub enum FilterOperator {
     GreaterThan,
     LessThan,
     IsNull,
+    NotEquals,
+    GreaterOrEqual,
+    LessOrEqual,
+    IsNotNull,
 }
 
 impl FilterOperator {
@@ -190,6 +194,10 @@ impl FilterOperator {
             2 => Self::GreaterThan,
             3 => Self::LessThan,
             4 => Self::IsNull,
+            5 => Self::NotEquals,
+            6 => Self::GreaterOrEqual,
+            7 => Self::LessOrEqual,
+            8 => Self::IsNotNull,
             _ => Self::Contains,
         }
     }
@@ -201,6 +209,10 @@ impl FilterOperator {
             Self::GreaterThan => ">",
             Self::LessThan => "<",
             Self::IsNull => "IS NULL",
+            Self::NotEquals => "!=",
+            Self::GreaterOrEqual => ">=",
+            Self::LessOrEqual => "<=",
+            Self::IsNotNull => "IS NOT NULL",
         }
     }
 }
@@ -248,7 +260,7 @@ pub struct DynamicTableState {
     visible_indices: Vec<usize>,
     sort_col: Option<usize>,
     sort_dir: DynamicSortDirection,
-    filter: Option<ColumnFilter>,
+    filters: Vec<ColumnFilter>,
     selected_visible_row: Option<usize>,
     dirty_cells: HashSet<(usize, usize)>,
     undo_history: Vec<CellEditUndo>,
@@ -269,7 +281,7 @@ impl DynamicTableState {
             visible_indices: Vec::new(),
             sort_col: None,
             sort_dir: DynamicSortDirection::None,
-            filter: None,
+            filters: Vec::new(),
             selected_visible_row: None,
             dirty_cells: HashSet::new(),
             undo_history: Vec::new(),
@@ -295,7 +307,7 @@ impl DynamicTableState {
             visible_indices,
             sort_col: None,
             sort_dir: DynamicSortDirection::None,
-            filter: None,
+            filters: Vec::new(),
             selected_visible_row: None,
             dirty_cells: HashSet::new(),
             undo_history: Vec::new(),
@@ -386,13 +398,168 @@ impl DynamicTableState {
     }
 
     pub fn set_filter(&mut self, filter: Option<ColumnFilter>) {
-        self.filter = filter;
+        self.filters.clear();
+        if let Some(f) = filter {
+            self.filters.push(f);
+        }
         self.selected_visible_row = None;
         self.rebuild_visible();
     }
 
     pub fn active_filter(&self) -> Option<&ColumnFilter> {
-        self.filter.as_ref()
+        self.filters.first()
+    }
+
+    pub fn filters(&self) -> &[ColumnFilter] {
+        &self.filters
+    }
+
+    pub fn add_filter(&mut self, filter: ColumnFilter) {
+        if let Some(existing) = self
+            .filters
+            .iter_mut()
+            .find(|f| f.col_index == filter.col_index && f.op == filter.op)
+        {
+            existing.value = filter.value;
+        } else {
+            self.filters.push(filter);
+        }
+        self.selected_visible_row = None;
+        self.rebuild_visible();
+    }
+
+    pub fn remove_filter(&mut self, index: usize) {
+        if index < self.filters.len() {
+            self.filters.remove(index);
+            self.selected_visible_row = None;
+            self.rebuild_visible();
+        }
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.filters.clear();
+        self.selected_visible_row = None;
+        self.rebuild_visible();
+    }
+
+    /// Append a new row to the table and rebuild visible indices.
+    pub fn append_row(&mut self, row: Vec<CellValue>, rowid: Option<i64>) -> usize {
+        let raw_idx = self.rows.len();
+        self.rows.push(row);
+        self.rowids.push(rowid);
+        self.rebuild_visible();
+        raw_idx
+    }
+
+    /// Remove a visible row, adjusting `dirty_cells` and `undo_history` raw-row indices.
+    pub fn remove_visible_row(
+        &mut self,
+        visible_row: usize,
+    ) -> Option<(usize, Vec<CellValue>, Option<i64>)> {
+        let &raw_row = self.visible_indices.get(visible_row)?;
+        let removed_row = self.rows.remove(raw_row);
+        let removed_rowid = self.rowids.remove(raw_row);
+
+        let updated_dirty: HashSet<(usize, usize)> = self
+            .dirty_cells
+            .iter()
+            .filter_map(|&(r, c)| {
+                if r == raw_row {
+                    None
+                } else if r > raw_row {
+                    Some((r - 1, c))
+                } else {
+                    Some((r, c))
+                }
+            })
+            .collect();
+        self.dirty_cells = updated_dirty;
+
+        self.undo_history.retain_mut(|u| {
+            if u.raw_row == raw_row {
+                false
+            } else {
+                if u.raw_row > raw_row {
+                    u.raw_row -= 1;
+                }
+                true
+            }
+        });
+
+        self.rebuild_visible();
+        if self.visible_indices.is_empty() {
+            self.selected_visible_row = None;
+        } else if let Some(sel) = self.selected_visible_row {
+            self.selected_visible_row = Some(sel.min(self.visible_indices.len() - 1));
+        }
+        Some((raw_row, removed_row, removed_rowid))
+    }
+
+    /// Remove a row by its SQLite `rowid`, adjusting `dirty_cells` and `undo_history`.
+    pub fn remove_by_rowid(&mut self, target_rowid: i64) -> Option<(usize, Vec<CellValue>)> {
+        let raw_row = self.rowids.iter().position(|r| *r == Some(target_rowid))?;
+        let removed_row = self.rows.remove(raw_row);
+        self.rowids.remove(raw_row);
+
+        let updated_dirty: HashSet<(usize, usize)> = self
+            .dirty_cells
+            .iter()
+            .filter_map(|&(r, c)| {
+                if r == raw_row {
+                    None
+                } else if r > raw_row {
+                    Some((r - 1, c))
+                } else {
+                    Some((r, c))
+                }
+            })
+            .collect();
+        self.dirty_cells = updated_dirty;
+
+        self.undo_history.retain_mut(|u| {
+            if u.raw_row == raw_row {
+                false
+            } else {
+                if u.raw_row > raw_row {
+                    u.raw_row -= 1;
+                }
+                true
+            }
+        });
+
+        self.rebuild_visible();
+        if self.visible_indices.is_empty() {
+            self.selected_visible_row = None;
+        } else if let Some(sel) = self.selected_visible_row {
+            self.selected_visible_row = Some(sel.min(self.visible_indices.len() - 1));
+        }
+        Some((raw_row, removed_row))
+    }
+
+    /// Re-insert a previously removed row at `raw_row`, shifting `dirty_cells` & `undo_history` up.
+    pub fn reinsert_raw_row(
+        &mut self,
+        raw_row: usize,
+        row: Vec<CellValue>,
+        rowid: Option<i64>,
+    ) {
+        let pos = raw_row.min(self.rows.len());
+        self.rows.insert(pos, row);
+        self.rowids.insert(pos, rowid);
+
+        let updated_dirty: HashSet<(usize, usize)> = self
+            .dirty_cells
+            .iter()
+            .map(|&(r, c)| if r >= pos { (r + 1, c) } else { (r, c) })
+            .collect();
+        self.dirty_cells = updated_dirty;
+
+        for u in &mut self.undo_history {
+            if u.raw_row >= pos {
+                u.raw_row += 1;
+            }
+        }
+        self.rebuild_visible();
     }
 
     /// Edit a cell at `(visible_row, col_index)` and return `(raw_row, rowid, new_value)`.
@@ -560,9 +727,7 @@ impl DynamicTableState {
     fn rebuild_visible(&mut self) {
         self.visible_indices.clear();
         for (idx, row) in self.rows.iter().enumerate() {
-            if let Some(f) = &self.filter
-                && !row_matches_filter(row, f)
-            {
+            if !self.filters.iter().all(|f| row_matches_filter(row, f)) {
                 continue;
             }
             self.visible_indices.push(idx);
@@ -586,6 +751,7 @@ fn row_matches_filter(row: &[CellValue], filter: &ColumnFilter) -> bool {
     let cell = row.get(filter.col_index).unwrap_or(&CellValue::Null);
     match filter.op {
         FilterOperator::IsNull => cell.is_null(),
+        FilterOperator::IsNotNull => !cell.is_null(),
         FilterOperator::Contains => {
             let needle = filter.value.trim().to_lowercase();
             if needle.is_empty() {
@@ -598,19 +764,60 @@ fn row_matches_filter(row: &[CellValue], filter: &ColumnFilter) -> bool {
             if needle.is_empty() {
                 return true;
             }
+            if let (Some(cv), Ok(nv)) = (cell.as_f64(), needle.parse::<f64>()) {
+                return (cv - nv).abs() < 1e-9;
+            }
             cell.display_text().eq_ignore_ascii_case(needle)
         }
-        FilterOperator::GreaterThan => {
-            let Ok(threshold) = filter.value.trim().parse::<f64>() else {
+        FilterOperator::NotEquals => {
+            let needle = filter.value.trim();
+            if needle.is_empty() {
                 return true;
-            };
-            cell.as_f64().is_some_and(|v| v > threshold)
+            }
+            if let (Some(cv), Ok(nv)) = (cell.as_f64(), needle.parse::<f64>()) {
+                return (cv - nv).abs() >= 1e-9;
+            }
+            !cell.display_text().eq_ignore_ascii_case(needle)
+        }
+        FilterOperator::GreaterThan => {
+            let needle = filter.value.trim();
+            if let Ok(threshold) = needle.parse::<f64>() {
+                return cell.as_f64().is_some_and(|v| v > threshold);
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            !cell.is_null() && cell.display_text().as_str() > needle
+        }
+        FilterOperator::GreaterOrEqual => {
+            let needle = filter.value.trim();
+            if let Ok(threshold) = needle.parse::<f64>() {
+                return cell.as_f64().is_some_and(|v| v >= threshold);
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            !cell.is_null() && cell.display_text().as_str() >= needle
         }
         FilterOperator::LessThan => {
-            let Ok(threshold) = filter.value.trim().parse::<f64>() else {
+            let needle = filter.value.trim();
+            if let Ok(threshold) = needle.parse::<f64>() {
+                return cell.as_f64().is_some_and(|v| v < threshold);
+            }
+            if needle.is_empty() {
                 return true;
-            };
-            cell.as_f64().is_some_and(|v| v < threshold)
+            }
+            !cell.is_null() && cell.display_text().as_str() < needle
+        }
+        FilterOperator::LessOrEqual => {
+            let needle = filter.value.trim();
+            if let Ok(threshold) = needle.parse::<f64>() {
+                return cell.as_f64().is_some_and(|v| v <= threshold);
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            !cell.is_null() && cell.display_text().as_str() <= needle
         }
     }
 }
@@ -742,5 +949,62 @@ mod tests {
         assert!(table.get_visible_row(0).unwrap().2[1].is_null());
         table.undo_last_edit().unwrap();
         assert!(!table.get_visible_row(0).unwrap().2[1].is_null());
+    }
+
+    #[test]
+    fn multi_column_and_filters_extended_operators_and_row_crud_preserve_indices() {
+        let mut table = sample_table();
+
+        // Multi-filter AND: score IS NOT NULL AND score >= 85.5 AND name != "東京サーバー"
+        table.add_filter(ColumnFilter {
+            col_index: 2,
+            op: FilterOperator::IsNotNull,
+            value: String::new(),
+        });
+        assert_eq!(table.visible_rows(), 3);
+
+        table.add_filter(ColumnFilter {
+            col_index: 2,
+            op: FilterOperator::GreaterOrEqual,
+            value: "85.5".into(),
+        });
+        assert_eq!(table.visible_rows(), 2);
+
+        table.add_filter(ColumnFilter {
+            col_index: 1,
+            op: FilterOperator::NotEquals,
+            value: "東京サーバー".into(),
+        });
+        assert_eq!(table.visible_rows(), 1);
+        assert_eq!(table.get_visible_row(0).unwrap().2[0], CellValue::Int(4));
+
+        // Removing middle filter restores 2 rows (score IS NOT NULL & name != 東京)
+        table.remove_filter(1);
+        assert_eq!(table.visible_rows(), 2);
+        table.clear_filters();
+        assert_eq!(table.visible_rows(), 4);
+
+        // Edit row 3 (福岡ノード), then delete row 0 (東京サーバー) -> dirty & undo index shifts 3 -> 2
+        let edited = table.edit_cell(3, 1, "福岡改").unwrap();
+        assert_eq!(edited.0, 3);
+        assert!(table.is_cell_dirty(3, 1));
+
+        let (raw, removed_cells, removed_rowid) = table.remove_visible_row(0).unwrap();
+        assert_eq!(raw, 0);
+        assert_eq!(table.total_rows(), 3);
+        assert!(table.is_cell_dirty(2, 1));
+
+        // Re-insert row 0 -> dirty index shifts back 2 -> 3
+        table.reinsert_raw_row(raw, removed_cells, removed_rowid);
+        assert_eq!(table.total_rows(), 4);
+        assert!(table.is_cell_dirty(3, 1));
+
+        // Append a new row
+        let appended = table.append_row(
+            vec![CellValue::Int(5), CellValue::Text("仙台".into()), CellValue::Float(77.0)],
+            Some(5),
+        );
+        assert_eq!(appended, 4);
+        assert_eq!(table.total_rows(), 5);
     }
 }

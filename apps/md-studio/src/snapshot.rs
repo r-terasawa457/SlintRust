@@ -5,6 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use app_core::settings::ThemeMode;
+use desktop_integration::clipboard::MemoryClipboard;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
@@ -73,6 +74,7 @@ pub fn run_snapshots(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         &ui,
         StudioServices {
             settings_path: out_dir.join("snapshot-settings.toml"),
+            clipboard: std::sync::Arc::new(MemoryClipboard::new("")),
             logger: DiagnosticLogger::new(out_dir.join("diag.log"), 4096, 32),
             initial_vault_dir: None,
             tokio_handle: None,

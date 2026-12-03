@@ -30,6 +30,7 @@ export struct LogRowView {
     find-matched: bool,
     bookmarked: bool,
     selected: bool,
+    in-range: bool,
 }
 
 export struct InspectorFieldItem {
@@ -114,6 +115,15 @@ export component LogWorkbenchWindow inherits Window {
     // Virtualized log list (backed by custom LazyLogModel using ModelNotify::row_added)
     in property <[LogRowView]> log-rows;
     in-out property <length> log-viewport-y: 0px;
+    in-out property <string> time-from: "";
+    in-out property <string> time-to: "";
+    in-out property <bool> show-col-seq: true;
+    in-out property <bool> show-col-timestamp: true;
+    in-out property <bool> show-col-module: true;
+    in-out property <bool> line-wrap: false;
+    in property <int> selected-range-count: 0;
+    in property <bool> active-tab-is-file: false;
+    in property <[string]> recent-files;
 
     // Line Inspector state
     in property <bool> show-inspector: true;
@@ -177,6 +187,14 @@ export component LogWorkbenchWindow inherits Window {
     callback jump-bookmark(bool); // true=next, false=prev
 
     callback row-selected(int);
+    callback row-range-selected(int);
+    callback navigate-row(int);
+    callback copy-selected-rows-clicked();
+    callback toggle-selected-bookmark-clicked();
+    callback time-range-changed(string, string);
+    callback reload-tab-clicked();
+    callback open-recent-file(string);
+    callback row-context-action(int, string);
     callback row-bookmark-toggled(int);
     callback copy-raw-clicked();
     callback copy-json-clicked();
@@ -246,8 +264,10 @@ export component LogWorkbenchWindow inherits Window {
     root-scope := FocusScope {
         width: 100%;
         height: 100%;
+        property <bool> shift-held: false;
 
         capture-key-pressed(ev) => {
+            self.shift-held = ev.modifiers.shift;
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
                 if root.command-palette-open {
                     root.dismiss-overlays();
@@ -277,9 +297,53 @@ export component LogWorkbenchWindow inherits Window {
             return reject;
         }
 
+        key-released(ev) => {
+            self.shift-held = ev.modifiers.shift;
+            return reject;
+        }
+
         key-pressed(ev) => {
-            if ev.text == "?" && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            self.shift-held = ev.modifiers.shift;
+            if root.command-palette-open || root.shortcut-overlay-open || root.close-confirm-open || root.about-open {
+                return reject;
+            }
+            if search-input.has-focus || exclude-input.has-focus || time-from-input.has-focus || time-to-input.has-focus {
+                return reject;
+            }
+            if ev.text == "?" {
                 root.open-shortcuts();
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                root.navigate-row(-1);
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                root.navigate-row(1);
+                return accept;
+            }
+            if ev.text == Key.PageUp {
+                root.navigate-row(-20);
+                return accept;
+            }
+            if ev.text == Key.PageDown {
+                root.navigate-row(20);
+                return accept;
+            }
+            if ev.text == Key.Home {
+                root.navigate-row(-999999);
+                return accept;
+            }
+            if ev.text == Key.End {
+                root.navigate-row(999999);
+                return accept;
+            }
+            if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "b" || ev.text == "B") {
+                root.toggle-selected-bookmark-clicked();
+                return accept;
+            }
+            if ev.modifiers.control && !ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
+                root.copy-selected-rows-clicked();
                 return accept;
             }
             return reject;
@@ -313,6 +377,11 @@ export component LogWorkbenchWindow inherits Window {
                         Button {
                             text: @tr("Open File");
                             clicked => { root.open-file-clicked(); }
+                        }
+                        Button {
+                            text: "Reload";
+                            enabled: root.active-tab-is-file;
+                            clicked => { root.reload-tab-clicked(); }
                         }
                         Button {
                             text: @tr("Export Filtered");
@@ -444,12 +513,26 @@ export component LogWorkbenchWindow inherits Window {
                             clicked => { root.find-step(true); }
                         }
 
-                        LineEdit {
-                            width: 140px;
+                        exclude-input := LineEdit {
+                            width: 120px;
                             height: 28px;
                             placeholder-text: "Exclude...";
                             text <=> root.exclude-query;
                             edited(q) => { root.exclude-query-changed(q); }
+                        }
+                        time-from-input := LineEdit {
+                            width: 82px;
+                            height: 28px;
+                            placeholder-text: "From HH:MM";
+                            text <=> root.time-from;
+                            edited(v) => { root.time-range-changed(v, root.time-to); }
+                        }
+                        time-to-input := LineEdit {
+                            width: 82px;
+                            height: 28px;
+                            placeholder-text: "To HH:MM";
+                            text <=> root.time-to;
+                            edited(v) => { root.time-range-changed(root.time-from, v); }
                         }
 
                         FilterPill {
@@ -531,6 +614,56 @@ export component LogWorkbenchWindow inherits Window {
                             color: UiTokens.text-muted;
                             vertical-alignment: center;
                         }
+                        if root.selected-range-count > 1: Text {
+                            text: root.selected-range-count + " rows selected (Ctrl+C)";
+                            font-size: UiTokens.font-xs;
+                            font-weight: 700;
+                            color: UiTokens.accent;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        FilterPill { label: "Seq"; active: root.show-col-seq; clicked => { root.show-col-seq = !root.show-col-seq; } }
+                        FilterPill { label: "Time"; active: root.show-col-timestamp; clicked => { root.show-col-timestamp = !root.show-col-timestamp; } }
+                        FilterPill { label: "Mod"; active: root.show-col-module; clicked => { root.show-col-module = !root.show-col-module; } }
+                        FilterPill { label: "Wrap"; active: root.line-wrap; clicked => { root.line-wrap = !root.line-wrap; } }
+                    }
+
+                    if root.recent-files.length > 0: HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        alignment: start;
+
+                        Text {
+                            text: "Recent:";
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: UiTokens.text-muted;
+                            vertical-alignment: center;
+                        }
+                        for rf in root.recent-files: Rectangle {
+                            height: 20px;
+                            border-radius: 4px;
+                            background: rfta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+                            border-width: 1px;
+                            border-color: UiTokens.border-subtle;
+                            rfta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-recent-file(rf); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                Text {
+                                    text: rf;
+                                    font-size: 10px;
+                                    color: UiTokens.text-secondary;
+                                    vertical-alignment: center;
+                                    max-width: 180px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
                     }
 
                     if root.regex-error != "": InfoBar {
@@ -582,8 +715,8 @@ export component LogWorkbenchWindow inherits Window {
                         height: 100%;
 
                         for item[idx] in root.log-rows: Rectangle {
-                            height: 24px;
-                            background: item.selected ? UiTokens.bg-selected
+                            height: root.line-wrap ? max(24px, self.preferred-height) : 24px;
+                            background: (item.selected || item.in-range) ? UiTokens.bg-selected
                                 : (item.find-matched ? UiTokens.badge-warn-bg
                                 : (item.level == "ERROR" ? UiTokens.diff-del-bg
                                 : (row-ta.has-hover ? UiTokens.bg-hover
@@ -591,115 +724,154 @@ export component LogWorkbenchWindow inherits Window {
                             accessible-role: AccessibleRole.list-item;
                             accessible-label: item.level + " " + item.module + " " + item.message;
 
-                            row-ta := TouchArea {
-                                clicked => { root.row-selected(idx); }
-                                scroll-event(ev) => {
-                                    if ev.delta-y > 0px && root.live-tail-active && root.auto-follow {
-                                        root.log-scrolled-up();
+                            ContextMenuArea {
+                                width: 100%;
+                                height: 100%;
+
+                                Menu {
+                                    MenuItem {
+                                        title: "Copy Line";
+                                        activated => { root.row-context-action(idx, "copy-line"); }
                                     }
-                                    return reject;
+                                    MenuItem {
+                                        title: "Copy Selected Range (Ctrl+C)";
+                                        activated => { root.row-context-action(idx, "copy-range"); }
+                                    }
+                                    MenuItem {
+                                        title: "Toggle Bookmark (B)";
+                                        activated => { root.row-context-action(idx, "toggle-bookmark"); }
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        title: "Filter by Module";
+                                        activated => { root.row-context-action(idx, "filter-module"); }
+                                    }
+                                    MenuItem {
+                                        title: "Exclude Module";
+                                        activated => { root.row-context-action(idx, "exclude-module"); }
+                                    }
                                 }
-                            }
 
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 16px;
-                                spacing: 6px;
+                                row-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => {
+                                        root-scope.focus();
+                                        if root-scope.shift-held {
+                                            root.row-range-selected(idx);
+                                        } else {
+                                            root.row-selected(idx);
+                                        }
+                                    }
+                                    scroll-event(ev) => {
+                                        if ev.delta-y > 0px && root.live-tail-active && root.auto-follow {
+                                            root.log-scrolled-up();
+                                        }
+                                        return reject;
+                                    }
+                                }
 
-                                // Bookmark star button
-                                Rectangle {
-                                    width: 20px;
-                                    height: 20px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 3px;
-                                    background: star-ta.has-hover ? UiTokens.bg-hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 16px;
+                                    spacing: 6px;
 
-                                    star-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.row-bookmark-toggled(idx); }
+                                    // Bookmark star button
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: star-ta.has-hover ? UiTokens.bg-hover : transparent;
+
+                                        star-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.row-bookmark-toggled(idx); }
+                                        }
+
+                                        Text {
+                                            text: item.bookmarked ? "★" : "☆";
+                                            font-size: 12px;
+                                            color: item.bookmarked ? UiTokens.badge-warn-fg : UiTokens.text-muted;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if root.show-col-seq: Text {
+                                        width: 58px;
+                                        text: "#" + item.seq;
+                                        font-family: UiTokens.font-mono;
+                                        font-size: 10px;
+                                        color: UiTokens.text-muted;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if root.show-col-timestamp: Text {
+                                        width: 82px;
+                                        text: item.timestamp;
+                                        font-family: UiTokens.font-mono;
+                                        font-size: 11px;
+                                        color: UiTokens.text-muted;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 48px;
+                                        height: 16px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: item.level == "ERROR" ? UiTokens.badge-error-bg
+                                            : (item.level == "WARN" ? UiTokens.badge-warn-bg
+                                            : (item.level == "DEBUG" ? UiTokens.bg-surface-alt : UiTokens.badge-info-bg));
+                                        Text {
+                                            text: item.level;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            color: item.level == "ERROR" ? UiTokens.badge-error-fg
+                                                : (item.level == "WARN" ? UiTokens.badge-warn-fg
+                                                : (item.level == "DEBUG" ? UiTokens.text-muted : UiTokens.badge-info-fg));
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if root.show-col-module: Text {
+                                        width: 78px;
+                                        text: item.module;
+                                        font-family: UiTokens.font-mono;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: UiTokens.text-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
 
                                     Text {
-                                        text: item.bookmarked ? "★" : "☆";
-                                        font-size: 12px;
-                                        color: item.bookmarked ? UiTokens.badge-warn-fg : UiTokens.text-muted;
-                                        horizontal-alignment: center;
+                                        text: item.message;
+                                        font-family: UiTokens.font-mono;
+                                        font-size: 11px;
+                                        color: UiTokens.text-primary;
+                                        horizontal-stretch: 1;
                                         vertical-alignment: center;
+                                        wrap: root.line-wrap ? word-wrap : no-wrap;
+                                        overflow: root.line-wrap ? clip : elide;
                                     }
-                                }
 
-                                Text {
-                                    width: 58px;
-                                    text: "#" + item.seq;
-                                    font-family: UiTokens.font-mono;
-                                    font-size: 10px;
-                                    color: UiTokens.text-muted;
-                                    vertical-alignment: center;
-                                }
-
-                                Text {
-                                    width: 82px;
-                                    text: item.timestamp;
-                                    font-family: UiTokens.font-mono;
-                                    font-size: 11px;
-                                    color: UiTokens.text-muted;
-                                    vertical-alignment: center;
-                                }
-
-                                Rectangle {
-                                    width: 48px;
-                                    height: 16px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 3px;
-                                    background: item.level == "ERROR" ? UiTokens.badge-error-bg
-                                        : (item.level == "WARN" ? UiTokens.badge-warn-bg
-                                        : (item.level == "DEBUG" ? UiTokens.bg-surface-alt : UiTokens.badge-info-bg));
-                                    Text {
-                                        text: item.level;
-                                        font-size: 9px;
-                                        font-weight: 700;
-                                        color: item.level == "ERROR" ? UiTokens.badge-error-fg
-                                            : (item.level == "WARN" ? UiTokens.badge-warn-fg
-                                            : (item.level == "DEBUG" ? UiTokens.text-muted : UiTokens.badge-info-fg));
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Text {
-                                    width: 78px;
-                                    text: item.module;
-                                    font-family: UiTokens.font-mono;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: UiTokens.text-secondary;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                Text {
-                                    text: item.message;
-                                    font-family: UiTokens.font-mono;
-                                    font-size: 11px;
-                                    color: UiTokens.text-primary;
-                                    horizontal-stretch: 1;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                if item.extra-lines-count > 0: Rectangle {
-                                    width: 62px;
-                                    height: 16px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 3px;
-                                    background: UiTokens.badge-info-bg;
-                                    Text {
-                                        text: "+" + item.extra-lines-count + " lines";
-                                        font-size: 9px;
-                                        font-weight: 700;
-                                        color: UiTokens.badge-info-fg;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                    if item.extra-lines-count > 0: Rectangle {
+                                        width: 62px;
+                                        height: 16px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: UiTokens.badge-info-bg;
+                                        Text {
+                                            text: "+" + item.extra-lines-count + " lines";
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            color: UiTokens.badge-info-fg;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

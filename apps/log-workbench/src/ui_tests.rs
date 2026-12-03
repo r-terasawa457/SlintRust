@@ -59,6 +59,7 @@ fn setup_workbench(
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 64),
             tokio_handle: None,
             initial_sample_lines: 2_000,
+            initial_file: None,
         },
     );
     ui.show().expect("show LogWorkbenchWindow");
@@ -370,4 +371,83 @@ fn logwb_06_wave2a_level_mask_exclude_find_multiline_and_idle_plot() {
     assert!(!ui.get_tail_follow_paused());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logwb_07_wave3a_keyboard_range_copy_time_filter_reload_and_cli_skip() {
+    let (ui, _ctrl, clip, dir) = setup_workbench("lw07");
+
+    // 1. Keyboard navigation (Down / End / Home) & B bookmark toggle (tab starts at row 0)
+    ui.invoke_navigate_row(1);
+    tick();
+    assert!(ui.get_log_rows().row_data(1).unwrap().selected);
+    ui.invoke_navigate_row(1);
+    tick();
+    assert!(ui.get_log_rows().row_data(2).unwrap().selected);
+    ui.invoke_toggle_selected_bookmark_clicked();
+    tick();
+    assert!(ui.get_log_rows().row_data(2).unwrap().bookmarked);
+
+    // 2. Shift+Click multi-row range selection & batch copy
+    ui.invoke_row_selected(2);
+    tick();
+    ui.invoke_row_range_selected(5);
+    tick();
+    assert_eq!(ui.get_selected_range_count(), 4);
+    assert!(ui.get_log_rows().row_data(3).unwrap().in_range);
+    ui.invoke_copy_selected_rows_clicked();
+    tick();
+    let copied = clip.get_text().unwrap();
+    assert_eq!(copied.lines().count(), 4);
+
+    // 3. Context menu action: filter by module
+    ui.invoke_row_context_action(0, "filter-module".into());
+    tick();
+    assert!(!ui.get_active_module_filter().is_empty());
+    ui.invoke_clear_module_filter();
+    tick();
+
+    // 4. CLI initial_file skips synthetic 100k tab generation + time range + Reload + recent_files
+    let cli_dir = unique_test_dir("lw07_cli");
+    std::fs::create_dir_all(&cli_dir).unwrap();
+    let log_path = cli_dir.join("prod.log");
+    std::fs::write(
+        &log_path,
+        "10:00:00.000 [INFO] api: req1\n10:05:00.000 [WARN] api: req2\n10:15:00.000 [ERROR] api: req3\n",
+    )
+    .unwrap();
+    let cli_ui = LogWorkbenchWindow::new().expect("create cli window");
+    let _cli_ctrl = WorkbenchController::attach(
+        &cli_ui,
+        WorkbenchServices {
+            settings_path: cli_dir.join("lw.toml"),
+            clipboard: Arc::new(MemoryClipboard::new("")),
+            logger: DiagnosticLogger::new(cli_dir.join("diag.log"), 4096, 32),
+            tokio_handle: None,
+            initial_sample_lines: 100_000,
+            initial_file: Some(log_path.clone()),
+        },
+    );
+    tick();
+    assert_eq!(cli_ui.get_tabs().row_count(), 1, "CLI file launch must skip synthetic tabs");
+    assert_eq!(cli_ui.get_log_rows().row_count(), 3);
+    assert!(cli_ui.get_active_tab_is_file());
+    assert_eq!(cli_ui.get_recent_files().row_count(), 1);
+
+    // Time range filter
+    cli_ui.invoke_time_range_changed("10:02".into(), "10:10".into());
+    tick();
+    assert_eq!(cli_ui.get_log_rows().row_count(), 1);
+    cli_ui.invoke_time_range_changed("".into(), "".into());
+    tick();
+    assert_eq!(cli_ui.get_log_rows().row_count(), 3);
+
+    // Manual reload after external edit
+    std::fs::write(&log_path, "10:20:00.000 [INFO] api: reloaded_only\n").unwrap();
+    cli_ui.invoke_reload_tab_clicked();
+    tick();
+    assert_eq!(cli_ui.get_log_rows().row_count(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&cli_dir);
 }

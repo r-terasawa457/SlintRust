@@ -18,7 +18,7 @@ use desktop_integration::clipboard::ClipboardBackend;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelNotify,
-    ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
+    ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::realtime_plot::{PlotSeriesConfig, RealtimePlotEngine};
@@ -46,6 +46,7 @@ pub struct WorkbenchServices {
     pub logger: DiagnosticLogger,
     pub tokio_handle: Option<tokio::runtime::Handle>,
     pub initial_sample_lines: usize,
+    pub initial_file: Option<PathBuf>,
 }
 
 /// Custom `slint::Model` that lazily reads from the active `LogTabSession` without cloning
@@ -55,6 +56,7 @@ pub struct LazyLogModel {
     tabs: Rc<RefCell<Vec<LogTabSession>>>,
     active_tab: Rc<RefCell<usize>>,
     find_hit_set: Rc<RefCell<HashSet<usize>>>,
+    selection_range: Rc<RefCell<Option<(usize, usize)>>>,
     notify: ModelNotify,
 }
 
@@ -63,11 +65,13 @@ impl LazyLogModel {
         tabs: Rc<RefCell<Vec<LogTabSession>>>,
         active_tab: Rc<RefCell<usize>>,
         find_hit_set: Rc<RefCell<HashSet<usize>>>,
+        selection_range: Rc<RefCell<Option<(usize, usize)>>>,
     ) -> Self {
         Self {
             tabs,
             active_tab,
             find_hit_set,
+            selection_range,
             notify: ModelNotify::default(),
         }
     }
@@ -102,6 +106,10 @@ impl Model for LazyLogModel {
         let tab = tabs.get(idx)?;
         let &raw_idx = tab.visible_indices.get(row)?;
         let entry = tab.entries.get(raw_idx)?;
+        let in_range = self
+            .selection_range
+            .borrow()
+            .is_some_and(|(lo, hi)| row >= lo && row <= hi);
         Some(LogRowView {
             seq: entry.seq as i32,
             timestamp: entry.timestamp.clone().into(),
@@ -112,6 +120,7 @@ impl Model for LazyLogModel {
             find_matched: self.find_hit_set.borrow().contains(&row),
             bookmarked: tab.bookmarks.contains(&entry.seq),
             selected: tab.selected_visible_row == Some(row),
+            in_range,
         })
     }
 
@@ -131,6 +140,7 @@ struct ControllerState {
     active_tab: Rc<RefCell<usize>>,
     log_model: Rc<LazyLogModel>,
     tab_bar_model: Rc<VecModel<TabBarItem>>,
+    recent_files_model: Rc<VecModel<SharedString>>,
     inspector_fields_model: Rc<VecModel<InspectorFieldItem>>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
     shortcut_model: Rc<VecModel<ShortcutRowItem>>,
@@ -151,6 +161,8 @@ struct ControllerState {
     find_hits: Vec<usize>,
     find_hit_set: Rc<RefCell<HashSet<usize>>>,
     find_cursor: usize,
+    selection_anchor: Option<usize>,
+    selection_range: Rc<RefCell<Option<(usize, usize)>>>,
     inspector_tab: i32,
     search_gen: Arc<AtomicU64>,
     clipboard: Arc<dyn ClipboardBackend>,
@@ -166,24 +178,52 @@ pub struct WorkbenchController {
 
 impl WorkbenchController {
     pub fn attach(ui: &LogWorkbenchWindow, services: WorkbenchServices) -> Self {
-        let (settings, _) = load_settings(&services.settings_path);
+        let (mut settings, _) = load_settings(&services.settings_path);
 
-        let tabs = Rc::new(RefCell::new(vec![
-            LogTabSession::from_synthetic(
-                "telemetry-main",
-                "telemetry-100k.jsonl",
-                services.initial_sample_lines,
-            ),
-            LogTabSession::from_synthetic("incident-stream", "incident-sample.log", 2_000),
-        ]));
+        let mut init_err: Option<String> = None;
+        let initial_tabs = if let Some(path) = services.initial_file {
+            let path_str = path.display().to_string();
+            match LogTabSession::from_file("cli-file-1", path) {
+                Ok(session) => {
+                    settings.record_recent_file(&path_str);
+                    let _ = save_settings_atomic(&services.settings_path, &settings);
+                    vec![session]
+                }
+                Err(err) => {
+                    init_err = Some(err);
+                    vec![
+                        LogTabSession::from_synthetic(
+                            "telemetry-main",
+                            "telemetry-100k.jsonl",
+                            services.initial_sample_lines,
+                        ),
+                        LogTabSession::from_synthetic("incident-stream", "incident-sample.log", 2_000),
+                    ]
+                }
+            }
+        } else {
+            vec![
+                LogTabSession::from_synthetic(
+                    "telemetry-main",
+                    "telemetry-100k.jsonl",
+                    services.initial_sample_lines,
+                ),
+                LogTabSession::from_synthetic("incident-stream", "incident-sample.log", 2_000),
+            ]
+        };
+
+        let tabs = Rc::new(RefCell::new(initial_tabs));
         let active_tab = Rc::new(RefCell::new(0usize));
         let find_hit_set = Rc::new(RefCell::new(HashSet::new()));
+        let selection_range = Rc::new(RefCell::new(None));
         let log_model = Rc::new(LazyLogModel::new(
             tabs.clone(),
             active_tab.clone(),
             find_hit_set.clone(),
+            selection_range.clone(),
         ));
         let tab_bar_model = Rc::new(VecModel::default());
+        let recent_files_model = Rc::new(VecModel::default());
         let inspector_fields_model = Rc::new(VecModel::default());
         let command_model = Rc::new(VecModel::default());
         let shortcut_model = Rc::new(VecModel::default());
@@ -196,6 +236,7 @@ impl WorkbenchController {
 
         ui.set_log_rows(ModelRc::from(log_model.clone()));
         ui.set_tabs(ModelRc::from(tab_bar_model.clone()));
+        ui.set_recent_files(ModelRc::from(recent_files_model.clone()));
         ui.set_inspector_fields(ModelRc::from(inspector_fields_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
         ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
@@ -226,6 +267,7 @@ impl WorkbenchController {
             active_tab,
             log_model,
             tab_bar_model,
+            recent_files_model,
             inspector_fields_model,
             command_model,
             shortcut_model,
@@ -246,6 +288,8 @@ impl WorkbenchController {
             find_hits: Vec::new(),
             find_hit_set,
             find_cursor: 0,
+            selection_anchor: None,
+            selection_range,
             inspector_tab: 0,
             search_gen: Arc::new(AtomicU64::new(0)),
             clipboard: services.clipboard,
@@ -261,11 +305,16 @@ impl WorkbenchController {
 
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
+        sync_recent_files(&state);
         sync_tabs_ui(ui, &state);
         sync_active_tab_metrics(ui, &state);
         sync_inspector(ui, &state);
         render_plot(ui, &state);
         refresh_command_results(&state, "");
+        if let Some(err) = init_err {
+            let mut st = state.borrow_mut();
+            push_toast(&mut st, ToastSeverity::Error, "Open CLI File Failed", err);
+        }
 
         wire_callbacks(ui, &state);
         Self { state }
@@ -370,24 +419,33 @@ impl WorkbenchController {
         render_plot(ui, &self.state);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open_file_path(&self, ui: &LogWorkbenchWindow, path: PathBuf) -> Result<(), String> {
         let mut st = self.state.borrow_mut();
+        let path_str = path.display().to_string();
         let id = format!("file-{}", st.next_tab_seq);
         st.next_tab_seq += 1;
         let session = LogTabSession::from_file(id, path)?;
+        st.settings.record_recent_file(&path_str);
+        let _ = save_settings_atomic(&st.settings_path, &st.settings);
         let new_idx = {
             let mut tabs = st.tabs.borrow_mut();
             tabs.push(session);
             tabs.len() - 1
         };
         *st.active_tab.borrow_mut() = new_idx;
+        st.selection_anchor = None;
+        *st.selection_range.borrow_mut() = None;
         st.log_model.notify_reset();
         drop(st);
 
+        ui.set_selected_range_count(0);
+        sync_recent_files(&self.state);
         sync_tabs_ui(ui, &self.state);
         sync_filter_controls_from_tab(ui, &self.state);
         sync_active_tab_metrics(ui, &self.state);
         sync_inspector(ui, &self.state);
+        recompute_find_hits(ui, &self.state, false);
         Ok(())
     }
 }
@@ -948,21 +1006,267 @@ fn wire_callbacks(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>)
         let state = state.clone();
         ui.on_row_selected(move |vis_row| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            let r = vis_row.max(0) as usize;
             {
-                let st = state.borrow();
+                let mut st = state.borrow_mut();
+                let had_range = st.selection_range.borrow().is_some();
+                st.selection_anchor = Some(r);
+                *st.selection_range.borrow_mut() = Some((r, r));
                 let idx = *st.active_tab.borrow();
                 let mut tabs = st.tabs.borrow_mut();
                 if let Some(tab) = tabs.get_mut(idx) {
                     let prev = tab.selected_visible_row;
-                    tab.selected_visible_row = Some(vis_row as usize);
+                    tab.selected_visible_row = Some(r);
                     drop(tabs);
-                    if let Some(p) = prev {
-                        st.log_model.notify_row_changed(p);
+                    if had_range {
+                        st.log_model.notify_reset();
+                    } else {
+                        if let Some(p) = prev {
+                            st.log_model.notify_row_changed(p);
+                        }
+                        st.log_model.notify_row_changed(r);
                     }
-                    st.log_model.notify_row_changed(vis_row as usize);
                 }
             }
+            ui.set_selected_range_count(1);
             sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_row_range_selected(move |vis_row| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let r = vis_row.max(0) as usize;
+            let range_len = {
+                let mut st = state.borrow_mut();
+                let idx = *st.active_tab.borrow();
+                let anchor = st.selection_anchor.unwrap_or_else(|| {
+                    st.tabs
+                        .borrow()
+                        .get(idx)
+                        .and_then(|t| t.selected_visible_row)
+                        .unwrap_or(r)
+                });
+                let (lo, hi) = (anchor.min(r), anchor.max(r));
+                st.selection_anchor = Some(anchor);
+                *st.selection_range.borrow_mut() = Some((lo, hi));
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.selected_visible_row = Some(r);
+                }
+                st.log_model.notify_reset();
+                hi - lo + 1
+            };
+            ui.set_selected_range_count(range_len as i32);
+            ui.set_status_text(format!("Selected {range_len} rows (Ctrl+C to copy)").into());
+            sync_inspector(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_navigate_row(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target = {
+                let mut st = state.borrow_mut();
+                let idx = *st.active_tab.borrow();
+                let (len, cur) = {
+                    let tabs = st.tabs.borrow();
+                    let Some(tab) = tabs.get(idx) else { return };
+                    (tab.visible_indices.len(), tab.selected_visible_row)
+                };
+                if len == 0 {
+                    return;
+                }
+                let next = match cur {
+                    None => 0,
+                    Some(c) => {
+                        if delta <= -999_000 {
+                            0
+                        } else if delta >= 999_000 {
+                            len - 1
+                        } else {
+                            (c as isize + delta as isize).clamp(0, (len - 1) as isize) as usize
+                        }
+                    }
+                };
+                st.selection_anchor = Some(next);
+                *st.selection_range.borrow_mut() = Some((next, next));
+                next
+            };
+            ui.set_selected_range_count(1);
+            select_and_scroll_row(&ui, &state, target);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_copy_selected_rows_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            copy_selected_rows_to_clipboard(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_selected_bookmark_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let sel = {
+                let st = state.borrow();
+                let idx = *st.active_tab.borrow();
+                st.tabs.borrow().get(idx).and_then(|t| t.selected_visible_row)
+            };
+            if let Some(vis_row) = sel {
+                ui.invoke_row_bookmark_toggled(vis_row as i32);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_time_range_changed(move |from, to| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                st.selection_anchor = None;
+                *st.selection_range.borrow_mut() = None;
+                let idx = *st.active_tab.borrow();
+                if let Some(tab) = st.tabs.borrow_mut().get_mut(idx) {
+                    tab.filter.time_from = from.to_string();
+                    tab.filter.time_to = to.to_string();
+                }
+            }
+            ui.set_selected_range_count(0);
+            trigger_search(&ui, &state, false);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_reload_tab_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let res = {
+                let mut st = state.borrow_mut();
+                st.selection_anchor = None;
+                *st.selection_range.borrow_mut() = None;
+                let idx = *st.active_tab.borrow();
+                let mut tabs = st.tabs.borrow_mut();
+                tabs.get_mut(idx)
+                    .map(|t| t.reload_from_disk())
+                    .unwrap_or_else(|| Err("No active tab".into()))
+            };
+            match res {
+                Ok(n) => {
+                    state.borrow().log_model.notify_reset();
+                    ui.set_selected_range_count(0);
+                    sync_active_tab_metrics(&ui, &state);
+                    sync_inspector(&ui, &state);
+                    recompute_find_hits(&ui, &state, false);
+                    let mut st = state.borrow_mut();
+                    push_toast(
+                        &mut st,
+                        ToastSeverity::Success,
+                        "Reloaded",
+                        format!("Reloaded {n} log entries from disk"),
+                    );
+                    ui.set_status_text(format!("Reloaded {n} entries from disk").into());
+                }
+                Err(err) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(&mut st, ToastSeverity::Info, "Reload", err);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_recent_file(move |path_str| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let path = PathBuf::from(path_str.as_str());
+            if !path.exists() {
+                let mut st = state.borrow_mut();
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Warning,
+                    "File Not Found",
+                    format!("Recent log file no longer exists: {}", path.display()),
+                );
+                return;
+            }
+            open_log_file_path(&ui, &state, path);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_row_context_action(move |vis_row, action| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let r = vis_row.max(0) as usize;
+            match action.as_str() {
+                "copy-line" => {
+                    let raw_opt = {
+                        let st = state.borrow();
+                        let idx = *st.active_tab.borrow();
+                        st.tabs.borrow().get(idx).and_then(|t| {
+                            t.visible_indices
+                                .get(r)
+                                .and_then(|&raw_idx| t.entries.get(raw_idx))
+                                .map(|e| e.raw.clone())
+                        })
+                    };
+                    if let Some(raw) = raw_opt {
+                        let mut st = state.borrow_mut();
+                        let _ = st.clipboard.set_text(&raw);
+                        push_toast(&mut st, ToastSeverity::Success, "Copied", "Copied log line");
+                    }
+                }
+                "copy-range" => {
+                    let has_multi = state
+                        .borrow()
+                        .selection_range
+                        .borrow()
+                        .is_some_and(|(lo, hi)| hi > lo);
+                    if !has_multi {
+                        ui.invoke_row_selected(vis_row);
+                    }
+                    copy_selected_rows_to_clipboard(&ui, &state);
+                }
+                "toggle-bookmark" => {
+                    ui.invoke_row_bookmark_toggled(vis_row);
+                }
+                "filter-module" => {
+                    let module_opt = {
+                        let st = state.borrow();
+                        let idx = *st.active_tab.borrow();
+                        st.tabs.borrow().get(idx).and_then(|t| {
+                            t.visible_indices
+                                .get(r)
+                                .and_then(|&raw_idx| t.entries.get(raw_idx))
+                                .map(|e| e.module.clone())
+                        })
+                    };
+                    if let Some(m) = module_opt {
+                        ui.invoke_filter_by_field("module".into(), m.into(), true);
+                    }
+                }
+                "exclude-module" => {
+                    let module_opt = {
+                        let st = state.borrow();
+                        let idx = *st.active_tab.borrow();
+                        st.tabs.borrow().get(idx).and_then(|t| {
+                            t.visible_indices
+                                .get(r)
+                                .and_then(|&raw_idx| t.entries.get(raw_idx))
+                                .map(|e| e.module.clone())
+                        })
+                    };
+                    if let Some(m) = module_opt {
+                        ui.invoke_filter_by_field("module".into(), m.into(), false);
+                    }
+                }
+                _ => {}
+            }
         });
     }
     {
@@ -1320,8 +1624,12 @@ fn finish_open_log_file(
             tabs.push(session);
             *st.active_tab.borrow_mut() = tabs.len() - 1;
             drop(tabs);
+            st.selection_anchor = None;
+            *st.selection_range.borrow_mut() = None;
             st.log_model.notify_reset();
             drop(st);
+            ui.set_selected_range_count(0);
+            sync_recent_files(state);
             sync_tabs_ui(ui, state);
             sync_filter_controls_from_tab(ui, state);
             sync_active_tab_metrics(ui, state);
@@ -1655,12 +1963,75 @@ fn sync_tabs_ui(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
             dirty: false,
         })
         .collect();
+    let is_file = st
+        .tabs
+        .borrow()
+        .get(active)
+        .is_some_and(|t| t.file_path.is_some());
     st.tab_bar_model.set_vec(items);
     ui.set_active_tab_index(active as i32);
+    ui.set_active_tab_is_file(is_file);
     // Keep thread-local weak handle registered for async search delivery
     ACTIVE_CONTROLLER_STATE.with(|c| {
         *c.borrow_mut() = Some(Rc::downgrade(state));
     });
+}
+
+fn sync_recent_files(state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let items: Vec<SharedString> = st
+        .settings
+        .recent_files
+        .iter()
+        .map(SharedString::from)
+        .collect();
+    st.recent_files_model.set_vec(items);
+}
+
+fn copy_selected_rows_to_clipboard(
+    ui: &LogWorkbenchWindow,
+    state: &Rc<RefCell<ControllerState>>,
+) {
+    let (lines, count) = {
+        let st = state.borrow();
+        let idx = *st.active_tab.borrow();
+        let tabs = st.tabs.borrow();
+        let Some(tab) = tabs.get(idx) else { return };
+        let range = st.selection_range.borrow().or_else(|| {
+            tab.selected_visible_row.map(|r| (r, r))
+        });
+        let Some((lo, hi)) = range else { return };
+        let mut out = Vec::new();
+        for vis in lo..=hi {
+            if let Some(&raw_idx) = tab.visible_indices.get(vis)
+                && let Some(e) = tab.entries.get(raw_idx)
+            {
+                if e.extra_lines.is_empty() {
+                    out.push(e.raw.clone());
+                } else {
+                    out.push(format!("{}\n{}", e.raw, e.extra_lines.join("\n")));
+                }
+            }
+        }
+        let c = out.len();
+        (out.join("\n"), c)
+    };
+    if count == 0 {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    match st.clipboard.set_text(&lines) {
+        Ok(()) => {
+            push_toast(
+                &mut st,
+                ToastSeverity::Success,
+                "Copied Logs",
+                format!("Copied {count} lines to clipboard"),
+            );
+            ui.set_status_text(format!("Copied {count} log lines").into());
+        }
+        Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+    }
 }
 
 fn sync_filter_controls_from_tab(ui: &LogWorkbenchWindow, state: &Rc<RefCell<ControllerState>>) {
@@ -1688,6 +2059,8 @@ fn sync_filter_controls_from_tab(ui: &LogWorkbenchWindow, state: &Rc<RefCell<Con
         ui.set_active_level(active_label.into());
         ui.set_search_query(tab.filter.query.clone().into());
         ui.set_exclude_query(tab.filter.exclude_query.clone().into());
+        ui.set_time_from(tab.filter.time_from.clone().into());
+        ui.set_time_to(tab.filter.time_to.clone().into());
         ui.set_regex_enabled(tab.filter.use_regex);
         ui.set_case_sensitive(tab.filter.case_sensitive);
         ui.set_active_module_filter(

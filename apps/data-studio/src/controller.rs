@@ -3,6 +3,7 @@
 //! column histograms, Command Palette, and i18n.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,21 +21,41 @@ use slint::{
     Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
-use ui_kit::dynamic_table::{CellValue, ColumnFilter, DynamicTableState, FilterOperator};
+use ui_kit::dynamic_table::{
+    CellValue, ColumnFilter, DynamicColumnSpec, DynamicTableState, FilterOperator,
+};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
 use crate::db::{
-    QueryExecutionResult, QueryHistoryEntry, execute_sql_query, export_table_to_csv,
-    export_table_to_json, get_interrupt_handle, import_csv_into_sqlite, import_json_into_sqlite,
-    introspect_schema, open_sample_database, query_table_with_rowid_page, update_cell_in_sqlite,
+    QueryExecutionResult, QueryHistoryEntry, delete_row_in_sqlite, execute_sql_query,
+    export_table_to_csv, export_table_to_json, get_interrupt_handle, import_csv_into_sqlite,
+    import_json_into_sqlite, insert_row_in_sqlite, introspect_schema, load_query_history,
+    open_sample_database, query_table_with_rowid_page, reinsert_row_in_sqlite,
+    save_query_history_atomic, update_cell_in_sqlite,
 };
 use crate::lazy_model::LazyDynamicTableModel;
 use crate::{
-    BarChartItem, CommandPaletteItem, DataStudioWindow, DynamicColumnHeader, QueryHistoryItem,
-    SchemaTableItem, ShortcutRowItem, TabBarItem, ToastItemData, UiTokens,
+    ActiveFilterChip, BarChartItem, CommandPaletteItem, DataStudioWindow, DynamicColumnHeader,
+    QueryHistoryItem, SchemaTableItem, SchemaTreeRow, ShortcutRowItem, TabBarItem, ToastItemData,
+    UiTokens,
 };
 
 const DEFAULT_PAGE_SIZE: usize = 500;
+
+enum DataUndoAction {
+    CellEdit,
+    RowInsert {
+        table_name: String,
+        rowid: i64,
+    },
+    RowDelete {
+        table_name: String,
+        raw_row: usize,
+        rowid: i64,
+        columns: Vec<DynamicColumnSpec>,
+        values: Vec<CellValue>,
+    },
+}
 
 struct SqlTab {
     id: u64,
@@ -67,11 +88,16 @@ struct ControllerState {
     table: Rc<RefCell<DynamicTableState>>,
     lazy_model: Rc<LazyDynamicTableModel>,
     schema_model: Rc<VecModel<SchemaTableItem>>,
+    schema_tree_model: Rc<VecModel<SchemaTreeRow>>,
+    expanded_tables: HashSet<String>,
+    recent_files_model: Rc<VecModel<SharedString>>,
     header_model: Rc<VecModel<DynamicColumnHeader>>,
     filter_col_model: Rc<VecModel<SharedString>>,
+    active_filters_model: Rc<VecModel<ActiveFilterChip>>,
     histogram_model: Rc<VecModel<BarChartItem>>,
     history_model: Rc<VecModel<QueryHistoryItem>>,
     history: Vec<QueryHistoryEntry>,
+    undo_actions: Vec<DataUndoAction>,
     command_model: Rc<VecModel<CommandPaletteItem>>,
     shortcut_model: Rc<VecModel<ShortcutRowItem>>,
     toast_model: Rc<VecModel<ToastItemData>>,
@@ -100,8 +126,11 @@ impl DataStudioController {
         let table = Rc::new(RefCell::new(DynamicTableState::empty()));
         let lazy_model = Rc::new(LazyDynamicTableModel::new(table.clone()));
         let schema_model = Rc::new(VecModel::default());
+        let schema_tree_model = Rc::new(VecModel::default());
+        let recent_files_model = Rc::new(VecModel::default());
         let header_model = Rc::new(VecModel::default());
         let filter_col_model = Rc::new(VecModel::default());
+        let active_filters_model = Rc::new(VecModel::default());
         let histogram_model = Rc::new(VecModel::default());
         let history_model = Rc::new(VecModel::default());
         let sql_tab_model = Rc::new(VecModel::default());
@@ -116,14 +145,20 @@ impl DataStudioController {
 
         ui.set_grid_rows(ModelRc::from(lazy_model.clone()));
         ui.set_schema_tables(ModelRc::from(schema_model.clone()));
+        ui.set_schema_tree_rows(ModelRc::from(schema_tree_model.clone()));
+        ui.set_recent_files(ModelRc::from(recent_files_model.clone()));
         ui.set_grid_columns(ModelRc::from(header_model.clone()));
         ui.set_filter_column_names(ModelRc::from(filter_col_model.clone()));
+        ui.set_active_filters(ModelRc::from(active_filters_model.clone()));
         ui.set_histogram_bars(ModelRc::from(histogram_model.clone()));
         ui.set_query_history(ModelRc::from(history_model.clone()));
         ui.set_sql_tabs(ModelRc::from(sql_tab_model.clone()));
         ui.set_command_results(ModelRc::from(command_model.clone()));
         ui.set_shortcut_items(ModelRc::from(shortcut_model.clone()));
         ui.set_active_toasts(ModelRc::from(toast_model.clone()));
+
+        let history_path = services.settings_path.with_file_name("query-history.json");
+        let persisted_history = load_query_history(&history_path);
 
         let mut logger = services.logger;
         logger.record("INFO", "boot", "DataStudioController initialized");
@@ -157,11 +192,16 @@ impl DataStudioController {
             table,
             lazy_model,
             schema_model,
+            schema_tree_model,
+            expanded_tables: HashSet::new(),
+            recent_files_model,
             header_model,
             filter_col_model,
+            active_filters_model,
             histogram_model,
             history_model,
-            history: Vec::new(),
+            history: persisted_history,
+            undo_actions: Vec::new(),
             command_model,
             shortcut_model,
             toast_model,
@@ -182,6 +222,7 @@ impl DataStudioController {
 
         apply_language(ui, &state, &initial_lang, false);
         apply_theme(ui, &state, initial_theme, false);
+        sync_recent_files(&state);
         sync_sql_tabs(ui, &state);
         sync_schema(ui, &state);
         load_table_by_name(ui, &state, "orders");
@@ -594,8 +635,114 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
         let state = state.clone();
         ui.on_history_item_clicked(move |sql| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let idx = st.active_sql_tab;
+                if let Some(tab) = st.sql_tabs.get_mut(idx) {
+                    tab.sql = sql.to_string();
+                    tab.user_edited = true;
+                }
+            }
             ui.set_sql_text(sql);
+            sync_sql_tabs(&ui, &state);
+            ui.set_status_text("Loaded SQL from history (press Run or Ctrl+Enter to execute)".into());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_history_run_clicked(move |sql| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let idx = st.active_sql_tab;
+                if let Some(tab) = st.sql_tabs.get_mut(idx) {
+                    tab.sql = sql.to_string();
+                    tab.user_edited = true;
+                }
+            }
+            ui.set_sql_text(sql);
+            sync_sql_tabs(&ui, &state);
             run_sql_from_editor(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_schema_tree_toggled(move |table_name| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                let key = table_name.to_string();
+                if !st.expanded_tables.remove(&key) {
+                    st.expanded_tables.insert(key);
+                }
+            }
+            sync_schema(&ui, &state);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_schema_identifier_inserted(move |ident| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next_sql = {
+                let mut st = state.borrow_mut();
+                let idx = st.active_sql_tab;
+                let formatted = if ident
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    ident.to_string()
+                } else {
+                    format!("\"{}\"", ident.replace('"', "\"\""))
+                };
+                if let Some(tab) = st.sql_tabs.get_mut(idx) {
+                    let trimmed = tab.sql.trim_end();
+                    if trimmed.is_empty() {
+                        tab.sql = formatted;
+                    } else if trimmed.ends_with('(') || trimmed.ends_with('.') {
+                        tab.sql = format!("{trimmed}{formatted}");
+                    } else {
+                        tab.sql = format!("{trimmed} {formatted}");
+                    }
+                    tab.user_edited = true;
+                    tab.sql.clone()
+                } else {
+                    formatted
+                }
+            };
+            ui.set_sql_text(next_sql.into());
+            sync_sql_tabs(&ui, &state);
+            ui.set_status_text(format!("Inserted `{ident}` into SQL editor").into());
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_recent_file(move |path_str| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let path = PathBuf::from(path_str.as_str());
+            if !path.exists() {
+                let mut st = state.borrow_mut();
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Warning,
+                    "File Not Found",
+                    format!("Recent file no longer exists: {}", path.display()),
+                );
+                return;
+            }
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "csv" | "json") {
+                import_data_path(&ui, &state, &path);
+            } else {
+                open_sqlite_path(&ui, &state, &path);
+            }
         });
     }
     {
@@ -721,51 +868,189 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
-        ui.on_inspector_set_null_clicked(move || {
+        ui.on_copy_row_requested(move |vrow| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let tsv = {
+                let tbl = st.table.borrow();
+                tbl.get_visible_row(vrow.max(0) as usize).map(|(_, _, cells)| {
+                    cells
+                        .iter()
+                        .map(|c| if c.is_null() { "NULL".to_string() } else { c.edit_text() })
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                })
+            };
+            if let Some(text) = tsv {
+                match st.clipboard.set_text(&text) {
+                    Ok(()) => {
+                        push_toast(&mut st, ToastSeverity::Success, "Copied Row", "Row copied as TSV");
+                        ui.set_status_text("Copied row as TSV".into());
+                    }
+                    Err(e) => push_toast(&mut st, ToastSeverity::Error, "Clipboard Error", e.to_string()),
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_set_cell_null_requested(move |vrow, col| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            set_cell_null_at(&ui, &state, vrow.max(0) as usize, col.max(0) as usize);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_insert_row_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             if guard_query_running(&ui, &state) {
                 return;
             }
+            let tbl_opt = state.borrow().active_table_name.clone();
+            let Some(tbl_name) = tbl_opt else {
+                let mut st = state.borrow_mut();
+                push_toast(
+                    &mut st,
+                    ToastSeverity::Warning,
+                    "Insert Row",
+                    "Select a writable table first",
+                );
+                return;
+            };
+            let res = {
+                let st = state.borrow();
+                let guard = st.conn.lock().unwrap();
+                insert_row_in_sqlite(&guard, &tbl_name)
+            };
+            match res {
+                Ok((rowid, cells)) => {
+                    let new_vis = {
+                        let mut st = state.borrow_mut();
+                        st.table.borrow_mut().append_row(cells, Some(rowid));
+                        st.table_total_rows += 1;
+                        st.undo_actions.push(DataUndoAction::RowInsert {
+                            table_name: tbl_name.clone(),
+                            rowid,
+                        });
+                        st.lazy_model.notify_reset();
+                        let vcnt = st.table.borrow().visible_rows();
+                        let vis = vcnt.saturating_sub(1);
+                        st.table.borrow_mut().select_visible_row(Some(vis));
+                        ui.set_table_total_rows(st.table_total_rows as i32);
+                        let page_count = st.table_total_rows.div_ceil(st.page_size.max(1)).max(1);
+                        ui.set_page_count(page_count as i32);
+                        ui.set_can_undo_edit(true);
+                        push_toast(
+                            &mut st,
+                            ToastSeverity::Success,
+                            "Row Inserted",
+                            format!("Inserted rowid={rowid} into `{tbl_name}`"),
+                        );
+                        vis
+                    };
+                    ui.set_selected_row(new_vis as i32);
+                    ui.set_status_text(format!("Inserted rowid={rowid} into {tbl_name}").into());
+                    sync_schema(&ui, &state);
+                    sync_cell_inspector(&ui, &state, new_vis, ui.get_selected_col().max(0) as usize);
+                    sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
+                }
+                Err(err) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(&mut st, ToastSeverity::Error, "Insert Row Error", err);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_delete_row_clicked(move |vrow| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if guard_query_running(&ui, &state) {
+                return;
+            }
+            let target_vrow = if vrow >= 0 {
+                vrow as usize
+            } else {
+                let s = ui.get_selected_row();
+                if s < 0 {
+                    return;
+                }
+                s as usize
+            };
+            let info = {
+                let st = state.borrow();
+                let Some(tbl_name) = st.active_table_name.clone() else {
+                    return;
+                };
+                let tbl = st.table.borrow();
+                let Some((_, Some(rowid), _)) = tbl.get_visible_row(target_vrow) else {
+                    return;
+                };
+                (tbl_name, rowid, tbl.columns().to_vec())
+            };
+            let (tbl_name, rowid, cols) = info;
+            let del_res = {
+                let st = state.borrow();
+                let guard = st.conn.lock().unwrap();
+                delete_row_in_sqlite(&guard, &tbl_name, rowid)
+            };
+            match del_res {
+                Ok(()) => {
+                    let next_sel = {
+                        let mut st = state.borrow_mut();
+                        let removed = st.table.borrow_mut().remove_visible_row(target_vrow);
+                        if let Some((raw_row, values, _)) = removed {
+                            st.table_total_rows = st.table_total_rows.saturating_sub(1);
+                            st.undo_actions.push(DataUndoAction::RowDelete {
+                                table_name: tbl_name.clone(),
+                                raw_row,
+                                rowid,
+                                columns: cols,
+                                values,
+                            });
+                            st.lazy_model.notify_reset();
+                            ui.set_table_total_rows(st.table_total_rows as i32);
+                            let page_count = st.table_total_rows.div_ceil(st.page_size.max(1)).max(1);
+                            ui.set_page_count(page_count as i32);
+                            ui.set_can_undo_edit(true);
+                            push_toast(
+                                &mut st,
+                                ToastSeverity::Info,
+                                "Row Deleted",
+                                format!("Deleted rowid={rowid} (Undo available)"),
+                            );
+                        }
+                        st.table.borrow().selected_visible_row()
+                    };
+                    ui.set_selected_row(next_sel.map(|r| r as i32).unwrap_or(-1));
+                    ui.set_status_text(format!("Deleted rowid={rowid} from {tbl_name}").into());
+                    sync_schema(&ui, &state);
+                    if let Some(r) = next_sel {
+                        sync_cell_inspector(&ui, &state, r, ui.get_selected_col().max(0) as usize);
+                    }
+                    sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
+                }
+                Err(err) => {
+                    let mut st = state.borrow_mut();
+                    push_toast(&mut st, ToastSeverity::Error, "Delete Row Error", err);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_inspector_set_null_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
             let vrow = ui.get_selected_row();
             let col = ui.get_selected_col();
             if vrow < 0 || col < 0 {
                 return;
             }
-            let vrow_u = vrow as usize;
-            let col_u = col as usize;
-            let mut st = state.borrow_mut();
-            let edited = st.table.borrow_mut().set_cell_null(vrow_u, col_u);
-            if let Some((_raw, rowid_opt, parsed_val)) = edited {
-                let col_name_opt = st
-                    .table
-                    .borrow()
-                    .columns()
-                    .get(col_u)
-                    .map(|c| c.name.clone());
-                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
-                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
-                {
-                    let update_res = {
-                        let guard = st.conn.lock().unwrap();
-                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
-                    };
-                    if let Err(err) = update_res {
-                        let _ = st.table.borrow_mut().undo_last_edit();
-                        push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
-                    } else {
-                        ui.set_status_text(
-                            format!("Set {tbl_name}.{col_name} = NULL (rowid={rowid})").into(),
-                        );
-                    }
-                } else {
-                    ui.set_status_text("Set cell to NULL in memory".into());
-                }
-                st.lazy_model.notify_row_changed(vrow_u);
-                ui.set_can_undo_edit(st.table.borrow().can_undo());
-                drop(st);
-                sync_cell_inspector(&ui, &state, vrow_u, col_u);
-                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
-            }
+            set_cell_null_at(&ui, &state, vrow as usize, col as usize);
         });
     }
     {
@@ -835,32 +1120,87 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             }
             ui.set_grid_editing_row(-1);
             ui.set_grid_editing_col(-1);
-            let mut st = state.borrow_mut();
-            let undone = st.table.borrow_mut().undo_last_edit();
-            if let Some((_raw, rowid_opt, col_idx, old_val)) = undone {
-                let col_name_opt = st
-                    .table
-                    .borrow()
-                    .columns()
-                    .get(col_idx)
-                    .map(|c| c.name.clone());
-                if let (Some(tbl_name), Some(rowid), Some(col_name)) =
-                    (st.active_table_name.clone(), rowid_opt, col_name_opt)
-                {
+            let action = state.borrow_mut().undo_actions.pop();
+            let Some(action) = action else { return };
+            let mut schema_changed = false;
+            match action {
+                DataUndoAction::CellEdit => {
+                    let mut st = state.borrow_mut();
+                    let undone = st.table.borrow_mut().undo_last_edit();
+                    if let Some((_raw, rowid_opt, col_idx, old_val)) = undone {
+                        let col_name_opt = st
+                            .table
+                            .borrow()
+                            .columns()
+                            .get(col_idx)
+                            .map(|c| c.name.clone());
+                        if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+                            (st.active_table_name.clone(), rowid_opt, col_name_opt)
+                        {
+                            let res = {
+                                let guard = st.conn.lock().unwrap();
+                                update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &old_val)
+                            };
+                            if let Err(err) = res {
+                                push_toast(&mut st, ToastSeverity::Error, "SQLite Undo Error", err);
+                            }
+                        }
+                        st.lazy_model.notify_reset();
+                        ui.set_can_undo_edit(!st.undo_actions.is_empty());
+                        ui.set_status_text("Undid last cell edit".into());
+                    }
+                }
+                DataUndoAction::RowInsert { table_name, rowid } => {
+                    let mut st = state.borrow_mut();
                     let res = {
                         let guard = st.conn.lock().unwrap();
-                        update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &old_val)
+                        delete_row_in_sqlite(&guard, &table_name, rowid)
                     };
                     if let Err(err) = res {
                         push_toast(&mut st, ToastSeverity::Error, "SQLite Undo Error", err);
+                    } else {
+                        let _ = st.table.borrow_mut().remove_by_rowid(rowid);
+                        st.table_total_rows = st.table_total_rows.saturating_sub(1);
+                        st.lazy_model.notify_reset();
+                        ui.set_table_total_rows(st.table_total_rows as i32);
+                        let page_count = st.table_total_rows.div_ceil(st.page_size.max(1)).max(1);
+                        ui.set_page_count(page_count as i32);
+                        ui.set_status_text(format!("Undid row insert (rowid={rowid})").into());
+                        schema_changed = true;
                     }
+                    ui.set_can_undo_edit(!st.undo_actions.is_empty());
                 }
-                st.lazy_model.notify_reset();
-                ui.set_can_undo_edit(st.table.borrow().can_undo());
-                ui.set_status_text("Undid last cell edit".into());
-                drop(st);
-                sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
+                DataUndoAction::RowDelete {
+                    table_name,
+                    raw_row,
+                    rowid,
+                    columns,
+                    values,
+                } => {
+                    let mut st = state.borrow_mut();
+                    let res = {
+                        let guard = st.conn.lock().unwrap();
+                        reinsert_row_in_sqlite(&guard, &table_name, &columns, rowid, &values)
+                    };
+                    if let Err(err) = res {
+                        push_toast(&mut st, ToastSeverity::Error, "SQLite Undo Error", err);
+                    } else {
+                        st.table.borrow_mut().reinsert_raw_row(raw_row, values, Some(rowid));
+                        st.table_total_rows += 1;
+                        st.lazy_model.notify_reset();
+                        ui.set_table_total_rows(st.table_total_rows as i32);
+                        let page_count = st.table_total_rows.div_ceil(st.page_size.max(1)).max(1);
+                        ui.set_page_count(page_count as i32);
+                        ui.set_status_text(format!("Restored deleted row (rowid={rowid})").into());
+                        schema_changed = true;
+                    }
+                    ui.set_can_undo_edit(!st.undo_actions.is_empty());
+                }
             }
+            if schema_changed {
+                sync_schema(&ui, &state);
+            }
+            sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
         });
     }
     {
@@ -916,17 +1256,31 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             let val = ui.get_filter_value().to_string();
             {
                 let st = state.borrow();
-                st.table.borrow_mut().set_filter(Some(ColumnFilter {
+                st.table.borrow_mut().add_filter(ColumnFilter {
                     col_index: col_idx,
                     op,
                     value: val,
-                }));
+                });
                 st.lazy_model.notify_reset();
-                let vis = st.table.borrow().visible_rows();
-                let tot = st.table.borrow().total_rows();
-                ui.set_query_meta_text(format!("{vis} / {tot} rows (filtered)").into());
             }
-            sync_histogram(&ui, &state, col_idx);
+            sync_active_filters(&ui, &state);
+            sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_remove_filter_clicked(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_grid_editing_row(-1);
+            ui.set_grid_editing_col(-1);
+            {
+                let st = state.borrow();
+                st.table.borrow_mut().remove_filter(idx.max(0) as usize);
+                st.lazy_model.notify_reset();
+            }
+            sync_active_filters(&ui, &state);
+            sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
         });
     }
     {
@@ -939,12 +1293,11 @@ fn wire_callbacks(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
             ui.set_filter_value("".into());
             {
                 let st = state.borrow();
-                st.table.borrow_mut().set_filter(None);
+                st.table.borrow_mut().clear_filters();
                 st.lazy_model.notify_reset();
-                let tot = st.table.borrow().total_rows();
-                ui.set_query_meta_text(format!("{tot} rows").into());
             }
-            sync_histogram(&ui, &state, ui.get_filter_column_index().max(0) as usize);
+            sync_active_filters(&ui, &state);
+            sync_histogram(&ui, &state, ui.get_stats_column_index().max(0) as usize);
         });
     }
     {
@@ -1143,6 +1496,7 @@ fn finish_open_sqlite(
                 st.settings.record_recent_file(&path.display().to_string());
                 let _ = save_settings_atomic(&st.settings_path, &st.settings);
             }
+            sync_recent_files(state);
             ui.set_query_running(false);
             let label = path
                 .file_name()
@@ -1246,6 +1600,7 @@ fn finish_import_data(
                     format!("Imported {n} rows into table `{table_name}`"),
                 );
             }
+            sync_recent_files(state);
             sync_schema(ui, state);
             load_table_by_name(ui, state, table_name);
         }
@@ -1481,6 +1836,7 @@ fn commit_cell_edit(
                 let _ = st.table.borrow_mut().undo_last_edit();
                 push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
             } else {
+                st.undo_actions.push(DataUndoAction::CellEdit);
                 st.logger.record(
                     "INFO",
                     "edit",
@@ -1491,13 +1847,60 @@ fn commit_cell_edit(
                 );
             }
         } else {
+            st.undo_actions.push(DataUndoAction::CellEdit);
             ui.set_status_text("Updated cell in memory (read-only SQL/view result)".into());
         }
         st.lazy_model.notify_row_changed(vrow);
-        ui.set_can_undo_edit(st.table.borrow().can_undo());
+        ui.set_can_undo_edit(!st.undo_actions.is_empty());
         drop(st);
         sync_cell_inspector(ui, state, vrow, col_idx);
-        sync_histogram(ui, state, ui.get_filter_column_index().max(0) as usize);
+        sync_histogram(ui, state, ui.get_stats_column_index().max(0) as usize);
+    }
+}
+
+fn set_cell_null_at(
+    ui: &DataStudioWindow,
+    state: &Rc<RefCell<ControllerState>>,
+    vrow_u: usize,
+    col_u: usize,
+) {
+    if guard_query_running(ui, state) {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    let edited = st.table.borrow_mut().set_cell_null(vrow_u, col_u);
+    if let Some((_raw, rowid_opt, parsed_val)) = edited {
+        let col_name_opt = st
+            .table
+            .borrow()
+            .columns()
+            .get(col_u)
+            .map(|c| c.name.clone());
+        if let (Some(tbl_name), Some(rowid), Some(col_name)) =
+            (st.active_table_name.clone(), rowid_opt, col_name_opt)
+        {
+            let update_res = {
+                let guard = st.conn.lock().unwrap();
+                update_cell_in_sqlite(&guard, &tbl_name, &col_name, rowid, &parsed_val)
+            };
+            if let Err(err) = update_res {
+                let _ = st.table.borrow_mut().undo_last_edit();
+                push_toast(&mut st, ToastSeverity::Error, "SQLite UPDATE Error", err);
+            } else {
+                st.undo_actions.push(DataUndoAction::CellEdit);
+                ui.set_status_text(
+                    format!("Set {tbl_name}.{col_name} = NULL (rowid={rowid})").into(),
+                );
+            }
+        } else {
+            st.undo_actions.push(DataUndoAction::CellEdit);
+            ui.set_status_text("Set cell to NULL in memory".into());
+        }
+        st.lazy_model.notify_row_changed(vrow_u);
+        ui.set_can_undo_edit(!st.undo_actions.is_empty());
+        drop(st);
+        sync_cell_inspector(ui, state, vrow_u, col_u);
+        sync_histogram(ui, state, ui.get_stats_column_index().max(0) as usize);
     }
 }
 
@@ -1643,6 +2046,8 @@ fn apply_query_result(
                 let mut st = state.borrow_mut();
                 st.active_table_name = q.source_table.clone();
                 *st.table.borrow_mut() = DynamicTableState::from_data(q.columns, q.rows, q.rowids);
+                st.undo_actions.clear();
+                st.active_filters_model.set_vec(Vec::new());
                 st.lazy_model.notify_reset();
                 st.history.insert(
                     0,
@@ -1653,7 +2058,9 @@ fn apply_query_result(
                         error: None,
                     },
                 );
-                st.history.truncate(20);
+                st.history.truncate(50);
+                let hist_path = st.settings_path.with_file_name("query-history.json");
+                let _ = save_query_history_atomic(&hist_path, &st.history);
                 sync_history_model(&st);
             }
 
@@ -1686,6 +2093,7 @@ fn apply_query_result(
             // Populate filter_col_model BEFORE setting filter_column_index so ComboBox stays in sync!
             sync_grid_headers_and_width(ui, state, true);
             ui.set_filter_column_index(best_numeric_col as i32);
+            ui.set_stats_column_index(best_numeric_col as i32);
             sync_histogram(ui, state, best_numeric_col);
         }
         Err(err) => {
@@ -1700,7 +2108,9 @@ fn apply_query_result(
                     error: Some(err),
                 },
             );
-            st.history.truncate(20);
+            st.history.truncate(50);
+            let hist_path = st.settings_path.with_file_name("query-history.json");
+            let _ = save_query_history_atomic(&hist_path, &st.history);
             sync_history_model(&st);
         }
     }
@@ -1711,34 +2121,109 @@ fn sync_schema(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
     let active = st.active_table_name.as_deref().unwrap_or("");
     let guard = st.conn.lock().unwrap();
     if let Ok(tables) = introspect_schema(&guard) {
-        let rows: Vec<SchemaTableItem> = tables
-            .into_iter()
-            .map(|t| {
-                let summary = t
-                    .columns
-                    .iter()
-                    .take(4)
-                    .map(|c| {
-                        if c.decl_type.is_empty() {
-                            c.name.clone()
-                        } else {
-                            format!("{}:{}", c.name, c.decl_type)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                SchemaTableItem {
-                    selected: t.name == active,
-                    col_count: t.columns.len() as i32,
-                    row_count: t.row_count as i32,
-                    name: t.name.into(),
-                    cols_summary: summary.into(),
+        let mut flat_rows = Vec::with_capacity(tables.len());
+        let mut tree_rows = Vec::with_capacity(tables.len() * 2);
+        for t in tables {
+            let expanded = st.expanded_tables.contains(&t.name);
+            let summary = t
+                .columns
+                .iter()
+                .take(4)
+                .map(|c| {
+                    if c.decl_type.is_empty() {
+                        c.name.clone()
+                    } else {
+                        format!("{}:{}", c.name, c.decl_type)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            flat_rows.push(SchemaTableItem {
+                selected: t.name == active,
+                col_count: t.columns.len() as i32,
+                row_count: t.row_count as i32,
+                name: t.name.clone().into(),
+                cols_summary: summary.into(),
+            });
+            tree_rows.push(SchemaTreeRow {
+                is_table: true,
+                table_name: t.name.clone().into(),
+                column_name: "".into(),
+                label: t.name.clone().into(),
+                detail: format!("{}c · {}r", t.columns.len(), t.row_count).into(),
+                expanded,
+                active: t.name == active,
+            });
+            if expanded {
+                for c in &t.columns {
+                    let dtype = if c.decl_type.is_empty() {
+                        "ANY".to_string()
+                    } else {
+                        c.decl_type.clone()
+                    };
+                    tree_rows.push(SchemaTreeRow {
+                        is_table: false,
+                        table_name: t.name.clone().into(),
+                        column_name: c.name.clone().into(),
+                        label: c.name.clone().into(),
+                        detail: dtype.into(),
+                        expanded: false,
+                        active: false,
+                    });
                 }
-            })
-            .collect();
-        st.schema_model.set_vec(rows);
+            }
+        }
+        st.schema_model.set_vec(flat_rows);
+        st.schema_tree_model.set_vec(tree_rows);
     }
     let _ = ui;
+}
+
+fn sync_active_filters(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let tbl = st.table.borrow();
+    let chips: Vec<ActiveFilterChip> = tbl
+        .filters()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let col_name = tbl
+                .columns()
+                .get(f.col_index)
+                .map(|c| c.name.as_str())
+                .unwrap_or("col");
+            let label = if matches!(f.op, FilterOperator::IsNull | FilterOperator::IsNotNull) {
+                format!("{col_name} {}", f.op.label())
+            } else {
+                format!("{col_name} {} {}", f.op.label(), f.value.trim())
+            };
+            ActiveFilterChip {
+                index: i as i32,
+                label: label.into(),
+            }
+        })
+        .collect();
+    let vis = tbl.visible_rows();
+    let tot = tbl.total_rows();
+    let has_filters = !chips.is_empty();
+    drop(tbl);
+    st.active_filters_model.set_vec(chips);
+    if has_filters {
+        ui.set_query_meta_text(format!("{vis} / {tot} rows (filtered)").into());
+    } else {
+        ui.set_query_meta_text(format!("{tot} rows").into());
+    }
+}
+
+fn sync_recent_files(state: &Rc<RefCell<ControllerState>>) {
+    let st = state.borrow();
+    let items: Vec<SharedString> = st
+        .settings
+        .recent_files
+        .iter()
+        .map(SharedString::from)
+        .collect();
+    st.recent_files_model.set_vec(items);
 }
 
 fn sync_grid_headers_and_width(
@@ -1795,10 +2280,13 @@ fn sync_histogram(ui: &DataStudioWindow, state: &Rc<RefCell<ControllerState>>, c
     let tbl = st.table.borrow();
     if let Some(stats) = tbl.compute_column_stats(col_idx, 8) {
         ui.set_stats_title(format!("{} ({} rows)", stats.column_name, stats.total_rows).into());
-        let summary = if let (Some(min), Some(max), Some(avg), Some(_med)) =
+        let summary = if let (Some(min), Some(max), Some(avg), Some(med)) =
             (stats.min, stats.max, stats.avg, stats.median)
         {
-            format!("{min:.0}..{max:.0} · avg {avg:.1} · NULL {}", stats.null_count)
+            format!(
+                "{min:.0}..{max:.0} · avg {avg:.1} · med {med:.1} · NULL {}",
+                stats.null_count
+            )
         } else {
             format!("Text · non-null {} · NULL {}", stats.non_null_count, stats.null_count)
         };

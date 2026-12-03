@@ -201,13 +201,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             logger: DiagnosticLogger::new(log_dir.join("log-workbench.log"), 512 * 1024, 128),
             tokio_handle: Some(rt.handle().clone()),
             initial_sample_lines: 100_000,
+            initial_file: opts.open_file.clone(),
         },
     ));
     let startup_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
-
-    if let Some(path) = opts.open_file {
-        let _ = controller.open_file_path(&ui, path);
-    }
 
     if opts.perf_probe {
         ui.invoke_toggle_live_tail();

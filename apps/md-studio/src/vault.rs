@@ -74,6 +74,7 @@ impl VaultNote {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn poll_external_change(&mut self) -> bool {
         let Some(det) = self.detector.as_mut() else {
             return false;
@@ -129,6 +130,16 @@ pub struct VaultTreeRow {
     pub dirty: bool,
     pub selected: bool,
     pub meta: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultWatchEvent {
+    pub note_index: usize,
+    pub note_id: String,
+    pub title: String,
+    pub auto_reloaded: bool,
+    pub conflict_detected: bool,
 }
 
 pub struct VaultState {
@@ -414,8 +425,14 @@ ORDER BY avg_amount DESC;
                 });
                 continue;
             }
+            let tag_q = q.trim_start_matches('#');
             let title_match = note.title.to_lowercase().contains(&q);
-            let tag_match = note.parsed.tags.iter().any(|t| t.to_lowercase().contains(&q));
+            let tag_match = !tag_q.is_empty()
+                && note
+                    .parsed
+                    .tags
+                    .iter()
+                    .any(|t| t.to_lowercase().contains(tag_q));
             let body_lc = note.content.to_lowercase();
             let body_matches = body_lc.matches(&q).count();
             let total = body_matches + usize::from(title_match) + usize::from(tag_match);
@@ -572,8 +589,9 @@ ORDER BY avg_amount DESC;
                         meta: if h.match_count > 0 {
                             format!("{} hits", h.match_count)
                         } else {
-                            h.snippet
+                            String::new()
                         },
+                        snippet: h.snippet,
                     }
                 })
                 .collect();
@@ -608,6 +626,7 @@ ORDER BY avg_amount DESC;
                         dirty: false,
                         selected: false,
                         meta: String::new(),
+                        snippet: String::new(),
                     });
                 }
                 if !is_expanded {
@@ -634,11 +653,92 @@ ORDER BY avg_amount DESC;
                         dirty: note.is_dirty(),
                         selected: note.id == active_id,
                         meta: tags_meta,
+                        snippet: String::new(),
                     });
                 }
             }
         }
         rows
+    }
+
+    /// Poll all notes in the vault for external disk changes.
+    /// Clean notes are auto-reloaded cleanly; dirty notes raise `external_conflict`.
+    pub fn poll_all_external_changes(&mut self) -> Vec<VaultWatchEvent> {
+        let mut events = Vec::new();
+        let mut reloaded_ids = Vec::new();
+        for (idx, note) in self.notes.iter_mut().enumerate() {
+            let Some(det) = note.detector.as_mut() else {
+                continue;
+            };
+            match det.poll() {
+                FileChangeKind::Appended { .. } | FileChangeKind::ModifiedOrRotated { .. } => {
+                    if !note.is_dirty() {
+                        if note.reload_from_disk().is_ok() {
+                            reloaded_ids.push(note.id.clone());
+                            events.push(VaultWatchEvent {
+                                note_index: idx,
+                                note_id: note.id.clone(),
+                                title: note.title.clone(),
+                                auto_reloaded: true,
+                                conflict_detected: false,
+                            });
+                        }
+                    } else {
+                        note.external_conflict = true;
+                        events.push(VaultWatchEvent {
+                            note_index: idx,
+                            note_id: note.id.clone(),
+                            title: note.title.clone(),
+                            auto_reloaded: false,
+                            conflict_detected: true,
+                        });
+                    }
+                }
+                FileChangeKind::Unchanged | FileChangeKind::Missing => {}
+            }
+        }
+        for id in reloaded_ids {
+            self.update_backlinks_for_note(&id);
+        }
+        events
+    }
+
+    /// Read the current on-disk content for the active note (used by DiffViewer).
+    pub fn read_active_disk_content(&self) -> Option<String> {
+        let path = self.active_note()?.path.as_ref()?;
+        fs::read_to_string(path).ok()
+    }
+
+    /// Save raw image/asset bytes into `<vault_root>/assets/` (or temp dir in sample vault mode)
+    /// and return `(markdown_rel_path, absolute_path)`.
+    pub fn save_asset_bytes(&self, ext: &str, bytes: &[u8]) -> Result<(String, PathBuf), String> {
+        let clean_ext = ext
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let clean_ext = if clean_ext.is_empty() {
+            "png".to_string()
+        } else {
+            clean_ext
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let filename = format!("img-{nanos}.{clean_ext}");
+        let assets_dir = match &self.root_dir {
+            Some(root) => root.join("assets"),
+            None => std::env::temp_dir().join("slintrust_md_assets"),
+        };
+        fs::create_dir_all(&assets_dir).map_err(|e| format!("assets フォルダ作成エラー: {e}"))?;
+        let full_path = assets_dir.join(&filename);
+        fs::write(&full_path, bytes).map_err(|e| format!("画像保存エラー: {e}"))?;
+        let rel = if self.root_dir.is_some() {
+            format!("assets/{filename}")
+        } else {
+            full_path.to_string_lossy().replace('\\', "/")
+        };
+        Ok((rel, full_path))
     }
 }
 

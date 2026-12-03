@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, WindowEvent};
@@ -37,14 +38,18 @@ fn unique_test_dir(tag: &str) -> PathBuf {
     ))
 }
 
-fn setup_studio(tag: &str) -> (MdStudioWindow, StudioController, PathBuf) {
+fn setup_studio_with_clip(
+    tag: &str,
+) -> (MdStudioWindow, StudioController, std::sync::Arc<MemoryClipboard>, PathBuf) {
     ensure_test_platform();
     let dir = unique_test_dir(tag);
+    let clipboard = std::sync::Arc::new(MemoryClipboard::new(""));
     let ui = MdStudioWindow::new().expect("create MdStudioWindow");
     let ctrl = StudioController::attach(
         &ui,
         StudioServices {
             settings_path: dir.join("md-studio.toml"),
+            clipboard: clipboard.clone(),
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 64),
             initial_vault_dir: None,
             tokio_handle: None,
@@ -53,6 +58,11 @@ fn setup_studio(tag: &str) -> (MdStudioWindow, StudioController, PathBuf) {
     ui.show().expect("show MdStudioWindow");
     ui.window().set_size(PhysicalSize::new(1320, 840));
     tick();
+    (ui, ctrl, clipboard, dir)
+}
+
+fn setup_studio(tag: &str) -> (MdStudioWindow, StudioController, PathBuf) {
+    let (ui, ctrl, _clip, dir) = setup_studio_with_clip(tag);
     (ui, ctrl, dir)
 }
 
@@ -107,7 +117,8 @@ fn md_02_vault_search_backlink_navigation_and_external_conflict_banner() {
     tick();
     assert_eq!(ui.get_active_note_title().as_str(), first_bl.source_title.as_str());
 
-    // External file conflict detection on real temp vault
+    // External file watch on real temp vault:
+    // (a) Clean note auto-reloads seamlessly without conflict banner
     let vault_dir = dir.join("real_vault");
     std::fs::create_dir_all(&vault_dir).unwrap();
     let note_path = vault_dir.join("conflict.md");
@@ -115,9 +126,25 @@ fn md_02_vault_search_backlink_navigation_and_external_conflict_banner() {
     ctrl.load_vault_dir_for_test(&ui, vault_dir).unwrap();
     assert!(!ui.get_external_conflict());
 
+    std::fs::write(&note_path, "# Auto Reloaded Cleanly\n").unwrap();
+    ctrl.poll_external_changes(&ui);
+    tick();
+    assert!(!ui.get_external_conflict(), "clean note must auto-reload without conflict banner");
+    assert!(ui.get_editor_text().as_str().contains("Auto Reloaded Cleanly"));
+
+    // (b) Dirty note raises conflict banner + DiffViewer modal
+    ui.invoke_editor_text_changed("# Local Unsaved Edit\n".into());
+    tick();
     std::fs::write(&note_path, "# Modified Externally\nExtra body\n").unwrap();
     ctrl.poll_external_changes(&ui);
     assert!(ui.get_external_conflict());
+
+    ui.invoke_open_diff_modal_clicked();
+    tick();
+    assert!(ui.get_diff_modal_open());
+    assert!(ui.get_diff_unified_lines().row_count() >= 2);
+    ui.invoke_close_diff_modal();
+    tick();
 
     ui.invoke_reload_from_disk_clicked();
     tick();
@@ -417,6 +444,90 @@ status: verified
     ui.invoke_toast_action_clicked(restore_toast.id, restore_toast.undo_token);
     tick();
     assert!(f1_renamed.exists(), "Toast restore must recreate deleted file on disk");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn md_07_wave3a_find_replace_tags_snippets_tables_lists_image_paste_diff_and_sync_scroll() {
+    let (ui, _ctrl, clip, dir) = setup_studio_with_clip("md07");
+
+    // 1. Search snippet & clickable #tag filter chip
+    ui.invoke_tag_clicked("slint".into());
+    tick();
+    assert_eq!(ui.get_vault_search_query().as_str(), "#slint");
+    assert!(ui.get_note_items().row_count() >= 1);
+    let first_hit = ui.get_note_items().row_data(0).unwrap();
+    assert!(!first_hit.snippet.is_empty(), "search results must expose snippet");
+    ui.invoke_vault_search_changed("".into());
+    tick();
+
+    // 2. In-note Find & Replace
+    let base_md = "# Alpha\n\nfoo bar foo\n\n1. First\n   - Sub\n\n| K | V |\n| - | - |\n| a | b |\n\n```rust\nlet x = 1;\n```\n";
+    ui.invoke_editor_text_changed(base_md.into());
+    tick();
+    ui.set_find_bar_open(true);
+    ui.set_replace_bar_open(true);
+    ui.set_find_query("foo".into());
+    ui.invoke_find_query_changed("foo".into());
+    tick();
+    assert_eq!(ui.get_find_status_text().as_str(), "1 / 2");
+    ui.set_replace_query("baz".into());
+    ui.invoke_replace_all_clicked();
+    tick();
+    assert!(ui.get_editor_text().as_str().contains("baz bar baz"));
+    assert_eq!(ui.get_find_status_text().as_str(), "0 / 0");
+
+    // 3. Preview upgrades: true grid table cells, nested/ordered list, code block copy
+    let blocks = ui.get_preview_blocks();
+    let thead = (0..blocks.row_count())
+        .filter_map(|i| blocks.row_data(i))
+        .find(|b| b.kind.as_str() == "thead")
+        .expect("thead block");
+    assert_eq!(thead.cells.row_count(), 2);
+    let nested_list = (0..blocks.row_count())
+        .filter_map(|i| blocks.row_data(i))
+        .find(|b| b.kind.as_str() == "list" && b.depth == 1)
+        .expect("nested list block");
+    assert_eq!(nested_list.meta.as_str(), "◦");
+    ui.invoke_copy_code_block("let x = 1;".into());
+    tick();
+    assert_eq!(clip.get_text().unwrap(), "let x = 1;");
+
+    // 4. [[ Wikilink autocomplete popup
+    let cur = ui.get_editor_text().to_string();
+    ui.invoke_editor_text_changed(format!("{cur}\n[[Slint").into());
+    tick();
+    assert!(ui.get_wikilink_popup_open());
+    let cand = ui.get_wikilink_candidates().row_data(0).unwrap();
+    ui.invoke_wikilink_candidate_selected(cand.clone());
+    tick();
+    assert!(!ui.get_wikilink_popup_open());
+    assert!(ui.get_editor_text().as_str().contains(&format!("[[{cand}]]")));
+
+    // 5. Clipboard RGBA image paste -> PNG asset + Image preview block
+    let rgba = vec![200u8; 4 * 4 * 4];
+    clip.set_rgba_image(4, 4, &rgba).unwrap();
+    ui.invoke_paste_image_clicked();
+    tick();
+    assert!(ui.get_editor_text().as_str().contains("![pasted]("));
+    let has_img_block = (0..ui.get_preview_blocks().row_count())
+        .filter_map(|i| ui.get_preview_blocks().row_data(i))
+        .any(|b| b.kind.as_str() == "image" && b.has_image);
+    assert!(has_img_block, "pasted PNG image must render as an Image preview block");
+
+    // 6. Sync scroll (on tall note so preview ListView has scrollable overflow) & right panel toggle
+    let mut tall = String::from("# Top\n\n");
+    for i in 0..35 {
+        tall.push_str(&format!("Paragraph line {i} for synchronized scroll verification.\n\n"));
+    }
+    ui.invoke_editor_text_changed(tall.into());
+    tick();
+    ui.invoke_editor_scrolled(-150.0, 600.0, 200.0);
+    tick();
+    assert!(ui.get_preview_scroll_y() < 0.0);
+    ui.set_right_panel_open(false);
+    assert!(!ui.get_right_panel_open());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
