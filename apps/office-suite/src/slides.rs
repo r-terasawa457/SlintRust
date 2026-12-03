@@ -338,6 +338,152 @@ impl SlideDeck {
         false
     }
 
+    pub fn send_backward(&mut self, slide_idx: usize, elem_id: u64) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        if let Some(pos) = slide.elements.iter().position(|e| e.id == elem_id)
+            && pos > 0
+        {
+            slide.elements.swap(pos, pos - 1);
+            return true;
+        }
+        false
+    }
+
+    pub fn bring_to_front(&mut self, slide_idx: usize, elem_id: u64) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        if let Some(pos) = slide.elements.iter().position(|e| e.id == elem_id)
+            && pos + 1 < slide.elements.len()
+        {
+            let el = slide.elements.remove(pos);
+            slide.elements.push(el);
+            return true;
+        }
+        false
+    }
+
+    pub fn send_to_back(&mut self, slide_idx: usize, elem_id: u64) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        if let Some(pos) = slide.elements.iter().position(|e| e.id == elem_id)
+            && pos > 0
+        {
+            let el = slide.elements.remove(pos);
+            slide.elements.insert(0, el);
+            return true;
+        }
+        false
+    }
+
+    pub fn duplicate_element(&mut self, slide_idx: usize, elem_id: u64) -> Option<u64> {
+        let slide = self.slides.get_mut(slide_idx)?;
+        let mut copy = slide.elements.iter().find(|e| e.id == elem_id)?.clone();
+        let new_id = self.next_id;
+        self.next_id += 1;
+        copy.id = new_id;
+        copy.x = (copy.x + 20.0).clamp(0.0, (960.0 - copy.width).max(0.0));
+        copy.y = (copy.y + 20.0).clamp(0.0, (540.0 - copy.height).max(0.0));
+        slide.elements.push(copy);
+        Some(new_id)
+    }
+
+    pub fn set_element_geometry(
+        &mut self,
+        slide_idx: usize,
+        elem_id: u64,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        if let Some(el) = slide.elements.iter_mut().find(|e| e.id == elem_id) {
+            let clamped_w = width.clamp(60.0, 960.0);
+            let clamped_h = height.clamp(36.0, 540.0);
+            el.x = x.clamp(0.0, (960.0 - clamped_w).max(0.0));
+            el.y = y.clamp(0.0, (540.0 - clamped_h).max(0.0));
+            el.width = clamped_w.min((960.0 - el.x).max(40.0));
+            el.height = clamped_h.min((540.0 - el.y).max(30.0));
+            return true;
+        }
+        false
+    }
+
+    pub fn set_element_style(
+        &mut self,
+        slide_idx: usize,
+        elem_id: u64,
+        font_size: Option<f32>,
+        fill_hex: Option<&str>,
+        text_hex: Option<&str>,
+        border_hex: Option<&str>,
+    ) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        let Some(el) = slide.elements.iter_mut().find(|e| e.id == elem_id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(fs) = font_size {
+            let c = fs.clamp(10.0, 64.0);
+            if (el.font_size - c).abs() > 1e-3 {
+                el.font_size = c;
+                changed = true;
+            }
+        }
+        if let Some(f) = fill_hex
+            && el.fill_hex != f
+        {
+            el.fill_hex = f.to_string();
+            changed = true;
+        }
+        if let Some(t) = text_hex
+            && el.text_hex != t
+        {
+            el.text_hex = t.to_string();
+            changed = true;
+        }
+        if let Some(b) = border_hex
+            && el.border_hex != b
+        {
+            el.border_hex = b.to_string();
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn set_slide_meta(
+        &mut self,
+        slide_idx: usize,
+        title: Option<&str>,
+        background_hex: Option<&str>,
+    ) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(t) = title
+            && slide.title != t
+        {
+            slide.title = t.to_string();
+            changed = true;
+        }
+        if let Some(bg) = background_hex
+            && slide.background_hex != bg
+        {
+            slide.background_hex = bg.to_string();
+            changed = true;
+        }
+        changed
+    }
+
     pub fn delete_element(&mut self, slide_idx: usize, elem_id: u64) -> bool {
         let Some(slide) = self.slides.get_mut(slide_idx) else {
             return false;

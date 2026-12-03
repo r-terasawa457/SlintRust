@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -41,9 +43,17 @@ fn unique_test_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, PathBuf) {
+fn setup_test_ui_with_clipboard(
+    tag: &str,
+) -> (
+    OmniViewerWindow,
+    Rc<OmniViewerController>,
+    PathBuf,
+    Arc<MemoryClipboard>,
+) {
     ensure_test_platform();
     let dir = unique_test_dir(tag);
+    let clipboard = Arc::new(MemoryClipboard::new(""));
     let ui = OmniViewerWindow::new().expect("window creation");
     let ctrl = OmniViewerController::attach(
         &ui,
@@ -51,6 +61,7 @@ fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, Path
             settings_path: dir.join("settings.toml"),
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 16),
             tokio_handle: None,
+            clipboard: clipboard.clone(),
         },
     );
     ui.show().expect("show OmniViewerWindow");
@@ -58,6 +69,11 @@ fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, Path
     tick();
     ui.invoke_focus_root();
     tick();
+    (ui, ctrl, dir, clipboard)
+}
+
+fn setup_test_ui(tag: &str) -> (OmniViewerWindow, Rc<OmniViewerController>, PathBuf) {
+    let (ui, ctrl, dir, _cb) = setup_test_ui_with_clipboard(tag);
     (ui, ctrl, dir)
 }
 
@@ -342,4 +358,153 @@ fn ui_wave1_cursor_zoom_8x_pan_clamp_shortcuts_and_split_persistence() {
     assert_eq!(loaded.pane_width_or("left", 248.0, 160.0, 440.0), 300.0);
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_wave2b_lazy_folder_search_sort_fit_mode_and_image_arrow_nav() {
+    let (ui, ctrl, dir) = setup_test_ui("wave2b_folder");
+    let folder = dir.join("gallery");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    let png_small = crate::sample_assets::generate_sample_image_png(320, 200);
+    let png_large = crate::sample_assets::generate_sample_image_png(1200, 800);
+    std::fs::write(folder.join("b_photo.png"), &png_large).unwrap();
+    std::fs::write(folder.join("a_photo.png"), &png_small).unwrap();
+    std::fs::write(folder.join("c_notes.md"), "# Hello Wave 2b\n\nBody text.\n").unwrap();
+
+    ctrl.open_folder_direct(&ui, &folder).expect("open folder");
+    tick();
+
+    // Search filters visible list
+    ui.invoke_update_library_search("photo".into());
+    tick();
+    assert_eq!(ui.get_media_items().row_count(), 2);
+
+    // Sort by name puts a_photo before b_photo
+    ui.invoke_set_library_sort("name".into());
+    tick();
+    let first_item = ui.get_media_items().row_data(0).unwrap();
+    let second_item = ui.get_media_items().row_data(1).unwrap();
+    assert_eq!(first_item.title.as_str(), "a_photo.png");
+    assert_eq!(second_item.title.as_str(), "b_photo.png");
+
+    // Select first image by library index and navigate to next image via RightArrow
+    ui.invoke_select_media(first_item.entry_index);
+    tick();
+    assert_eq!(ui.get_active_mode().as_str(), "image");
+    assert_eq!(ui.get_active_title().as_str(), "a_photo.png");
+    ui.invoke_focus_root();
+    tick();
+    send_key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_active_title().as_str(), "b_photo.png");
+    send_key(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_active_title().as_str(), "a_photo.png");
+
+    // Real-viewport fit modes: 100% actual vs Fit Page
+    ui.invoke_select_media(second_item.entry_index); // b_photo.png (1200x800)
+    tick();
+    ui.invoke_set_fit_mode("actual".into());
+    tick();
+    assert!(
+        ui.get_zoom_scale() > 1.01,
+        "1200x800 image at 100% actual should zoom > 1.0 in ~860px viewport (got {})",
+        ui.get_zoom_scale()
+    );
+    ui.invoke_set_fit_mode("fit".into());
+    tick();
+    assert!((ui.get_zoom_scale() - 1.0).abs() < 1e-3);
+
+    // Clear search restores full list
+    ui.invoke_update_library_search("".into());
+    tick();
+    assert!(ui.get_media_items().row_count() >= 7);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_wave2b_pdf_jump_clipboard_pane_collapse_and_fullscreen() {
+    let (ui, _ctrl, dir, clipboard) = setup_test_ui_with_clipboard("wave2b_pdf_clip");
+
+    // PDF direct page jump ("3" -> 0-based page 2)
+    assert_eq!(ui.get_active_mode().as_str(), "pdf");
+    ui.invoke_jump_to_page("3".into());
+    tick();
+    assert_eq!(ui.get_current_page(), 2);
+
+    // Ctrl+C copies rendered RGBA frame on PDF mode, and plain text on Markdown mode
+    ui.invoke_focus_root();
+    tick();
+    send_chord(&ui, Key::Control, "c");
+    assert!(
+        clipboard.last_image_dimensions().is_some(),
+        "Ctrl+C on PDF should copy rendered RGBA frame to clipboard"
+    );
+    ui.invoke_select_media(2); // Sample Markdown
+    tick();
+    ui.invoke_focus_root();
+    tick();
+    send_chord(&ui, Key::Control, "c");
+    let copied = clipboard.get_text().unwrap_or_default();
+    assert!(
+        !copied.is_empty(),
+        "Ctrl+C on Markdown should copy plain text to clipboard"
+    );
+
+    // Pane collapse toggles via Ctrl+B / Ctrl+I
+    assert!(!ui.get_left_pane_collapsed());
+    send_chord(&ui, Key::Control, "b");
+    assert!(ui.get_left_pane_collapsed());
+    send_chord(&ui, Key::Control, "b");
+    assert!(!ui.get_left_pane_collapsed());
+
+    assert!(!ui.get_right_pane_collapsed());
+    send_chord(&ui, Key::Control, "i");
+    assert!(ui.get_right_pane_collapsed());
+    send_chord(&ui, Key::Control, "i");
+    assert!(!ui.get_right_pane_collapsed());
+
+    // F11 / toggle-fullscreen toggles fullscreen mode
+    assert!(!ui.get_fullscreen());
+    ui.invoke_toggle_fullscreen();
+    assert!(ui.get_fullscreen());
+    ui.invoke_toggle_fullscreen();
+    assert!(!ui.get_fullscreen());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn media_engine_wave2b_gif_disposal_and_delays() {
+    let mut gif_bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut gif_bytes, 4, 4, &[255, 0, 0, 0, 255, 0, 0, 0, 255])
+            .expect("gif encoder");
+        let mut f1 = gif::Frame::from_indexed_pixels(4, 4, vec![0u8; 16], None);
+        f1.delay = 5; // 50ms
+        f1.dispose = gif::DisposalMethod::Background;
+        encoder.write_frame(&f1).unwrap();
+
+        let mut f2 = gif::Frame::from_indexed_pixels(2, 2, vec![1u8; 4], None);
+        f2.left = 0;
+        f2.top = 0;
+        f2.delay = 12; // 120ms
+        f2.dispose = gif::DisposalMethod::Keep;
+        encoder.write_frame(&f2).unwrap();
+    }
+
+    let (frames, delays_ms) =
+        crate::media_engine::decode_animated_gif(&gif_bytes).expect("decode gif");
+    assert_eq!(frames.len(), 2);
+    assert_eq!(delays_ms, vec![50, 120]);
+    // Frame 1 (0,0) is red (255,0,0,255)
+    assert_eq!(&frames[0].pixels[0..4], &[255, 0, 0, 255]);
+    // Frame 2 (0,0) is green (0,255,0,255), while (3,3) was cleared by DisposalMethod::Background
+    assert_eq!(&frames[1].pixels[0..4], &[0, 255, 0, 255]);
+    let idx_3_3 = (3 * 4 + 3) * 4;
+    assert_eq!(
+        frames[1].pixels[idx_3_3 + 3],
+        0,
+        "DisposalMethod::Background must clear previous frame region outside frame 2"
+    );
 }

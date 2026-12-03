@@ -352,3 +352,69 @@ fn ui_wave1_shortcut_overlay_close_guard_and_split_persistence() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_wave2b_edge_trim_scroll_cursor_zoom_ripple_and_inspector_undo() {
+    let (ui, _ctrl, dir) = setup_ui("wave2b_video");
+
+    // 1. Zoom in so timeline exceeds viewport, then horizontal scroll & cursor-anchored zoom
+    ui.invoke_set_zoom(128.0);
+    tick();
+    ui.invoke_scroll_timeline_sec(2.5);
+    tick();
+    assert!((ui.get_scroll_x_sec() - 2.5).abs() < 0.05);
+    let old_pps = ui.get_px_per_sec();
+    ui.invoke_zoom_timeline_at(120.0, 240.0);
+    tick();
+    assert!(ui.get_px_per_sec() > old_pps);
+    ui.invoke_scroll_timeline_sec(0.0);
+    ui.invoke_set_zoom(64.0);
+    tick();
+
+    // 2. Direct right-edge trim on Track 0 (V2 Overlay) records Undo
+    let tr0 = ui.get_tracks().row_data(0).unwrap();
+    let clip0 = tr0.clips.row_data(0).unwrap();
+    let orig_w = clip0.w_px;
+    let right_edge_x = clip0.x_px + clip0.w_px - 2.0;
+    ui.invoke_timeline_lane_pointer_down(0, right_edge_x);
+    ui.invoke_timeline_lane_pointer_move(right_edge_x - 64.0);
+    ui.invoke_timeline_lane_pointer_up();
+    tick();
+    let trimmed_w = ui.get_tracks().row_data(0).unwrap().clips.row_data(0).unwrap().w_px;
+    assert!(trimmed_w < orig_w - 40.0, "right-edge drag must shorten clip: {orig_w} -> {trimmed_w}");
+    assert!(ui.get_can_undo());
+    ui.invoke_undo();
+    tick();
+
+    // 3. Inspector slider update records coalesced Undo
+    ui.invoke_update_grade(0.2, 1.2, 1.1, 0.1, 0.2);
+    tick();
+    assert!(ui.get_can_undo(), "inspector grade edit must record Undo");
+
+    // 4. Selecting T1 title clip switches inspector kind to overlay & supports Japanese title
+    let tr2 = ui.get_tracks().row_data(2).unwrap();
+    let title_cid = tr2.clips.row_data(0).unwrap().clip_id;
+    ui.invoke_select_clip(title_cid);
+    tick();
+    assert_eq!(ui.get_sel_clip_track_kind().as_str(), "overlay");
+    ui.invoke_update_overlay_text("日本語テロップ描画テスト".into());
+    tick();
+
+    // 5. Ripple delete works on selected clip
+    let before_t2_count = ui.get_tracks().row_data(2).unwrap().clips.row_count();
+    ui.invoke_ripple_delete_selected_clip();
+    tick();
+    assert_eq!(
+        ui.get_tracks().row_data(2).unwrap().clips.row_count(),
+        before_t2_count.saturating_sub(1)
+    );
+
+    // 6. Export dialog opens and closes via Escape
+    ui.set_export_dialog_open(true);
+    tick();
+    assert!(ui.get_export_dialog_open());
+    send_key(&ui, Key::Escape);
+    assert!(!ui.get_export_dialog_open());
+
+    let _ = std::fs::remove_dir_all(dir);
+}

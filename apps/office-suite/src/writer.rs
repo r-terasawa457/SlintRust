@@ -212,14 +212,14 @@ impl WriterDocument {
         let id = self.next_id;
         self.next_id += 1;
         let (default_text, bold, font_size) = match kind {
-            BlockKind::Heading1 => ("New Heading 1", true, 22.0),
-            BlockKind::Heading2 => ("New Heading 2", true, 16.0),
-            BlockKind::Heading3 => ("New Heading 3", true, 14.0),
-            BlockKind::Callout => ("Callout note...", false, 12.0),
-            BlockKind::BulletItem => ("List item...", false, 13.0),
+            BlockKind::Heading1 => ("", true, 22.0),
+            BlockKind::Heading2 => ("", true, 16.0),
+            BlockKind::Heading3 => ("", true, 14.0),
+            BlockKind::Callout => ("", false, 12.0),
+            BlockKind::BulletItem => ("", false, 13.0),
             BlockKind::Table => ("Col A | Col B | Col C\nVal 1 | Val 2 | Val 3", false, 12.0),
             BlockKind::PageBreak => ("--- Page Break ---", false, 11.0),
-            BlockKind::Paragraph => ("New paragraph text...", false, 13.0),
+            BlockKind::Paragraph => ("", false, 13.0),
         };
         let block = WriterBlock {
             id,
@@ -282,6 +282,203 @@ impl WriterDocument {
             .count();
         let pages = (explicit_breaks + 1).max(1);
         (chars, words, pages)
+    }
+
+    pub fn set_block_kind(&mut self, index: usize, kind: BlockKind) -> bool {
+        let Some(blk) = self.blocks.get_mut(index) else {
+            return false;
+        };
+        if blk.kind == kind {
+            return false;
+        }
+        blk.kind = kind;
+        match kind {
+            BlockKind::Heading1 => {
+                blk.bold = true;
+                blk.font_size = 22.0;
+            }
+            BlockKind::Heading2 => {
+                blk.bold = true;
+                blk.font_size = 16.0;
+            }
+            BlockKind::Heading3 => {
+                blk.bold = true;
+                blk.font_size = 14.0;
+            }
+            BlockKind::Callout => {
+                blk.font_size = 12.0;
+            }
+            BlockKind::Table => {
+                blk.font_size = 12.0;
+                if blk.text.trim().is_empty() {
+                    blk.text = "Col A | Col B\nVal 1 | Val 2".into();
+                }
+            }
+            BlockKind::PageBreak => {
+                blk.font_size = 11.0;
+                blk.align = TextAlign::Center;
+                blk.text = "--- Page Break ---".into();
+            }
+            BlockKind::Paragraph | BlockKind::BulletItem => {
+                blk.font_size = 13.0;
+            }
+        }
+        true
+    }
+
+    pub fn set_block_font_size(&mut self, index: usize, size: f32) -> bool {
+        let Some(blk) = self.blocks.get_mut(index) else {
+            return false;
+        };
+        let clamped = size.clamp(9.0, 32.0);
+        if (blk.font_size - clamped).abs() < 1e-3 {
+            return false;
+        }
+        blk.font_size = clamped;
+        true
+    }
+
+    pub fn set_block_color(&mut self, index: usize, color_hex: &str) -> bool {
+        let Some(blk) = self.blocks.get_mut(index) else {
+            return false;
+        };
+        if blk.color_hex == color_hex {
+            return false;
+        }
+        blk.color_hex = color_hex.to_string();
+        true
+    }
+
+    pub fn from_markdown(title: impl Into<String>, md: &str) -> Self {
+        let mut doc = Self {
+            title: title.into(),
+            blocks: Vec::new(),
+            next_id: 1,
+        };
+        let mut table_lines: Vec<String> = Vec::new();
+        let flush_table = |doc: &mut Self, table_lines: &mut Vec<String>| {
+            if !table_lines.is_empty() {
+                let text = table_lines.join("\n");
+                doc.push(
+                    BlockKind::Table,
+                    text,
+                    false,
+                    false,
+                    12.0,
+                    TextAlign::Left,
+                    "#1e293b",
+                );
+                table_lines.clear();
+            }
+        };
+
+        for raw in md.lines() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with('|') && trimmed.ends_with('|') {
+                let inner = trimmed.trim_matches('|');
+                let is_sep = inner
+                    .split('|')
+                    .all(|seg| seg.trim().chars().all(|c| c == '-' || c == ':'));
+                if !is_sep {
+                    let cleaned = inner
+                        .split('|')
+                        .map(str::trim)
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    table_lines.push(cleaned);
+                }
+                continue;
+            }
+            flush_table(&mut doc, &mut table_lines);
+
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "---" || trimmed == "***" {
+                doc.push(
+                    BlockKind::PageBreak,
+                    "--- Page Break ---",
+                    false,
+                    false,
+                    11.0,
+                    TextAlign::Center,
+                    "#64748b",
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("### ") {
+                doc.push(
+                    BlockKind::Heading3,
+                    rest.trim(),
+                    true,
+                    false,
+                    14.0,
+                    TextAlign::Left,
+                    "#0f172a",
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("## ") {
+                doc.push(
+                    BlockKind::Heading2,
+                    rest.trim(),
+                    true,
+                    false,
+                    16.0,
+                    TextAlign::Left,
+                    "#0f172a",
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("# ") {
+                doc.push(
+                    BlockKind::Heading1,
+                    rest.trim(),
+                    true,
+                    false,
+                    22.0,
+                    TextAlign::Left,
+                    "#0f172a",
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("> ") {
+                doc.push(
+                    BlockKind::Callout,
+                    rest.trim(),
+                    false,
+                    true,
+                    12.0,
+                    TextAlign::Left,
+                    "#1e40af",
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                doc.push(
+                    BlockKind::BulletItem,
+                    rest.trim(),
+                    false,
+                    false,
+                    13.0,
+                    TextAlign::Left,
+                    "#334155",
+                );
+            } else {
+                doc.push(
+                    BlockKind::Paragraph,
+                    trimmed,
+                    false,
+                    false,
+                    13.0,
+                    TextAlign::Left,
+                    "#334155",
+                );
+            }
+        }
+        flush_table(&mut doc, &mut table_lines);
+        if doc.blocks.is_empty() {
+            doc.push(
+                BlockKind::Paragraph,
+                "",
+                false,
+                false,
+                13.0,
+                TextAlign::Left,
+                "#334155",
+            );
+        }
+        doc
     }
 
     pub fn to_markdown(&self) -> String {

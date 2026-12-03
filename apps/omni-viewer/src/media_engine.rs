@@ -1,15 +1,16 @@
 //! Unified media document library, image decoding, Markdown block parsing, LRU frame cache,
 //! and optional external FFmpeg CLI probe bridge.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
 use app_core::lru_cache::{ByteBudgetLruCache, LruCacheStats};
+use hayro::hayro_syntax::Pdf;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::pdf_backend::{RgbaFrame, pdf_page_count, rasterize_pdf_page};
+use crate::pdf_backend::{RgbaFrame, parse_pdf_document, rasterize_pdf_page_from_parsed};
 use crate::sample_assets::{
     generate_sample_image_png, generate_sample_markdown, generate_sample_pdf_bytes,
     render_procedural_video_frame,
@@ -41,10 +42,14 @@ pub struct MarkdownBlock {
     pub level: i32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum MediaPayload {
+    LazyFile {
+        path: PathBuf,
+        format_label: String,
+    },
     Pdf {
-        bytes: Arc<Vec<u8>>,
+        parsed: Arc<Pdf>,
         page_count: usize,
     },
     Image {
@@ -62,27 +67,44 @@ pub enum MediaPayload {
     },
     AnimatedGif {
         frames: Arc<Vec<RgbaFrame>>,
+        delays_ms: Arc<Vec<u32>>,
         fps: f64,
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MediaEntry {
     pub id: String,
     pub title: String,
     pub kind: MediaKind,
     pub file_size_bytes: usize,
+    pub source_path: Option<PathBuf>,
     pub payload: MediaPayload,
 }
 
 impl MediaEntry {
     pub fn item_count(&self) -> usize {
         match &self.payload {
+            MediaPayload::LazyFile { .. } => 1,
             MediaPayload::Pdf { page_count, .. } => *page_count,
             MediaPayload::Image { .. } => 1,
             MediaPayload::Markdown { blocks, .. } => blocks.len(),
             MediaPayload::ProceduralVideo { frame_count, .. } => *frame_count,
             MediaPayload::AnimatedGif { frames, .. } => frames.len(),
+        }
+    }
+
+    pub fn markdown_plain_text(&self) -> Option<String> {
+        if let MediaPayload::Markdown { blocks } = &self.payload {
+            Some(
+                blocks
+                    .iter()
+                    .map(|b| b.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        } else {
+            None
         }
     }
 }
@@ -114,7 +136,7 @@ impl FfmpegBridgeStatus {
             .map(|o| o.status.success())
             .unwrap_or(false);
         let summary = if ffmpeg_ok && ffprobe_ok {
-            "FFmpeg CLI detected (MP4/MKV bridge active)".to_string()
+            "FFmpeg CLI detected (GIF/procedural active; MP4 streaming planned)".to_string()
         } else {
             "Pure-Rust mode (ffmpeg not on PATH)".to_string()
         };
@@ -254,8 +276,9 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<RgbaFrame, String> {
     })
 }
 
-/// Decode all frames of an animated GIF into RGBA8 frames.
-pub fn decode_animated_gif(bytes: &[u8]) -> Result<Vec<RgbaFrame>, String> {
+/// Decode an animated GIF into RGBA8 frames with proper `DisposalMethod` compositing
+/// and per-frame delay preservation (in milliseconds).
+pub fn decode_animated_gif(bytes: &[u8]) -> Result<(Vec<RgbaFrame>, Vec<u32>), String> {
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
     let mut decoder = opts
@@ -263,12 +286,26 @@ pub fn decode_animated_gif(bytes: &[u8]) -> Result<Vec<RgbaFrame>, String> {
         .map_err(|e| format!("GIF header error: {e}"))?;
     let width = decoder.width() as u32;
     let height = decoder.height() as u32;
+    if width == 0 || height == 0 {
+        return Err("GIF has zero dimensions".into());
+    }
+    let frame_bytes = (width * height * 4) as usize;
+    let mut canvas = vec![0u8; frame_bytes];
     let mut frames = Vec::new();
+    let mut delays_ms = Vec::new();
+    // Cap total decoded memory to ~48 MiB so huge GIFs cannot cause OOM
+    let max_frames = (48 * 1024 * 1024 / frame_bytes.max(1)).clamp(1, 300);
+
     while let Some(frame) = decoder
         .read_next_frame()
         .map_err(|e| format!("GIF frame error: {e}"))?
     {
-        let mut canvas = vec![0u8; (width * height * 4) as usize];
+        let prev_canvas = if frame.dispose == gif::DisposalMethod::Previous {
+            Some(canvas.clone())
+        } else {
+            None
+        };
+
         let fw = frame.width as u32;
         let fh = frame.height as u32;
         let fx = frame.left as u32;
@@ -280,26 +317,137 @@ pub fn decode_animated_gif(bytes: &[u8]) -> Result<Vec<RgbaFrame>, String> {
                 if dst_x < width && dst_y < height {
                     let src = ((y * fw + x) * 4) as usize;
                     let dst = ((dst_y * width + dst_x) * 4) as usize;
-                    if src + 4 <= frame.buffer.len() {
+                    if src + 4 <= frame.buffer.len() && frame.buffer[src + 3] != 0 {
                         canvas[dst..dst + 4].copy_from_slice(&frame.buffer[src..src + 4]);
                     }
                 }
             }
         }
+
+        let delay = if frame.delay < 2 {
+            100u32
+        } else {
+            (frame.delay as u32) * 10
+        };
         frames.push(RgbaFrame {
             width,
             height,
-            pixels: canvas,
+            pixels: canvas.clone(),
             decode_ms: 0.2,
         });
-        if frames.len() >= 180 {
+        delays_ms.push(delay);
+
+        // Apply disposal method to prepare canvas for next frame
+        match frame.dispose {
+            gif::DisposalMethod::Background => {
+                for y in 0..fh {
+                    for x in 0..fw {
+                        let dst_x = fx + x;
+                        let dst_y = fy + y;
+                        if dst_x < width && dst_y < height {
+                            let dst = ((dst_y * width + dst_x) * 4) as usize;
+                            canvas[dst..dst + 4].copy_from_slice(&[0, 0, 0, 0]);
+                        }
+                    }
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if let Some(prev) = prev_canvas {
+                    canvas = prev;
+                }
+            }
+            gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
+        }
+
+        if frames.len() >= max_frames {
             break;
         }
     }
     if frames.is_empty() {
         return Err("GIF contained no frames".to_string());
     }
-    Ok(frames)
+    Ok((frames, delays_ms))
+}
+
+/// Classify a local file extension into `(MediaKind, format_label)`.
+pub fn classify_extension(ext: &str) -> Option<(MediaKind, &'static str)> {
+    match ext {
+        "pdf" => Some((MediaKind::Pdf, "PDF")),
+        "md" | "markdown" | "txt" => Some((MediaKind::Markdown, "MD")),
+        "gif" => Some((MediaKind::Video, "GIF")),
+        "png" => Some((MediaKind::Image, "PNG")),
+        "jpg" | "jpeg" => Some((MediaKind::Image, "JPEG")),
+        "webp" => Some((MediaKind::Image, "WEBP")),
+        "bmp" => Some((MediaKind::Image, "BMP")),
+        _ => None,
+    }
+}
+
+/// Materialize a `LazyFile` path into a full `MediaPayload` (safe to run on a blocking worker).
+pub fn materialize_file_payload(path: &Path) -> Result<(MediaKind, MediaPayload, usize), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let raw = std::fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
+    let file_size_bytes = raw.len();
+
+    let (kind, payload) = match ext.as_str() {
+        "pdf" => {
+            let bytes = Arc::new(raw);
+            let parsed = parse_pdf_document(bytes)?;
+            let page_count = parsed.pages().len();
+            (
+                MediaKind::Pdf,
+                MediaPayload::Pdf {
+                    parsed,
+                    page_count,
+                },
+            )
+        }
+        "md" | "markdown" | "txt" => {
+            let source = String::from_utf8_lossy(&raw).to_string();
+            let blocks = parse_markdown_blocks(&source);
+            (MediaKind::Markdown, MediaPayload::Markdown { blocks })
+        }
+        "gif" => {
+            let (frames, delays_ms) = decode_animated_gif(&raw)?;
+            if frames.len() > 1 {
+                let avg_ms = (delays_ms.iter().map(|&d| d as f64).sum::<f64>()
+                    / delays_ms.len() as f64)
+                    .max(20.0);
+                (
+                    MediaKind::Video,
+                    MediaPayload::AnimatedGif {
+                        frames: Arc::new(frames),
+                        delays_ms: Arc::new(delays_ms),
+                        fps: (1000.0 / avg_ms).clamp(1.0, 60.0),
+                    },
+                )
+            } else {
+                (
+                    MediaKind::Image,
+                    MediaPayload::Image {
+                        bytes: Arc::new(raw),
+                        format_label: "GIF".into(),
+                    },
+                )
+            }
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
+            // Avoid double full-decode on open; decode lazily on first render.
+            (
+                MediaKind::Image,
+                MediaPayload::Image {
+                    bytes: Arc::new(raw),
+                    format_label: ext.to_ascii_uppercase(),
+                },
+            )
+        }
+        _ => return Err(format!("Unsupported extension '.{ext}'")),
+    };
+    Ok((kind, payload, file_size_bytes))
 }
 
 /// Media library + byte-budgeted LRU frame cache.
@@ -312,7 +460,8 @@ pub struct MediaEngine {
 impl MediaEngine {
     pub fn with_sample_library() -> Self {
         let pdf_bytes = Arc::new(generate_sample_pdf_bytes());
-        let pdf_pages = pdf_page_count(pdf_bytes.clone()).unwrap_or(1);
+        let pdf_parsed = parse_pdf_document(pdf_bytes.clone()).expect("sample pdf must parse");
+        let pdf_pages = pdf_parsed.pages().len();
 
         let img_bytes = Arc::new(generate_sample_image_png(1280, 720));
         let md_source = generate_sample_markdown();
@@ -324,8 +473,9 @@ impl MediaEngine {
                 title: "Phase8_Spec.pdf".into(),
                 kind: MediaKind::Pdf,
                 file_size_bytes: pdf_bytes.len(),
+                source_path: None,
                 payload: MediaPayload::Pdf {
-                    bytes: pdf_bytes,
+                    parsed: pdf_parsed,
                     page_count: pdf_pages,
                 },
             },
@@ -334,6 +484,7 @@ impl MediaEngine {
                 title: "Calibration_1280x720.png".into(),
                 kind: MediaKind::Image,
                 file_size_bytes: img_bytes.len(),
+                source_path: None,
                 payload: MediaPayload::Image {
                     bytes: img_bytes,
                     format_label: "PNG (RGBA8)".into(),
@@ -344,6 +495,7 @@ impl MediaEngine {
                 title: "OmniViewer_Guide.md".into(),
                 kind: MediaKind::Markdown,
                 file_size_bytes: md_source.len(),
+                source_path: None,
                 payload: MediaPayload::Markdown {
                     blocks: md_blocks,
                 },
@@ -353,6 +505,7 @@ impl MediaEngine {
                 title: "Motion_Test_30fps.clip".into(),
                 kind: MediaKind::Video,
                 file_size_bytes: 640 * 360 * 4 * 60,
+                source_path: None,
                 payload: MediaPayload::ProceduralVideo {
                     width: 640,
                     height: 360,
@@ -370,83 +523,98 @@ impl MediaEngine {
         }
     }
 
-    /// Open a local file (`.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.md`) and add it to the library.
+    /// Open a local file and add it to the library without redundant upfront image decoding.
     pub fn open_local_file(&mut self, path: &Path) -> Result<usize, String> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
         let title = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Untitled")
             .to_string();
-        let raw = std::fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
-        let file_size_bytes = raw.len();
+        let (kind, payload, file_size_bytes) = materialize_file_payload(path)?;
         let id = format!("file-{}-{}", self.entries.len(), title);
-
-        let (kind, payload) = match ext.as_str() {
-            "pdf" => {
-                let bytes = Arc::new(raw);
-                let page_count = pdf_page_count(bytes.clone())?;
-                (
-                    MediaKind::Pdf,
-                    MediaPayload::Pdf { bytes, page_count },
-                )
-            }
-            "md" | "markdown" | "txt" => {
-                let source = String::from_utf8_lossy(&raw).to_string();
-                let blocks = parse_markdown_blocks(&source);
-                (
-                    MediaKind::Markdown,
-                    MediaPayload::Markdown { blocks },
-                )
-            }
-            "gif" => {
-                let frames = decode_animated_gif(&raw)?;
-                if frames.len() > 1 {
-                    (
-                        MediaKind::Video,
-                        MediaPayload::AnimatedGif {
-                            frames: Arc::new(frames),
-                            fps: 15.0,
-                        },
-                    )
-                } else {
-                    (
-                        MediaKind::Image,
-                        MediaPayload::Image {
-                            bytes: Arc::new(raw),
-                            format_label: "GIF".into(),
-                        },
-                    )
-                }
-            }
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
-                // Validate decode upfront so corrupt files report clearly.
-                let _ = decode_image_bytes(&raw)?;
-                (
-                    MediaKind::Image,
-                    MediaPayload::Image {
-                        bytes: Arc::new(raw),
-                        format_label: ext.to_ascii_uppercase(),
-                    },
-                )
-            }
-            _ => {
-                return Err(format!("Unsupported extension '.{ext}'"));
-            }
-        };
 
         self.entries.push(MediaEntry {
             id,
             title,
             kind,
             file_size_bytes,
+            source_path: Some(path.to_path_buf()),
             payload,
         });
         Ok(self.entries.len() - 1)
+    }
+
+    /// Lazily index all supported media files inside `dir` using metadata only (O(N) stat, zero file reads).
+    pub fn open_local_folder(&mut self, dir: &Path) -> Result<Vec<usize>, String> {
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("Folder read failed: {e}"))?;
+        let mut found: Vec<(String, PathBuf, MediaKind, &'static str, usize)> = Vec::new();
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let Some((kind, fmt_lbl)) = classify_extension(&ext) else {
+                continue;
+            };
+            let size = entry.metadata().ok().map(|m| m.len() as usize).unwrap_or(0);
+            found.push((name.to_string(), path, kind, fmt_lbl, size));
+        }
+        if found.is_empty() {
+            return Err("No supported media files found in folder".into());
+        }
+        found.sort_by_key(|a| a.0.to_lowercase());
+
+        let mut added_indices = Vec::with_capacity(found.len());
+        for (title, path, kind, fmt_lbl, file_size_bytes) in found {
+            if let Some(existing_idx) = self
+                .entries
+                .iter()
+                .position(|e| e.source_path.as_deref() == Some(path.as_path()))
+            {
+                added_indices.push(existing_idx);
+                continue;
+            }
+            let id = format!("lazy-{}-{}", self.entries.len(), title);
+            self.entries.push(MediaEntry {
+                id,
+                title,
+                kind,
+                file_size_bytes,
+                source_path: Some(path.clone()),
+                payload: MediaPayload::LazyFile {
+                    path,
+                    format_label: fmt_lbl.into(),
+                },
+            });
+            added_indices.push(self.entries.len() - 1);
+        }
+        Ok(added_indices)
+    }
+
+    /// Materialize a `LazyFile` entry in place on demand.
+    pub fn ensure_materialized(&mut self, entry_idx: usize) -> Result<(), String> {
+        let lazy_path = match self.entries.get(entry_idx).map(|e| &e.payload) {
+            Some(MediaPayload::LazyFile { path, .. }) => path.clone(),
+            _ => return Ok(()),
+        };
+        let (kind, payload, size) = materialize_file_payload(&lazy_path)?;
+        if let Some(entry) = self.entries.get_mut(entry_idx) {
+            entry.kind = kind;
+            entry.payload = payload;
+            entry.file_size_bytes = size;
+        }
+        Ok(())
     }
 
     /// Resolve a frame (PDF page, Image, or Video frame) synchronously via the byte-budget LRU cache.
@@ -457,13 +625,14 @@ impl MediaEngine {
         scale: f32,
         rotation_deg: u16,
     ) -> Result<(RgbaFrame, bool), String> {
+        self.ensure_materialized(entry_idx)?;
         let entry = self
             .entries
             .get(entry_idx)
             .ok_or_else(|| "Invalid entry index".to_string())?
             .clone();
 
-        let scale_pct = ((scale * 100.0).round() as u16).clamp(25, 300);
+        let scale_pct = ((scale * 100.0).round() as u16).clamp(25, 400);
         let key = FrameCacheKey {
             doc_id: entry.id.clone(),
             index: page_or_frame,
@@ -494,7 +663,17 @@ pub fn render_entry_uncached(
     rotation_deg: u16,
 ) -> Result<RgbaFrame, String> {
     let base = match &entry.payload {
-        MediaPayload::Pdf { bytes, .. } => rasterize_pdf_page(bytes.clone(), page_or_frame, scale)?,
+        MediaPayload::LazyFile { path, .. } => {
+            let (_, payload, _) = materialize_file_payload(path)?;
+            let tmp_entry = MediaEntry {
+                payload,
+                ..entry.clone()
+            };
+            return render_entry_uncached(&tmp_entry, page_or_frame, scale, rotation_deg);
+        }
+        MediaPayload::Pdf { parsed, .. } => {
+            rasterize_pdf_page_from_parsed(parsed, page_or_frame, scale)?
+        }
         MediaPayload::Image { bytes, .. } => decode_image_bytes(bytes)?,
         MediaPayload::ProceduralVideo {
             width,

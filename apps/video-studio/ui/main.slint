@@ -105,27 +105,46 @@ export component VideoStudioWindow inherits Window {
     in-out property <string> total-timecode: "00:13.00";
     in-out property <string> speed-label: "1.0x";
     in-out property <float> px-per-sec: 64.0;
+    in-out property <float> scroll-x-sec: 0.0;
+    in-out property <float> total-duration-sec: 13.0;
+    out property <length> timeline-lane-width: ruler-area.width;
     in-out property <bool> snap-enabled: true;
+    in-out property <bool> snap-guide-visible: false;
+    in-out property <length> snap-guide-x: 0px;
+    in-out property <bool> hover-edge-resize: false;
+    in-out property <bool> hover-clip-move: false;
     in-out property <length> playhead-x: 102px;
+    property <bool> shift-held: false;
+    property <bool> ctrl-held: false;
 
     // Selected clip inspector
     in-out property <int> selected-clip-id: -1;
+    in-out property <string> sel-clip-track-kind: "video"; // "video" | "overlay" | "audio" | ""
     in-out property <string> sel-clip-label: "No clip selected";
     in-out property <string> sel-clip-timing: "";
     in-out property <string> sel-clip-overlay-text: "";
     in-out property <int> sel-transition-idx: 0;
+    in-out property <float> sel-transition-dur: 0.5;
     in-out property <int> sel-grade-preset-idx: 0;
     in-out property <float> sel-brightness: 0.0;
     in-out property <float> sel-contrast: 1.0;
     in-out property <float> sel-saturation: 1.0;
     in-out property <float> sel-temperature: 0.0;
     in-out property <float> sel-vignette: 0.0;
+    in-out property <float> sel-opacity: 1.0;
+    in-out property <float> sel-volume: 0.8;
+    property <bool> title-edit-focused: false;
 
-    // Background export state
+    // Background export & settings dialog state
     in-out property <bool> rendering: false;
     in-out property <float> render-progress: 0.0;
     in-out property <string> render-status-text: "";
     in-out property <string> ffmpeg-status-text: "";
+    in-out property <bool> ffmpeg-available: false;
+    in-out property <bool> export-dialog-open: false;
+    in-out property <string> export-format: "gif"; // "mp4" | "gif" | "png" | "wav"
+    in-out property <int> export-res-idx: 1; // 0:480x270, 1:640x360, 2:1280x720, 3:1920x1080
+    in-out property <int> export-fps: 15;
 
     // Models
     in property <[MediaBinItem]> media-bin: [];
@@ -163,10 +182,14 @@ export component VideoStudioWindow inherits Window {
     callback cycle-speed();
     callback toggle-loop();
     callback set-zoom(float);
+    callback scroll-timeline-sec(float);
+    callback zoom-timeline-at(float, length);
     callback toggle-snap();
     callback select-clip(int);
     callback move-clip-px(int, length);
     callback timeline-lane-pointer-down(int, length);
+    callback timeline-lane-middle-down(length);
+    callback timeline-lane-hover(int, length);
     callback timeline-lane-pointer-move(length);
     callback timeline-lane-pointer-up();
     callback trim-clip-left(int, float);
@@ -174,12 +197,17 @@ export component VideoStudioWindow inherits Window {
     callback split-at-playhead();
     callback duplicate-selected();
     callback delete-selected();
+    callback ripple-delete-selected-clip();
     callback toggle-track-mute(int);
     callback toggle-track-lock(int);
     callback set-transition(int);
+    callback update-transition-dur(float);
     callback set-grade-preset(int);
     callback update-grade(float, float, float, float, float);
+    callback update-clip-opacity(float);
+    callback update-clip-volume(float);
     callback update-overlay-text(string);
+    callback start-configured-export(string, int, int);
     callback export-gif();
     callback export-png-seq();
     callback export-wav();
@@ -197,6 +225,8 @@ export component VideoStudioWindow inherits Window {
         height: 100%;
 
         capture-key-pressed(ev) => {
+            root.shift-held = ev.modifiers.shift;
+            root.ctrl-held = ev.modifiers.control;
             if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
                 if root.command-palette-open {
                     root.close-palette();
@@ -206,6 +236,11 @@ export component VideoStudioWindow inherits Window {
                 return accept;
             }
             if ev.text == Key.Escape {
+                if root.export-dialog-open {
+                    root.export-dialog-open = false;
+                    root-scope.focus();
+                    return accept;
+                }
                 if root.command-palette-open {
                     root.close-palette();
                     return accept;
@@ -225,7 +260,7 @@ export component VideoStudioWindow inherits Window {
                     return accept;
                 }
             }
-            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            if !root.export-dialog-open && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open && !root.title-edit-focused {
                 if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
                     root.redo();
                     return accept;
@@ -242,8 +277,14 @@ export component VideoStudioWindow inherits Window {
             reject
         }
 
+        key-released(ev) => {
+            root.shift-held = ev.modifiers.shift;
+            root.ctrl-held = ev.modifiers.control;
+            reject
+        }
+
         key-pressed(ev) => {
-            if !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            if !root.export-dialog-open && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
                 if ev.text == "?" { root.open-shortcuts(); return accept; }
                 if ev.text == " " { root.toggle-play(); return accept; }
                 if ev.text == Key.LeftArrow { root.step-back(); return accept; }
@@ -253,7 +294,11 @@ export component VideoStudioWindow inherits Window {
                     return accept;
                 }
                 if ev.text == Key.Delete || ev.text == Key.Backspace {
-                    root.delete-selected();
+                    if ev.modifiers.shift {
+                        root.ripple-delete-selected-clip();
+                    } else {
+                        root.delete-selected();
+                    }
                     return accept;
                 }
             }
@@ -305,23 +350,30 @@ export component VideoStudioWindow inherits Window {
 
                     Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
 
-                    // Export buttons
+                    // Export buttons (Export... modal + quick export shortcuts)
                     Rectangle {
-                        width: 86px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 78px; height: 28px; y: 10px; border-radius: 6px;
+                        background: #059669;
+                        opacity: root.rendering ? 0.45 : 1.0;
+                        Text { text: @tr("Export..."); color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { enabled: !root.rendering; mouse-cursor: pointer; clicked => { root.export-dialog-open = true; } }
+                    }
+                    Rectangle {
+                        width: 76px; height: 28px; y: 10px; border-radius: 6px;
                         background: UiTokens.accent;
                         opacity: root.rendering ? 0.45 : 1.0;
                         Text { text: @tr("Export GIF"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { enabled: !root.rendering; mouse-cursor: pointer; clicked => { root.export-gif(); } }
                     }
                     Rectangle {
-                        width: 88px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 78px; height: 28px; y: 10px; border-radius: 6px;
                         background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                         opacity: root.rendering ? 0.45 : 1.0;
                         Text { text: @tr("Export PNGs"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { enabled: !root.rendering; mouse-cursor: pointer; clicked => { root.export-png-seq(); } }
                     }
                     Rectangle {
-                        width: 84px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 76px; height: 28px; y: 10px; border-radius: 6px;
                         background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                         opacity: root.rendering ? 0.45 : 1.0;
                         Text { text: @tr("Export WAV"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
@@ -567,103 +619,154 @@ export component VideoStudioWindow inherits Window {
                             Text { text: root.sel-clip-label; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; overflow: elide; }
                             Text { text: root.sel-clip-timing; color: UiTokens.text-muted; font-size: 10px; }
 
-                            // Transition selector
-                            Text { text: "Transition In"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                for tr_opt[idx] in ["None", "Fade", "WipeL", "WipeU", "Dip"]: Rectangle {
-                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
-                                    background: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.bg-surface-alt;
-                                    border-width: 1px; border-color: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.border-subtle;
-                                    Text {
-                                        text: tr_opt;
-                                        color: root.sel-transition-idx == idx ? UiTokens.accent-fg : UiTokens.text-secondary;
-                                        font-size: 9px; font-weight: 700;
-                                        horizontal-alignment: center; vertical-alignment: center;
+                            // Transition selector (Video & Overlay)
+                            if root.sel-clip-track-kind == "video" || root.sel-clip-track-kind == "overlay": VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Transition In"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for tr_opt[idx] in ["None", "Fade", "WipeL", "WipeU", "Dip"]: Rectangle {
+                                        horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                        background: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.bg-surface-alt;
+                                        border-width: 1px; border-color: root.sel-transition-idx == idx ? UiTokens.accent : UiTokens.border-subtle;
+                                        Text {
+                                            text: tr_opt;
+                                            color: root.sel-transition-idx == idx ? UiTokens.accent-fg : UiTokens.text-secondary;
+                                            font-size: 9px; font-weight: 700;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.set-transition(idx); } }
                                     }
-                                    TouchArea { clicked => { root.set-transition(idx); } }
+                                }
+                                Text { text: "Transition Dur: " + (Math.round(root.sel-transition-dur * 10) / 10) + "s"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.0; maximum: 2.0; value <=> root.sel-transition-dur;
+                                    changed(v) => { root.update-transition-dur(v); }
                                 }
                             }
 
-                            // Color Grade Presets
-                            Text { text: "Color Grade Preset"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
-                            HorizontalLayout {
+                            // Opacity (Video & Overlay)
+                            if root.sel-clip-track-kind == "video" || root.sel-clip-track-kind == "overlay": VerticalLayout {
                                 spacing: 4px;
-                                for pr_opt[idx] in ["Neutral", "Cinema", "Noir", "Warm", "Film"]: Rectangle {
-                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
-                                    background: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.bg-surface-alt;
-                                    border-width: 1px; border-color: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.border-subtle;
-                                    Text {
-                                        text: pr_opt;
-                                        color: root.sel-grade-preset-idx == idx ? #ffffff : UiTokens.text-secondary;
-                                        font-size: 9px; font-weight: 700;
-                                        horizontal-alignment: center; vertical-alignment: center;
-                                    }
-                                    TouchArea { clicked => { root.set-grade-preset(idx); } }
+                                Text { text: "Opacity: " + Math.round(root.sel-opacity * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.0; maximum: 1.0; value <=> root.sel-opacity;
+                                    changed(v) => { root.update-clip-opacity(v); }
                                 }
                             }
 
-                            // Sliders
-                            Text { text: "Brightness: " + Math.round(root.sel-brightness * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
-                            Slider {
-                                enabled: root.selected-clip-id >= 0;
-                                minimum: -0.5; maximum: 0.5; value <=> root.sel-brightness;
-                                changed(v) => { root.update-grade(v, root.sel-contrast, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                            // Color Grade Presets & Sliders (Video only)
+                            if root.sel-clip-track-kind == "video": VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Color Grade Preset"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for pr_opt[idx] in ["Neutral", "Cinema", "Noir", "Warm", "Film"]: Rectangle {
+                                        horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                        background: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.bg-surface-alt;
+                                        border-width: 1px; border-color: root.sel-grade-preset-idx == idx ? #7c3aed : UiTokens.border-subtle;
+                                        Text {
+                                            text: pr_opt;
+                                            color: root.sel-grade-preset-idx == idx ? #ffffff : UiTokens.text-secondary;
+                                            font-size: 9px; font-weight: 700;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.set-grade-preset(idx); } }
+                                    }
+                                }
+
+                                Text { text: "Brightness: " + Math.round(root.sel-brightness * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: -0.5; maximum: 0.5; value <=> root.sel-brightness;
+                                    changed(v) => { root.update-grade(v, root.sel-contrast, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                                }
+
+                                Text { text: "Contrast: " + Math.round(root.sel-contrast * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.5; maximum: 2.0; value <=> root.sel-contrast;
+                                    changed(v) => { root.update-grade(root.sel-brightness, v, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                                }
+
+                                Text { text: "Saturation: " + Math.round(root.sel-saturation * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.0; maximum: 2.0; value <=> root.sel-saturation;
+                                    changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, v, root.sel-temperature, root.sel-vignette); }
+                                }
+
+                                Text { text: "Temperature: " + Math.round(root.sel-temperature * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: -1.0; maximum: 1.0; value <=> root.sel-temperature;
+                                    changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, root.sel-saturation, v, root.sel-vignette); }
+                                }
+
+                                Text { text: "Vignette: " + Math.round(root.sel-vignette * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.0; maximum: 1.0; value <=> root.sel-vignette;
+                                    changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, root.sel-saturation, root.sel-temperature, v); }
+                                }
                             }
 
-                            Text { text: "Contrast: " + Math.round(root.sel-contrast * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
-                            Slider {
-                                enabled: root.selected-clip-id >= 0;
-                                minimum: 0.5; maximum: 2.0; value <=> root.sel-contrast;
-                                changed(v) => { root.update-grade(root.sel-brightness, v, root.sel-saturation, root.sel-temperature, root.sel-vignette); }
+                            // Title text editor (Overlay only, with IME-safe focus tracking)
+                            if root.sel-clip-track-kind == "overlay": VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Overlay Title Text (Japanese OK)"; color: UiTokens.text-secondary; font-size: 10px; font-weight: 600; }
+                                title-edit := LineEdit {
+                                    enabled: root.selected-clip-id >= 0;
+                                    text <=> root.sel-clip-overlay-text;
+                                    placeholder-text: "タイトルテロップを入力...";
+                                    changed has-focus => { root.title-edit-focused = self.has-focus; }
+                                    edited(t) => { root.update-overlay-text(t); }
+                                }
                             }
 
-                            Text { text: "Saturation: " + Math.round(root.sel-saturation * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
-                            Slider {
-                                enabled: root.selected-clip-id >= 0;
-                                minimum: 0.0; maximum: 2.0; value <=> root.sel-saturation;
-                                changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, v, root.sel-temperature, root.sel-vignette); }
+                            // Audio volume (Audio only)
+                            if root.sel-clip-track-kind == "audio": VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Audio Volume: " + Math.round(root.sel-volume * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; font-weight: 600; }
+                                Slider {
+                                    enabled: root.selected-clip-id >= 0;
+                                    minimum: 0.0; maximum: 2.0; value <=> root.sel-volume;
+                                    changed(v) => { root.update-clip-volume(v); }
+                                }
                             }
 
-                            Text { text: "Temperature: " + Math.round(root.sel-temperature * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
-                            Slider {
-                                enabled: root.selected-clip-id >= 0;
-                                minimum: -1.0; maximum: 1.0; value <=> root.sel-temperature;
-                                changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, root.sel-saturation, v, root.sel-vignette); }
-                            }
-
-                            Text { text: "Vignette: " + Math.round(root.sel-vignette * 100) + "%"; color: UiTokens.text-secondary; font-size: 10px; }
-                            Slider {
-                                enabled: root.selected-clip-id >= 0;
-                                minimum: 0.0; maximum: 1.0; value <=> root.sel-vignette;
-                                changed(v) => { root.update-grade(root.sel-brightness, root.sel-contrast, root.sel-saturation, root.sel-temperature, v); }
-                            }
-
-                            // Title text editor
-                            Text { text: "Overlay Title Text"; color: UiTokens.text-secondary; font-size: 10px; }
-                            LineEdit {
-                                enabled: root.selected-clip-id >= 0;
-                                text <=> root.sel-clip-overlay-text;
-                                placeholder-text: "Title lower-third text...";
-                                edited(t) => { root.update-overlay-text(t); }
-                            }
-
-                            // Fine trim controls
+                            // Fine trim controls (both shorten & extend)
                             HorizontalLayout {
                                 spacing: 4px;
                                 Rectangle {
                                     horizontal-stretch: 1; height: 24px; border-radius: 4px;
                                     background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                                     opacity: root.selected-clip-id >= 0 ? 1.0 : 0.45;
-                                    Text { text: "Trim L +0.5s"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                    Text { text: "L -0.5s"; color: UiTokens.text-primary; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { enabled: root.selected-clip-id >= 0; mouse-cursor: pointer; clicked => { root.trim-clip-left(root.selected-clip-id, -0.5); } }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                    opacity: root.selected-clip-id >= 0 ? 1.0 : 0.45;
+                                    Text { text: "L +0.5s"; color: UiTokens.text-primary; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
                                     TouchArea { enabled: root.selected-clip-id >= 0; mouse-cursor: pointer; clicked => { root.trim-clip-left(root.selected-clip-id, 0.5); } }
                                 }
                                 Rectangle {
                                     horizontal-stretch: 1; height: 24px; border-radius: 4px;
                                     background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
                                     opacity: root.selected-clip-id >= 0 ? 1.0 : 0.45;
-                                    Text { text: "Trim R -0.5s"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                                    Text { text: "R -0.5s"; color: UiTokens.text-primary; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
                                     TouchArea { enabled: root.selected-clip-id >= 0; mouse-cursor: pointer; clicked => { root.trim-clip-right(root.selected-clip-id, -0.5); } }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 24px; border-radius: 4px;
+                                    background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                                    opacity: root.selected-clip-id >= 0 ? 1.0 : 0.45;
+                                    Text { text: "R +0.5s"; color: UiTokens.text-primary; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { enabled: root.selected-clip-id >= 0; mouse-cursor: pointer; clicked => { root.trim-clip-right(root.selected-clip-id, 0.5); } }
                                 }
                             }
                         }
@@ -716,7 +819,13 @@ export component VideoStudioWindow inherits Window {
                                 width: 62px; height: 24px; y: 6px; border-radius: 4px;
                                 background: UiTokens.badge-error-bg; border-width: 1px; border-color: UiTokens.badge-error-fg;
                                 Text { text: @tr("Delete"); color: UiTokens.badge-error-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                TouchArea { clicked => { root.delete-selected(); } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.delete-selected(); } }
+                            }
+                            Rectangle {
+                                width: 78px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.badge-error-fg;
+                                Text { text: "Ripple Del"; color: UiTokens.badge-error-fg; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.ripple-delete-selected-clip(); } }
                             }
                             Rectangle {
                                 width: 68px; height: 24px; y: 6px; border-radius: 4px;
@@ -791,14 +900,34 @@ export component VideoStudioWindow inherits Window {
                                             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
                                                 root-scope.focus();
                                                 root.seek-time-px(self.mouse-x);
+                                            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.middle {
+                                                root-scope.focus();
+                                                root.timeline-lane-middle-down(self.mouse-x);
                                             } else if ev.kind == PointerEventKind.move && self.pressed {
                                                 root.seek-time-px(self.mouse-x);
+                                            } else if ev.kind == PointerEventKind.cancel || ev.kind == PointerEventKind.up {
+                                                root.timeline-lane-pointer-up();
                                             }
                                         }
                                         moved => {
                                             if self.pressed {
                                                 root.seek-time-px(self.mouse-x);
                                             }
+                                        }
+                                        scroll-event(ev) => {
+                                            if root.ctrl-held && ev.delta-y != 0px {
+                                                root.zoom-timeline-at(ev.delta-y / 1px, self.mouse-x);
+                                                return accept;
+                                            }
+                                            if ev.delta-x != 0px {
+                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-x / 1px) / Math.max(1.0, root.px-per-sec));
+                                                return accept;
+                                            }
+                                            if root.shift-held && ev.delta-y != 0px {
+                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-y / 1px) / Math.max(1.0, root.px-per-sec));
+                                                return accept;
+                                            }
+                                            reject
                                         }
                                     }
                                 }
@@ -898,17 +1027,23 @@ export component VideoStudioWindow inherits Window {
                                     // Stationary lane-level TouchArea: immune to clip model updates & local-coord oscillation
                                     lane-ta := TouchArea {
                                         width: 100%; height: 100%;
-                                        mouse-cursor: tr.locked ? not-allowed : (self.pressed ? grabbing : pointer);
+                                        mouse-cursor: tr.locked ? not-allowed
+                                            : (self.pressed ? grabbing
+                                            : (root.hover-edge-resize ? ew-resize
+                                            : (root.hover-clip-move ? grab : pointer)));
                                         accessible-role: groupbox;
                                         accessible-label: "Track Lane " + tr.name;
                                         pointer-event(ev) => {
                                             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
                                                 root-scope.focus();
                                                 root.timeline-lane-pointer-down(tr.track-id, self.mouse-x);
+                                            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.middle {
+                                                root-scope.focus();
+                                                root.timeline-lane-middle-down(self.mouse-x);
                                             } else if ev.kind == PointerEventKind.move && self.pressed {
                                                 root.timeline-lane-pointer-move(self.mouse-x);
                                             } else if ev.kind == PointerEventKind.cancel
-                                                || (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left)
+                                                || (ev.kind == PointerEventKind.up && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.middle))
                                             {
                                                 root.timeline-lane-pointer-up();
                                             }
@@ -916,20 +1051,116 @@ export component VideoStudioWindow inherits Window {
                                         moved => {
                                             if self.pressed {
                                                 root.timeline-lane-pointer-move(self.mouse-x);
+                                            } else {
+                                                root.timeline-lane-hover(tr.track-id, self.mouse-x);
                                             }
+                                        }
+                                        scroll-event(ev) => {
+                                            if root.ctrl-held && ev.delta-y != 0px {
+                                                root.zoom-timeline-at(ev.delta-y / 1px, self.mouse-x);
+                                                return accept;
+                                            }
+                                            if ev.delta-x != 0px {
+                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-x / 1px) / Math.max(1.0, root.px-per-sec));
+                                                return accept;
+                                            }
+                                            if root.shift-held && ev.delta-y != 0px {
+                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-y / 1px) / Math.max(1.0, root.px-per-sec));
+                                                return accept;
+                                            }
+                                            reject
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Vertical Red Playhead Line across Ruler + All Tracks
-                        Rectangle {
+                        // Vertical Snap Guide Line (yellow/cyan) across all tracks during drag/trim
+                        if root.snap-guide-visible && root.snap-guide-x >= 0px && root.snap-guide-x <= ruler-area.width: Rectangle {
+                            x: 128px + root.snap-guide-x;
+                            y: 0px;
+                            width: 1.5px;
+                            height: parent.height;
+                            background: #facc15;
+                        }
+
+                        // Vertical Red Playhead Line across Ruler + All Tracks (clipped to lane region)
+                        if root.playhead-x >= 0px && root.playhead-x <= ruler-area.width: Rectangle {
                             x: 128px + root.playhead-x;
                             y: 0px;
                             width: 2px;
                             height: parent.height;
                             background: #ef4444;
+                        }
+                    }
+
+                    // Draggable Timeline Horizontal Scrollbar
+                    Rectangle {
+                        height: 18px;
+                        background: UiTokens.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: UiTokens.border-subtle;
+
+                        HorizontalLayout {
+                            spacing: 0px;
+                            Rectangle {
+                                width: 128px;
+                                background: UiTokens.bg-surface;
+                                Text {
+                                    text: "Scroll: " + (Math.round(root.scroll-x-sec * 10) / 10) + "s";
+                                    color: UiTokens.text-muted;
+                                    font-size: 9px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            tl-hscroll := Rectangle {
+                                horizontal-stretch: 1;
+                                background: UiTokens.bg-surface-alt;
+                                property <float> view-sec: Math.max(1.0, (ruler-area.width / 1px) / Math.max(1.0, root.px-per-sec));
+                                property <float> span-sec: Math.max(self.view-sec, root.total-duration-sec + 6.0);
+                                property <float> max-scroll-sec: Math.max(0.0, self.span-sec - self.view-sec);
+                                property <float> vis-ratio: Math.clamp(self.view-sec / self.span-sec, 0.1, 1.0);
+                                property <length> thumb-w: Math.max(36px, self.width * self.vis-ratio);
+                                property <length> track-range: Math.max(1px, self.width - self.thumb-w);
+                                property <float> pos-ratio: self.max-scroll-sec > 0.01 ? Math.clamp(root.scroll-x-sec / self.max-scroll-sec, 0.0, 1.0) : 0.0;
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if tl-hscroll.max-scroll-sec > 0.01 {
+                                            let r = Math.clamp((self.mouse-x - tl-hscroll.thumb-w / 2) / tl-hscroll.track-range, 0.0, 1.0);
+                                            root.scroll-timeline-sec(tl-hscroll.max-scroll-sec * r);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    x: tl-hscroll.track-range * tl-hscroll.pos-ratio;
+                                    y: 3px;
+                                    width: tl-hscroll.thumb-w;
+                                    height: parent.height - 6px;
+                                    border-radius: 5px;
+                                    background: tl-thumb-ta.pressed ? UiTokens.accent : (tl-thumb-ta.has-hover ? UiTokens.text-secondary : UiTokens.border);
+                                    property <float> start-scroll-sec: 0.0;
+                                    property <length> start-mouse-x: 0px;
+                                    tl-thumb-ta := TouchArea {
+                                        mouse-cursor: grab;
+                                        pointer-event(ev) => {
+                                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                parent.start-scroll-sec = root.scroll-x-sec;
+                                                parent.start-mouse-x = self.mouse-x;
+                                            }
+                                        }
+                                        moved => {
+                                            if self.pressed && tl-hscroll.max-scroll-sec > 0.01 {
+                                                let dr = (self.mouse-x - parent.start-mouse-x) / tl-hscroll.track-range;
+                                                root.scroll-timeline-sec(Math.clamp(parent.start-scroll-sec + tl-hscroll.max-scroll-sec * dr, 0.0, tl-hscroll.max-scroll-sec));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -986,6 +1217,108 @@ export component VideoStudioWindow inherits Window {
             cancel-label: "キャンセル";
             confirmed => { root.close-confirm-discard(); }
             cancelled => { root.close-confirm-cancel(); }
+        }
+    }
+
+    // Export Settings Modal Dialog
+    if root.export-dialog-open: Rectangle {
+        width: 100%; height: 100%; background: UiTokens.scrim;
+        TouchArea { clicked => { root.export-dialog-open = false; root-scope.focus(); } }
+
+        Rectangle {
+            width: 440px; height: 320px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: UiTokens.bg-elevated;
+            border-radius: UiTokens.radius-lg;
+            border-width: 1px; border-color: UiTokens.border;
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 18px; spacing: 12px;
+                Text { text: "Export Settings"; color: UiTokens.text-primary; font-size: 15px; font-weight: 700; }
+
+                Text { text: "Format"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for fmt in [
+                        { id: "mp4", lbl: "MP4 (H.264)" },
+                        { id: "gif", lbl: "Animated GIF" },
+                        { id: "png", lbl: "PNG Seq" },
+                        { id: "wav", lbl: "WAV Audio" },
+                    ]: Rectangle {
+                        horizontal-stretch: 1; height: 28px; border-radius: 5px;
+                        opacity: (fmt.id == "mp4" && !root.ffmpeg-available) ? 0.4 : 1.0;
+                        background: root.export-format == fmt.id ? UiTokens.accent : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: root.export-format == fmt.id ? UiTokens.accent : UiTokens.border;
+                        Text {
+                            text: fmt.lbl;
+                            color: root.export-format == fmt.id ? UiTokens.accent-fg : UiTokens.text-primary;
+                            font-size: 10px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea {
+                            enabled: !(fmt.id == "mp4" && !root.ffmpeg-available);
+                            mouse-cursor: pointer;
+                            clicked => { root.export-format = fmt.id; }
+                        }
+                    }
+                }
+
+                if !root.ffmpeg-available: Text {
+                    text: "Note: ffmpeg not found on PATH — MP4 export is disabled.";
+                    color: UiTokens.badge-warn-fg;
+                    font-size: 10px;
+                }
+
+                Text { text: "Resolution"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for res[idx] in ["480x270", "640x360", "1280x720", "1920x1080"]: Rectangle {
+                        horizontal-stretch: 1; height: 26px; border-radius: 5px;
+                        background: root.export-res-idx == idx ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: root.export-res-idx == idx ? UiTokens.accent : UiTokens.border;
+                        Text { text: res; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.export-res-idx = idx; } }
+                    }
+                }
+
+                Text { text: "Frame Rate (FPS)"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for fps_v in [12, 15, 24, 30]: Rectangle {
+                        horizontal-stretch: 1; height: 26px; border-radius: 5px;
+                        background: root.export-fps == fps_v ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: root.export-fps == fps_v ? UiTokens.accent : UiTokens.border;
+                        Text { text: fps_v + " fps"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.export-fps = fps_v; } }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    Rectangle {
+                        width: 78px; height: 30px; border-radius: 6px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Cancel"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.export-dialog-open = false; root-scope.focus(); } }
+                    }
+                    Rectangle {
+                        width: 112px; height: 30px; border-radius: 6px;
+                        background: #059669;
+                        Text { text: "Start Export"; color: #ffffff; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.export-dialog-open = false;
+                                root.start-configured-export(root.export-format, root.export-res-idx, root.export-fps);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
