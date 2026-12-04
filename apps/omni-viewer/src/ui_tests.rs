@@ -508,3 +508,84 @@ fn media_engine_wave2b_gif_disposal_and_delays() {
         "DisposalMethod::Background must clear previous frame region outside frame 2"
     );
 }
+
+#[test]
+fn ui_wave3b_pdf_outlines_find_continuous_md_copy_gallery_video_volume_and_recents() {
+    let (ui, ctrl, dir, clipboard) = setup_test_ui_with_clipboard("wave3b_omni");
+
+    // 1. Sample PDF exposes 4-chapter outlines & outline click jumps pages
+    assert_eq!(ui.get_active_mode().as_str(), "pdf");
+    assert_eq!(ui.get_outline_items().row_count(), 4);
+    let ch3 = ui.get_outline_items().row_data(2).unwrap();
+    ui.invoke_select_outline_item(ch3.target_index, ch3.target_y_px);
+    tick();
+    assert_eq!(ui.get_current_page(), 2);
+
+    // 2. PDF Ctrl+F search finds matches and jumps across pages
+    ui.invoke_find_query_changed("hayro".into());
+    tick();
+    let status = ui.get_find_status_text().to_string();
+    assert!(
+        status.contains('/'),
+        "PDF search should report match counter like 1/N, got '{status}'"
+    );
+    ui.invoke_find_next();
+    tick();
+    ui.invoke_close_find();
+
+    // 3. PDF Continuous Scroll mode populates 4 page items
+    assert!(!ui.get_pdf_continuous_mode());
+    ui.invoke_toggle_pdf_continuous();
+    tick();
+    assert!(ui.get_pdf_continuous_mode());
+    assert_eq!(ui.get_pdf_continuous_pages().row_count(), 4);
+    ui.invoke_toggle_pdf_continuous();
+
+    // 4. Markdown mode: headings outline, search highlight, and code-block copy
+    ui.invoke_select_media(2);
+    tick();
+    assert_eq!(ui.get_active_mode().as_str(), "markdown");
+    assert!(ui.get_outline_items().row_count() >= 1);
+    let code_idx = (0..ui.get_markdown_blocks().row_count())
+        .find(|&i| ui.get_markdown_blocks().row_data(i).unwrap().kind.as_str() == "code")
+        .expect("sample markdown should include a code block");
+    ui.invoke_copy_code_block(code_idx as i32);
+    assert!(
+        !clipboard.get_text().unwrap_or_default().is_empty(),
+        "Copy button on Markdown code block must copy text to clipboard"
+    );
+    ui.invoke_find_query_changed("Slint".into());
+    tick();
+    assert!(ui.get_find_status_text().as_str().contains('/'));
+    ui.invoke_close_find();
+
+    // 5. 4-column Grid Gallery toggle populates gallery rows
+    ui.invoke_toggle_gallery_view();
+    tick();
+    assert!(ui.get_gallery_view_open());
+    assert!(ui.get_gallery_rows().row_count() >= 1);
+    ui.invoke_toggle_gallery_view();
+
+    // 6. Video volume & mute controls
+    ui.invoke_select_media(3);
+    tick();
+    assert_eq!(ui.get_active_mode().as_str(), "video");
+    assert!(!ui.get_video_muted());
+    ui.invoke_video_toggle_mute();
+    assert!(ui.get_video_muted());
+    assert_eq!(ui.get_video_audio_status().as_str(), "Muted");
+    ui.invoke_video_set_volume(0.5);
+    assert!(!ui.get_video_muted());
+    assert!((ui.get_video_volume() - 0.5).abs() < 0.02);
+
+    // 7. Opening a local file records Recent Paths and Clear empties it
+    let sample_md = dir.join("recent_note.md");
+    std::fs::write(&sample_md, "# Recent Note\n\nHello.\n").unwrap();
+    ctrl.open_path_direct(&ui, &sample_md).expect("open recent note");
+    tick();
+    assert!(ui.get_recent_paths().row_count() >= 1);
+    ui.invoke_clear_recent_paths();
+    assert_eq!(ui.get_recent_paths().row_count(), 0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

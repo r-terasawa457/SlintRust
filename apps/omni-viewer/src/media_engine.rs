@@ -2,13 +2,13 @@
 //! and optional external FFmpeg CLI probe bridge.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
 use app_core::lru_cache::{ByteBudgetLruCache, LruCacheStats};
 use hayro::hayro_syntax::Pdf;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::pdf_backend::{RgbaFrame, parse_pdf_document, rasterize_pdf_page_from_parsed};
 use crate::sample_assets::{
@@ -40,6 +40,14 @@ pub struct MarkdownBlock {
     pub kind: String,
     pub text: String,
     pub level: i32,
+    pub lang: String,
+    pub cells: Vec<String>,
+    pub is_header: bool,
+    pub row_alt: bool,
+    pub checked: bool,
+    pub est_y_px: f32,
+    #[allow(dead_code)]
+    pub est_height_px: f32,
 }
 
 #[derive(Clone)]
@@ -70,6 +78,17 @@ pub enum MediaPayload {
         delays_ms: Arc<Vec<u32>>,
         fps: f64,
     },
+    FfmpegVideo {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        duration_secs: f64,
+        fps: f64,
+        frame_count: usize,
+        has_audio: bool,
+        codec_label: String,
+        ffmpeg_available: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -91,6 +110,7 @@ impl MediaEntry {
             MediaPayload::Markdown { blocks, .. } => blocks.len(),
             MediaPayload::ProceduralVideo { frame_count, .. } => *frame_count,
             MediaPayload::AnimatedGif { frames, .. } => frames.len(),
+            MediaPayload::FfmpegVideo { frame_count, .. } => (*frame_count).max(1),
         }
     }
 
@@ -120,6 +140,7 @@ pub struct FrameCacheKey {
 /// Optional host `ffmpeg`/`ffprobe` availability detector.
 #[derive(Debug, Clone)]
 pub struct FfmpegBridgeStatus {
+    pub available: bool,
     pub summary: String,
 }
 
@@ -135,12 +156,167 @@ impl FfmpegBridgeStatus {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        let summary = if ffmpeg_ok && ffprobe_ok {
-            "FFmpeg CLI detected (GIF/procedural active; MP4 streaming planned)".to_string()
+        let available = ffmpeg_ok && ffprobe_ok;
+        let summary = if available {
+            "FFmpeg CLI ready (MP4/MKV/WebM frame bridge active)".to_string()
         } else {
-            "Pure-Rust mode (ffmpeg not on PATH)".to_string()
+            "Pure-Rust mode (ffmpeg not on PATH; GIF/procedural active)".to_string()
         };
-        Self { summary }
+        Self { available, summary }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoProbeMeta {
+    pub width: u32,
+    pub height: u32,
+    pub duration_secs: f64,
+    pub fps: f64,
+    pub has_audio: bool,
+    pub codec_label: String,
+}
+
+/// Pure parser for `ffprobe -of default=noprint_wrappers=1:nokey=0` output (unit-testable).
+pub fn parse_ffprobe_output(stdout: &str) -> VideoProbeMeta {
+    let mut width = 640u32;
+    let mut height = 360u32;
+    let mut duration_secs = 10.0_f64;
+    let mut fps = 30.0_f64;
+    let mut has_audio = false;
+    let mut codec_label = String::from("video");
+
+    for line in stdout.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("width=")
+            && let Ok(n) = v.parse::<u32>()
+            && n > 0
+        {
+            width = n;
+        } else if let Some(v) = line.strip_prefix("height=")
+            && let Ok(n) = v.parse::<u32>()
+            && n > 0
+        {
+            height = n;
+        } else if let Some(v) = line.strip_prefix("duration=")
+            && let Ok(d) = v.parse::<f64>()
+            && d.is_finite()
+            && d > 0.0
+        {
+            duration_secs = d;
+        } else if let Some(v) = line.strip_prefix("r_frame_rate=") {
+            if let Some((num, den)) = v.split_once('/') {
+                if let (Ok(n), Ok(d)) = (num.parse::<f64>(), den.parse::<f64>())
+                    && d > 0.0
+                    && n > 0.0
+                {
+                    fps = (n / d).clamp(1.0, 120.0);
+                }
+            } else if let Ok(f) = v.parse::<f64>()
+                && f > 0.0
+            {
+                fps = f.clamp(1.0, 120.0);
+            }
+        } else if let Some(v) = line.strip_prefix("codec_type=")
+            && v == "audio"
+        {
+            has_audio = true;
+        } else if let Some(v) = line.strip_prefix("codec_name=")
+            && codec_label == "video"
+            && !v.is_empty()
+        {
+            codec_label = v.to_ascii_uppercase();
+        }
+    }
+
+    VideoProbeMeta {
+        width,
+        height,
+        duration_secs,
+        fps,
+        has_audio,
+        codec_label,
+    }
+}
+
+pub fn probe_video_with_ffprobe(path: &Path) -> Option<VideoProbeMeta> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,r_frame_rate:format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_ffprobe_output(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Decode a single RGBA8 video frame at `timestamp_sec` via `ffmpeg` CLI, or return a graceful
+/// notice frame when `ffmpeg` is not installed.
+pub fn decode_ffmpeg_video_frame(
+    path: &Path,
+    timestamp_sec: f64,
+    width: u32,
+    height: u32,
+    ffmpeg_available: bool,
+) -> RgbaFrame {
+    let t0 = Instant::now();
+    let tw = width.clamp(160, 1280);
+    let th = height.clamp(90, 720);
+    if ffmpeg_available
+        && let Ok(out) = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", &format!("{:.3}", timestamp_sec.max(0.0))])
+            .arg("-i")
+            .arg(path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={tw}:{th}"),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        && out.status.success()
+        && out.stdout.len() >= (tw * th * 4) as usize
+    {
+        return RgbaFrame {
+            width: tw,
+            height: th,
+            pixels: out.stdout[..(tw * th * 4) as usize].to_vec(),
+            decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+
+    // Graceful dark slate placeholder frame when ffmpeg is unavailable or seek fails
+    let mut pixels = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        for x in 0..tw {
+            let i = ((y * tw + x) * 4) as usize;
+            let checker = ((x / 24) + (y / 24)).is_multiple_of(2);
+            let base = if checker { 22u8 } else { 30u8 };
+            pixels[i] = base;
+            pixels[i + 1] = base + 6;
+            pixels[i + 2] = base + 16;
+            pixels[i + 3] = 255;
+        }
+    }
+    RgbaFrame {
+        width: tw,
+        height: th,
+        pixels,
+        decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }
 
@@ -161,7 +337,8 @@ pub fn compute_luma_histogram(frame: &RgbaFrame) -> FrameHistogram {
     FrameHistogram { bins }
 }
 
-/// Parse Markdown into structured blocks for virtualized Slint `ListView` rendering.
+/// Parse Markdown into structured blocks with true table cells, code language tags, task items,
+/// horizontal rules, and cumulative estimated Y offsets for accurate heading TOC jumps.
 pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -169,28 +346,87 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
     options.insert(Options::ENABLE_STRIKETHROUGH);
 
     let parser = Parser::new_ext(input, options);
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<MarkdownBlock> = Vec::new();
     let mut cur_kind = String::from("paragraph");
     let mut cur_level = 0i32;
+    let mut cur_lang = String::new();
     let mut buf = String::new();
     let mut in_table_row = false;
+    let mut table_is_header = false;
+    let mut table_row_idx = 0usize;
+    let mut cur_cells: Vec<String> = Vec::new();
+    let mut cell_buf = String::new();
+    let mut cur_checked = false;
+    let mut list_depth = 0i32;
+    let mut cum_y = 0.0_f32;
 
-    let flush = |blocks: &mut Vec<MarkdownBlock>, kind: &str, level: i32, buf: &mut String| {
+    let push_block = |blocks: &mut Vec<MarkdownBlock>,
+                      cum_y: &mut f32,
+                      kind: &str,
+                      text: String,
+                      level: i32,
+                      lang: String,
+                      cells: Vec<String>,
+                      is_header: bool,
+                      row_alt: bool,
+                      checked: bool| {
+        let line_est = (text.lines().count().max(1) as f32)
+            .max((text.chars().count() as f32 / 72.0).ceil().max(1.0));
+        let est_h = match kind {
+            "heading" if level == 1 => 46.0,
+            "heading" if level == 2 => 38.0,
+            "heading" => 32.0,
+            "code" => 36.0 + line_est * 18.0,
+            "table" => 32.0,
+            "rule" => 18.0,
+            "quote" => 24.0 + line_est * 20.0,
+            _ => 18.0 + line_est * 20.0,
+        };
+        blocks.push(MarkdownBlock {
+            kind: kind.to_string(),
+            text,
+            level,
+            lang,
+            cells,
+            is_header,
+            row_alt,
+            checked,
+            est_y_px: *cum_y,
+            est_height_px: est_h,
+        });
+        *cum_y += est_h + 6.0;
+    };
+
+    let flush = |blocks: &mut Vec<MarkdownBlock>,
+                 cum_y: &mut f32,
+                 kind: &str,
+                 level: i32,
+                 lang: &mut String,
+                 checked: &mut bool,
+                 buf: &mut String| {
         let trimmed = buf.trim();
         if !trimmed.is_empty() {
-            blocks.push(MarkdownBlock {
-                kind: kind.to_string(),
-                text: trimmed.to_string(),
+            push_block(
+                blocks,
+                cum_y,
+                kind,
+                trimmed.to_string(),
                 level,
-            });
+                std::mem::take(lang),
+                Vec::new(),
+                false,
+                false,
+                *checked,
+            );
         }
         buf.clear();
+        *checked = false;
     };
 
     for event in parser {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "heading".to_string();
                 cur_level = match level {
                     HeadingLevel::H1 => 1,
@@ -200,64 +436,149 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
                 };
             }
             Event::End(TagEnd::Heading(_)) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "paragraph".to_string();
                 cur_level = 0;
             }
-            Event::Start(Tag::CodeBlock(_)) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+            Event::Start(Tag::CodeBlock(kind)) => {
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "code".to_string();
+                cur_lang = match kind {
+                    CodeBlockKind::Fenced(l) => l.trim().to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
             }
             Event::End(TagEnd::CodeBlock) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "paragraph".to_string();
             }
             Event::Start(Tag::BlockQuote(_)) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "quote".to_string();
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "paragraph".to_string();
             }
+            Event::Start(Tag::List(_)) => {
+                list_depth += 1;
+            }
+            Event::End(TagEnd::List(_)) => {
+                list_depth = (list_depth - 1).max(0);
+            }
             Event::Start(Tag::Item) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "list".to_string();
+                cur_level = list_depth.max(1);
                 buf.push_str("• ");
             }
             Event::End(TagEnd::Item) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
                 cur_kind = "paragraph".to_string();
+                cur_level = 0;
             }
-            Event::Start(Tag::TableRow) | Event::Start(Tag::TableHead) => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
-                cur_kind = "table".to_string();
+            Event::Start(Tag::Table(_)) => {
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
+                table_row_idx = 0;
+            }
+            Event::Start(Tag::TableHead) => {
                 in_table_row = true;
+                table_is_header = true;
+                cur_cells.clear();
+                cell_buf.clear();
             }
-            Event::End(TagEnd::TableRow) | Event::End(TagEnd::TableHead) => {
-                in_table_row = false;
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
-                cur_kind = "paragraph".to_string();
+            Event::Start(Tag::TableRow) => {
+                in_table_row = true;
+                table_is_header = false;
+                cur_cells.clear();
+                cell_buf.clear();
             }
             Event::End(TagEnd::TableCell) if in_table_row => {
-                buf.push_str("  |  ");
+                cur_cells.push(cell_buf.trim().to_string());
+                cell_buf.clear();
+            }
+            Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
+                in_table_row = false;
+                if !cur_cells.is_empty() {
+                    let joined = cur_cells.join(" | ");
+                    let row_alt = !table_is_header && table_row_idx % 2 == 1;
+                    push_block(
+                        &mut blocks,
+                        &mut cum_y,
+                        "table",
+                        joined,
+                        0,
+                        String::new(),
+                        std::mem::take(&mut cur_cells),
+                        table_is_header,
+                        row_alt,
+                        false,
+                    );
+                    if !table_is_header {
+                        table_row_idx += 1;
+                    }
+                }
+                cur_kind = "paragraph".to_string();
+            }
+            Event::Rule => {
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
+                push_block(
+                    &mut blocks,
+                    &mut cum_y,
+                    "rule",
+                    "—".into(),
+                    0,
+                    String::new(),
+                    Vec::new(),
+                    false,
+                    false,
+                    false,
+                );
             }
             Event::TaskListMarker(checked) => {
+                cur_kind = "task".to_string();
+                cur_checked = checked;
                 buf.clear();
-                buf.push_str(if checked { "[x] " } else { "[ ] " });
             }
-            Event::Text(t) | Event::Code(t) => {
-                buf.push_str(&t);
+            Event::Text(t) => {
+                if in_table_row {
+                    cell_buf.push_str(&t);
+                } else {
+                    buf.push_str(&t);
+                }
             }
-            Event::SoftBreak => buf.push(' '),
-            Event::HardBreak => buf.push('\n'),
+            Event::Code(t) => {
+                if in_table_row {
+                    cell_buf.push('`');
+                    cell_buf.push_str(&t);
+                    cell_buf.push('`');
+                } else {
+                    buf.push('`');
+                    buf.push_str(&t);
+                    buf.push('`');
+                }
+            }
+            Event::SoftBreak => {
+                if in_table_row {
+                    cell_buf.push(' ');
+                } else {
+                    buf.push(' ');
+                }
+            }
+            Event::HardBreak => {
+                if in_table_row {
+                    cell_buf.push(' ');
+                } else {
+                    buf.push('\n');
+                }
+            }
             Event::End(TagEnd::Paragraph) if cur_kind == "paragraph" => {
-                flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+                flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
             }
             _ => {}
         }
     }
-    flush(&mut blocks, &cur_kind, cur_level, &mut buf);
+    flush(&mut blocks, &mut cum_y, &cur_kind, cur_level, &mut cur_lang, &mut cur_checked, &mut buf);
     blocks
 }
 
@@ -375,6 +696,7 @@ pub fn classify_extension(ext: &str) -> Option<(MediaKind, &'static str)> {
         "pdf" => Some((MediaKind::Pdf, "PDF")),
         "md" | "markdown" | "txt" => Some((MediaKind::Markdown, "MD")),
         "gif" => Some((MediaKind::Video, "GIF")),
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => Some((MediaKind::Video, "VID")),
         "png" => Some((MediaKind::Image, "PNG")),
         "jpg" | "jpeg" => Some((MediaKind::Image, "JPEG")),
         "webp" => Some((MediaKind::Image, "WEBP")),
@@ -390,6 +712,43 @@ pub fn materialize_file_payload(path: &Path) -> Result<(MediaKind, MediaPayload,
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v") {
+        let file_size_bytes = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+        let bridge = FfmpegBridgeStatus::detect();
+        let meta = if bridge.available {
+            probe_video_with_ffprobe(path)
+        } else {
+            None
+        };
+        let (width, height, duration_secs, fps, has_audio, codec_label) = match meta {
+            Some(m) => (
+                m.width,
+                m.height,
+                m.duration_secs,
+                m.fps,
+                m.has_audio,
+                m.codec_label,
+            ),
+            None => (640, 360, 10.0, 30.0, false, ext.to_ascii_uppercase()),
+        };
+        let frame_count = ((duration_secs * fps).round() as usize).max(1);
+        return Ok((
+            MediaKind::Video,
+            MediaPayload::FfmpegVideo {
+                path: path.to_path_buf(),
+                width,
+                height,
+                duration_secs,
+                fps,
+                frame_count,
+                has_audio,
+                codec_label,
+                ffmpeg_available: bridge.available,
+            },
+            file_size_bytes,
+        ));
+    }
+
     let raw = std::fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
     let file_size_bytes = raw.len();
 
@@ -699,6 +1058,17 @@ pub fn render_entry_uncached(
             .get(page_or_frame % frames.len().max(1))
             .cloned()
             .ok_or_else(|| "Empty GIF".to_string())?,
+        MediaPayload::FfmpegVideo {
+            path,
+            width,
+            height,
+            fps,
+            ffmpeg_available,
+            ..
+        } => {
+            let ts = page_or_frame as f64 / fps.max(1.0);
+            decode_ffmpeg_video_frame(path, ts, *width, *height, *ffmpeg_available)
+        }
         MediaPayload::Markdown { .. } => {
             return Err("Markdown documents use structured block rendering".to_string());
         }
@@ -737,7 +1107,24 @@ mod tests {
     fn markdown_parser_extracts_headings_tables_and_code() {
         let blocks = parse_markdown_blocks(&generate_sample_markdown());
         assert!(blocks.iter().any(|b| b.kind == "heading" && b.level == 1));
-        assert!(blocks.iter().any(|b| b.kind == "table"));
+        assert!(blocks.iter().any(|b| b.kind == "table" && !b.cells.is_empty()));
         assert!(blocks.iter().any(|b| b.kind == "code"));
+    }
+
+    #[test]
+    fn wave3b_ffprobe_parser_and_graceful_video_fallback_work() {
+        let sample = "codec_type=video\ncodec_name=h264\nwidth=1920\nheight=1080\nr_frame_rate=24000/1001\ncodec_type=audio\ncodec_name=aac\nduration=42.5\n";
+        let meta = parse_ffprobe_output(sample);
+        assert_eq!(meta.width, 1920);
+        assert_eq!(meta.height, 1080);
+        assert!((meta.duration_secs - 42.5).abs() < 1e-3);
+        assert!((meta.fps - 23.976).abs() < 0.05);
+        assert!(meta.has_audio);
+        assert_eq!(meta.codec_label, "H264");
+
+        // Graceful fallback frame when ffmpeg_available == false
+        let frame = decode_ffmpeg_video_frame(Path::new("nonexistent.mp4"), 0.0, 320, 180, false);
+        assert_eq!((frame.width, frame.height), (320, 180));
+        assert_eq!(frame.pixels.len(), 320 * 180 * 4);
     }
 }

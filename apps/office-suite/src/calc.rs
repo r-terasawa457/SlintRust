@@ -70,6 +70,8 @@ pub enum FormulaError {
     DivZero,
     Ref,
     Syntax,
+    Na,
+    Value,
 }
 
 impl FormulaError {
@@ -79,6 +81,8 @@ impl FormulaError {
             Self::DivZero => "#DIV/0!",
             Self::Ref => "#REF!",
             Self::Syntax => "#ERROR!",
+            Self::Na => "#N/A",
+            Self::Value => "#VALUE!",
         }
     }
 }
@@ -522,15 +526,31 @@ impl CalcSheet {
     }
 
     /// Extract chart series (`label`, `value`) from rows `1..=6` (`A` label, `F` total).
+    #[allow(dead_code)]
     pub fn linked_chart_items(&self) -> Vec<(String, f64)> {
-        let mut out = Vec::new();
-        for r in 1..=6 {
-            let label = self.display_at(CellCoord { row: r, col: 0 });
+        self.linked_chart_items_for_range("A2:A7", "F2:F7")
+    }
+
+    /// Extract chart series (`label`, `value`) from two A1 range expressions (e.g. `"A2:A7"`, `"F2:F7"`).
+    pub fn linked_chart_items_for_range(
+        &self,
+        label_range: &str,
+        value_range: &str,
+    ) -> Vec<(String, f64)> {
+        let labels = parse_a1_range_coords(label_range);
+        let values = parse_a1_range_coords(value_range);
+        if labels.is_empty() || values.is_empty() {
+            return Vec::new();
+        }
+        let n = labels.len().min(values.len()).min(24);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let label = self.display_at(labels[i]);
             if label.is_empty() {
                 continue;
             }
             let val = self
-                .get_cell(CellCoord { row: r, col: 5 })
+                .get_cell(values[i])
                 .and_then(|c| c.value.as_number())
                 .unwrap_or(0.0);
             out.push((label, val.max(0.0)));
@@ -538,12 +558,252 @@ impl CalcSheet {
         out
     }
 
-    /// Export workbook to a real `.xlsx` file using pure-Rust `rust_xlsxwriter 0.105`.
-    pub fn export_xlsx(&self, path: &Path) -> Result<(), String> {
-        let mut workbook = Workbook::new();
-        let worksheet = workbook.add_worksheet();
+    /// Compute `(non_empty_count, numeric_count, sum, avg)` over an inclusive rectangular range.
+    pub fn range_stats(&self, a: CellCoord, b: CellCoord) -> (usize, usize, f64, f64) {
+        let r0 = a.row.min(b.row);
+        let r1 = a.row.max(b.row);
+        let c0 = a.col.min(b.col);
+        let c1 = a.col.max(b.col);
+        let mut non_empty = 0usize;
+        let mut num_count = 0usize;
+        let mut sum = 0.0_f64;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                if let Some(cell) = self.cells.get(&CellCoord { row: r, col: c }) {
+                    if cell.value != CellValue::Empty {
+                        non_empty += 1;
+                    }
+                    if let Some(n) = cell.value.as_number() {
+                        num_count += 1;
+                        sum += n;
+                    }
+                }
+            }
+        }
+        let avg = if num_count > 0 {
+            sum / num_count as f64
+        } else {
+            0.0
+        };
+        (non_empty, num_count, sum, avg)
+    }
+
+    /// Insert a blank row at `at_row`, shifting rows `>= at_row` down and rewriting formulas.
+    pub fn insert_row(&mut self, at_row: usize) {
+        if at_row >= self.rows {
+            return;
+        }
+        self.rows += 1;
+        let mut next_cells = HashMap::with_capacity(self.cells.len());
+        for (coord, mut cell) in self.cells.drain() {
+            let new_row = if coord.row >= at_row {
+                coord.row + 1
+            } else {
+                coord.row
+            };
+            if cell.raw.trim_start().starts_with('=') {
+                cell.raw = rewrite_formula_on_structural_edit(&cell.raw, Some((at_row, 1)), None);
+            }
+            next_cells.insert(
+                CellCoord {
+                    row: new_row,
+                    col: coord.col,
+                },
+                cell,
+            );
+        }
+        self.cells = next_cells;
+        self.recalculate_all();
+    }
+
+    /// Delete row `at_row`, shifting rows `> at_row` up and rewriting formulas.
+    pub fn delete_row(&mut self, at_row: usize) -> bool {
+        if at_row >= self.rows || self.rows <= 2 {
+            return false;
+        }
+        self.rows -= 1;
+        let mut next_cells = HashMap::with_capacity(self.cells.len());
+        for (coord, mut cell) in self.cells.drain() {
+            if coord.row == at_row {
+                continue;
+            }
+            let new_row = if coord.row > at_row {
+                coord.row - 1
+            } else {
+                coord.row
+            };
+            if cell.raw.trim_start().starts_with('=') {
+                cell.raw = rewrite_formula_on_structural_edit(&cell.raw, Some((at_row, -1)), None);
+            }
+            next_cells.insert(
+                CellCoord {
+                    row: new_row,
+                    col: coord.col,
+                },
+                cell,
+            );
+        }
+        self.cells = next_cells;
+        self.recalculate_all();
+        true
+    }
+
+    /// Insert a blank column at `at_col`, shifting columns `>= at_col` right and rewriting formulas.
+    pub fn insert_col(&mut self, at_col: usize) {
+        if at_col >= self.cols {
+            return;
+        }
+        self.cols += 1;
+        if self.col_widths.len() < self.cols - 1 {
+            self.col_widths.resize(self.cols - 1, 108.0);
+        }
+        self.col_widths.insert(at_col.min(self.col_widths.len()), 108.0);
+        let mut next_cells = HashMap::with_capacity(self.cells.len());
+        for (coord, mut cell) in self.cells.drain() {
+            let new_col = if coord.col >= at_col {
+                coord.col + 1
+            } else {
+                coord.col
+            };
+            if cell.raw.trim_start().starts_with('=') {
+                cell.raw = rewrite_formula_on_structural_edit(&cell.raw, None, Some((at_col, 1)));
+            }
+            next_cells.insert(
+                CellCoord {
+                    row: coord.row,
+                    col: new_col,
+                },
+                cell,
+            );
+        }
+        self.cells = next_cells;
+        self.recalculate_all();
+    }
+
+    /// Delete column `at_col`, shifting columns `> at_col` left and rewriting formulas.
+    pub fn delete_col(&mut self, at_col: usize) -> bool {
+        if at_col >= self.cols || self.cols <= 2 {
+            return false;
+        }
+        self.cols -= 1;
+        if at_col < self.col_widths.len() {
+            self.col_widths.remove(at_col);
+        }
+        let mut next_cells = HashMap::with_capacity(self.cells.len());
+        for (coord, mut cell) in self.cells.drain() {
+            if coord.col == at_col {
+                continue;
+            }
+            let new_col = if coord.col > at_col {
+                coord.col - 1
+            } else {
+                coord.col
+            };
+            if cell.raw.trim_start().starts_with('=') {
+                cell.raw = rewrite_formula_on_structural_edit(&cell.raw, None, Some((at_col, -1)));
+            }
+            next_cells.insert(
+                CellCoord {
+                    row: coord.row,
+                    col: new_col,
+                },
+                cell,
+            );
+        }
+        self.cells = next_cells;
+        self.recalculate_all();
+        true
+    }
+
+    /// Sort populated data rows (`start_row..=end_row`) by `col` ascending or descending.
+    pub fn sort_by_column(&mut self, col: usize, ascending: bool, has_header: bool) -> bool {
+        if col >= self.cols {
+            return false;
+        }
+        let start_row = if has_header { 1 } else { 0 };
+        let Some(last_row) = self
+            .cells
+            .keys()
+            .filter(|k| k.row >= start_row)
+            .map(|k| k.row)
+            .max()
+        else {
+            return false;
+        };
+        if last_row <= start_row {
+            return false;
+        }
+        let mut row_entries: Vec<(usize, Vec<(usize, SheetCell)>)> = (start_row..=last_row)
+            .map(|r| {
+                let row_cells: Vec<(usize, SheetCell)> = (0..self.cols)
+                    .filter_map(|c| {
+                        self.cells
+                            .get(&CellCoord { row: r, col: c })
+                            .map(|cell| (c, cell.clone()))
+                    })
+                    .collect();
+                (r, row_cells)
+            })
+            .collect();
+
+        row_entries.sort_by(|(_, a), (_, b)| {
+            let va = a.iter().find(|(c, _)| *c == col).map(|(_, cell)| &cell.value);
+            let vb = b.iter().find(|(c, _)| *c == col).map(|(_, cell)| &cell.value);
+            let ord = match (va.and_then(CellValue::as_number), vb.and_then(CellValue::as_number)) {
+                (Some(na), Some(nb)) => na.total_cmp(&nb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => {
+                    let sa = va.map(value_to_plain_string).unwrap_or_default();
+                    let sb = vb.map(value_to_plain_string).unwrap_or_default();
+                    sa.to_lowercase().cmp(&sb.to_lowercase())
+                }
+            };
+            if ascending { ord } else { ord.reverse() }
+        });
+
+        for r in start_row..=last_row {
+            for c in 0..self.cols {
+                self.cells.remove(&CellCoord { row: r, col: c });
+            }
+        }
+        for (offset, (_orig_r, row_cells)) in row_entries.into_iter().enumerate() {
+            let target_r = start_row + offset;
+            for (c, cell) in row_cells {
+                self.cells.insert(CellCoord { row: target_r, col: c }, cell);
+            }
+        }
+        self.recalculate_all();
+        true
+    }
+
+    fn write_to_worksheet(&self, worksheet: &mut rust_xlsxwriter::Worksheet) -> Result<(), String> {
         let _ = worksheet.set_name(self.name.chars().take(31).collect::<String>());
-        let bold_fmt = Format::new().set_bold();
+        for (c, &w_px) in self.col_widths.iter().enumerate() {
+            let char_w = ((w_px as f64) / 7.5).clamp(6.0, 60.0);
+            let _ = worksheet.set_column_width(c as u16, char_w);
+        }
+
+        let make_fmt = |fmt: NumberFormat, bold: bool| -> Option<Format> {
+            let num_fmt = match fmt {
+                NumberFormat::General => None,
+                NumberFormat::Comma => Some("#,##0"),
+                NumberFormat::Currency => Some("¥#,##0"),
+                NumberFormat::Percent => Some("0.0%"),
+                NumberFormat::Fixed2 => Some("#,##0.00"),
+            };
+            if !bold && num_fmt.is_none() {
+                return None;
+            }
+            let mut f = Format::new();
+            if bold {
+                f = f.set_bold();
+            }
+            if let Some(nf) = num_fmt {
+                f = f.set_num_format(nf);
+            }
+            Some(f)
+        };
 
         let mut coords: Vec<CellCoord> = self.cells.keys().copied().collect();
         coords.sort();
@@ -552,10 +812,11 @@ impl CalcSheet {
             let Some(cell) = self.cells.get(&coord) else { continue };
             let r = coord.row as u32;
             let c = coord.col as u16;
+            let fmt = make_fmt(cell.format, cell.bold);
             if cell.raw.trim_start().starts_with('=') {
                 let formula_str = cell.raw.trim_start();
-                let res = if cell.bold {
-                    worksheet.write_formula_with_format(r, c, formula_str, &bold_fmt)
+                let res = if let Some(ref f) = fmt {
+                    worksheet.write_formula_with_format(r, c, formula_str, f)
                 } else {
                     worksheet.write_formula(r, c, formula_str)
                 };
@@ -563,8 +824,8 @@ impl CalcSheet {
             } else {
                 match &cell.value {
                     CellValue::Number(n) => {
-                        let res = if cell.bold {
-                            worksheet.write_number_with_format(r, c, *n, &bold_fmt)
+                        let res = if let Some(ref f) = fmt {
+                            worksheet.write_number_with_format(r, c, *n, f)
                         } else {
                             worksheet.write_number(r, c, *n)
                         };
@@ -576,8 +837,8 @@ impl CalcSheet {
                             .map_err(|e| format!("XLSX bool write error: {e}"))?;
                     }
                     _ => {
-                        let res = if cell.bold {
-                            worksheet.write_string_with_format(r, c, &cell.raw, &bold_fmt)
+                        let res = if let Some(ref f) = fmt {
+                            worksheet.write_string_with_format(r, c, &cell.raw, f)
                         } else {
                             worksheet.write_string(r, c, &cell.raw)
                         };
@@ -586,7 +847,14 @@ impl CalcSheet {
                 }
             }
         }
+        Ok(())
+    }
 
+    /// Export single sheet to a real `.xlsx` file using pure-Rust `rust_xlsxwriter 0.105`.
+    pub fn export_xlsx(&self, path: &Path) -> Result<(), String> {
+        let mut workbook = Workbook::new();
+        let worksheet = workbook.add_worksheet();
+        self.write_to_worksheet(worksheet)?;
         workbook
             .save(path)
             .map_err(|e| format!("XLSX save error: {e}"))
@@ -594,61 +862,11 @@ impl CalcSheet {
 
     /// Import the first worksheet of an `.xlsx`/`.xls`/`.ods` file via pure-Rust `calamine 0.38`.
     pub fn import_xlsx(path: &Path) -> Result<Self, String> {
-        let mut workbook =
-            open_workbook_auto(path).map_err(|e| format!("XLSX open error: {e}"))?;
-        let sheet_name = workbook
-            .sheet_names()
-            .first()
-            .cloned()
-            .ok_or_else(|| "Workbook has no worksheets".to_string())?;
-        let range = workbook
-            .worksheet_range(&sheet_name)
-            .map_err(|e| format!("Worksheet read error: {e}"))?;
-        let formulas = workbook.worksheet_formula(&sheet_name).ok();
-
-        let mut max_r = 0usize;
-        let mut max_c = 0usize;
-        if let Some((er, ec)) = range.end() {
-            max_r = max_r.max(er as usize + 1);
-            max_c = max_c.max(ec as usize + 1);
-        }
-        if let Some(ref fr) = formulas
-            && let Some((er, ec)) = fr.end()
-        {
-            max_r = max_r.max(er as usize + 1);
-            max_c = max_c.max(ec as usize + 1);
-        }
-        let mut sheet = Self::new(sheet_name, max_r.max(60), max_c.max(12));
-        for r in 0..max_r {
-            for c in 0..max_c {
-                let coord = CellCoord { row: r, col: c };
-                if let Some(ref fr) = formulas
-                    && let Some(f) = fr.get_value((r as u32, c as u32))
-                    && !f.is_empty()
-                {
-                    let raw = if f.starts_with('=') {
-                        f.clone()
-                    } else {
-                        format!("={f}")
-                    };
-                    sheet.set_raw_no_recalc(coord, raw, NumberFormat::General, r == 0);
-                    continue;
-                }
-                if let Some(val) = range.get_value((r as u32, c as u32)) {
-                    let raw = match val {
-                        Data::Empty => continue,
-                        Data::Int(i) => i.to_string(),
-                        Data::Float(f) => f.to_string(),
-                        Data::String(s) => s.clone(),
-                        Data::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-                        other => other.to_string(),
-                    };
-                    sheet.set_raw_no_recalc(coord, raw, NumberFormat::General, r == 0);
-                }
-            }
-        }
-        sheet.recalculate_all();
-        Ok(sheet)
+        let wb = CalcWorkbook::import_xlsx(path)?;
+        wb.sheets
+            .into_iter()
+            .next()
+            .ok_or_else(|| "Workbook has no worksheets".to_string())
     }
 
     pub fn export_csv(&self, path: &Path) -> Result<(), String> {
@@ -664,6 +882,296 @@ impl CalcSheet {
         }
         wtr.flush().map_err(|e| format!("CSV flush error: {e}"))
     }
+}
+
+/// Multi-sheet Calc workbook with multi-sheet XLSX export/import.
+#[derive(Debug, Clone)]
+pub struct CalcWorkbook {
+    pub sheets: Vec<CalcSheet>,
+    pub active_sheet: usize,
+}
+
+impl CalcWorkbook {
+    pub fn sample_workbook() -> Self {
+        let primary = CalcSheet::sample_financial_sheet();
+        let mut summary = CalcSheet::new("Summary", 60, 12);
+        summary.set_raw_no_recalc(CellCoord { row: 0, col: 0 }, "Metric".into(), NumberFormat::General, true);
+        summary.set_raw_no_recalc(CellCoord { row: 0, col: 1 }, "Value".into(), NumberFormat::General, true);
+        summary.set_raw_no_recalc(CellCoord { row: 1, col: 0 }, "Target Revenue".into(), NumberFormat::General, false);
+        summary.set_raw_no_recalc(CellCoord { row: 1, col: 1 }, "300000".into(), NumberFormat::Currency, false);
+        summary.set_raw_no_recalc(CellCoord { row: 2, col: 0 }, "Actual Revenue".into(), NumberFormat::General, false);
+        summary.set_raw_no_recalc(CellCoord { row: 2, col: 1 }, "262600".into(), NumberFormat::Currency, false);
+        summary.set_raw_no_recalc(CellCoord { row: 3, col: 0 }, "Attainment".into(), NumberFormat::General, true);
+        summary.set_raw_no_recalc(CellCoord { row: 3, col: 1 }, "=IFERROR(B3/B2, 0)".into(), NumberFormat::Percent, true);
+        summary.recalculate_all();
+        Self {
+            sheets: vec![primary, summary],
+            active_sheet: 0,
+        }
+    }
+
+    pub fn active(&self) -> &CalcSheet {
+        &self.sheets[self.active_sheet.min(self.sheets.len().saturating_sub(1))]
+    }
+
+    #[allow(dead_code)]
+    pub fn active_mut(&mut self) -> &mut CalcSheet {
+        let idx = self.active_sheet.min(self.sheets.len().saturating_sub(1));
+        self.active_sheet = idx;
+        &mut self.sheets[idx]
+    }
+
+    pub fn add_sheet(&mut self, name: impl Into<String>) -> usize {
+        let sheet = CalcSheet::new(name, 60, 12);
+        self.sheets.push(sheet);
+        self.active_sheet = self.sheets.len() - 1;
+        self.active_sheet
+    }
+
+    pub fn remove_sheet(&mut self, idx: usize) -> bool {
+        if self.sheets.len() <= 1 || idx >= self.sheets.len() {
+            return false;
+        }
+        self.sheets.remove(idx);
+        if self.active_sheet >= self.sheets.len() {
+            self.active_sheet = self.sheets.len() - 1;
+        }
+        true
+    }
+
+    pub fn export_xlsx(&self, path: &Path) -> Result<(), String> {
+        let mut workbook = Workbook::new();
+        for sheet in &self.sheets {
+            let worksheet = workbook.add_worksheet();
+            sheet.write_to_worksheet(worksheet)?;
+        }
+        workbook
+            .save(path)
+            .map_err(|e| format!("XLSX save error: {e}"))
+    }
+
+    pub fn import_xlsx(path: &Path) -> Result<Self, String> {
+        let mut workbook =
+            open_workbook_auto(path).map_err(|e| format!("XLSX open error: {e}"))?;
+        let names = workbook.sheet_names();
+        if names.is_empty() {
+            return Err("Workbook has no worksheets".to_string());
+        }
+        let mut sheets = Vec::with_capacity(names.len());
+        for sheet_name in names {
+            let range = workbook
+                .worksheet_range(&sheet_name)
+                .map_err(|e| format!("Worksheet read error: {e}"))?;
+            let formulas = workbook.worksheet_formula(&sheet_name).ok();
+
+            let mut max_r = 0usize;
+            let mut max_c = 0usize;
+            if let Some((er, ec)) = range.end() {
+                max_r = max_r.max(er as usize + 1);
+                max_c = max_c.max(ec as usize + 1);
+            }
+            if let Some(ref fr) = formulas
+                && let Some((er, ec)) = fr.end()
+            {
+                max_r = max_r.max(er as usize + 1);
+                max_c = max_c.max(ec as usize + 1);
+            }
+            let mut sheet = CalcSheet::new(sheet_name, max_r.max(60), max_c.max(12));
+            for r in 0..max_r {
+                for c in 0..max_c {
+                    let coord = CellCoord { row: r, col: c };
+                    if let Some(ref fr) = formulas
+                        && let Some(f) = fr.get_value((r as u32, c as u32))
+                        && !f.is_empty()
+                    {
+                        let raw = if f.starts_with('=') {
+                            f.clone()
+                        } else {
+                            format!("={f}")
+                        };
+                        sheet.set_raw_no_recalc(coord, raw, NumberFormat::General, r == 0);
+                        continue;
+                    }
+                    if let Some(val) = range.get_value((r as u32, c as u32)) {
+                        let raw = match val {
+                            Data::Empty => continue,
+                            Data::Int(i) => i.to_string(),
+                            Data::Float(f) => f.to_string(),
+                            Data::String(s) => s.clone(),
+                            Data::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
+                            other => other.to_string(),
+                        };
+                        sheet.set_raw_no_recalc(coord, raw, NumberFormat::General, r == 0);
+                    }
+                }
+            }
+            sheet.recalculate_all();
+            sheets.push(sheet);
+        }
+        Ok(Self {
+            sheets,
+            active_sheet: 0,
+        })
+    }
+}
+
+/// Parse an A1 range like `"A2:A7"` or single cell `"B2"` into a list of coordinates.
+pub fn parse_a1_range_coords(expr: &str) -> Vec<CellCoord> {
+    let trimmed = expr.trim();
+    if let Some((a, b)) = trimmed.split_once(':') {
+        let (Some(c1), Some(c2)) = (CellCoord::parse_a1(a), CellCoord::parse_a1(b)) else {
+            return Vec::new();
+        };
+        let r0 = c1.row.min(c2.row);
+        let r1 = c1.row.max(c2.row);
+        let col0 = c1.col.min(c2.col);
+        let col1 = c1.col.max(c2.col);
+        let mut out = Vec::new();
+        for r in r0..=r1 {
+            for c in col0..=col1 {
+                out.push(CellCoord { row: r, col: c });
+            }
+        }
+        out
+    } else if let Some(c) = CellCoord::parse_a1(trimmed) {
+        vec![c]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Shift relative A1 cell references in a formula by `(d_row, d_col)`, preserving `$` absolute axes.
+pub fn shift_formula_references(raw: &str, d_row: isize, d_col: isize) -> String {
+    if !raw.trim_start().starts_with('=') || (d_row == 0 && d_col == 0) {
+        return raw.to_string();
+    }
+    rewrite_a1_tokens_in_formula(raw, |abs_col, col, abs_row, row| {
+        let new_col = if abs_col {
+            col as isize
+        } else {
+            col as isize + d_col
+        };
+        let new_row = if abs_row {
+            row as isize
+        } else {
+            row as isize + d_row
+        };
+        if new_col < 0 || new_row < 0 {
+            "#REF!".to_string()
+        } else {
+            format!(
+                "{}{}{}{}",
+                if abs_col { "$" } else { "" },
+                col_index_to_letters(new_col as usize),
+                if abs_row { "$" } else { "" },
+                new_row + 1
+            )
+        }
+    })
+}
+
+fn rewrite_formula_on_structural_edit(
+    raw: &str,
+    row_edit: Option<(usize, isize)>,
+    col_edit: Option<(usize, isize)>,
+) -> String {
+    rewrite_a1_tokens_in_formula(raw, |abs_col, col, abs_row, row| {
+        let mut nc = col as isize;
+        let mut nr = row as isize;
+        if let Some((at, delta)) = row_edit {
+            if delta > 0 && row >= at {
+                nr += delta;
+            } else if delta < 0 {
+                if row == at {
+                    return "#REF!".to_string();
+                } else if row > at {
+                    nr += delta;
+                }
+            }
+        }
+        if let Some((at, delta)) = col_edit {
+            if delta > 0 && col >= at {
+                nc += delta;
+            } else if delta < 0 {
+                if col == at {
+                    return "#REF!".to_string();
+                } else if col > at {
+                    nc += delta;
+                }
+            }
+        }
+        if nc < 0 || nr < 0 {
+            "#REF!".to_string()
+        } else {
+            format!(
+                "{}{}{}{}",
+                if abs_col { "$" } else { "" },
+                col_index_to_letters(nc as usize),
+                if abs_row { "$" } else { "" },
+                nr + 1
+            )
+        }
+    })
+}
+
+fn rewrite_a1_tokens_in_formula<F>(raw: &str, mut f: F) -> String
+where
+    F: FnMut(bool, usize, bool, usize) -> String,
+{
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '"' {
+            in_str = !in_str;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_str && (ch.is_ascii_alphabetic() || ch == '$') {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '$' || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let is_func_call = i < chars.len() && chars[i] == '(';
+            if !is_func_call && let Some((abs_c, col, abs_r, row)) = parse_a1_with_abs(&ident) {
+                out.push_str(&f(abs_c, col, abs_r, row));
+            } else {
+                out.push_str(&ident);
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn parse_a1_with_abs(s: &str) -> Option<(bool, usize, bool, usize)> {
+    let up = s.trim().to_ascii_uppercase();
+    let (abs_col, rest) = match up.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, up.as_str()),
+    };
+    let split = rest.find(|c: char| c.is_ascii_digit() || c == '$')?;
+    let letters = &rest[..split];
+    let tail = &rest[split..];
+    let (abs_row, digits) = match tail.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, tail),
+    };
+    if letters.is_empty() || !letters.chars().all(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let col = letters_to_col_index(letters)?;
+    let row_1: usize = digits.parse().ok()?;
+    if row_1 == 0 {
+        return None;
+    }
+    Some((abs_col, col, abs_row, row_1 - 1))
 }
 
 // --- Formula Reference Extraction (for reverse-dependency graph) ---
@@ -752,6 +1260,7 @@ enum Token {
     Minus,
     Star,
     Slash,
+    Amp,
     LParen,
     RParen,
     Comma,
@@ -815,6 +1324,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, FormulaError> {
             '-' => { out.push(Token::Minus); i += 1; }
             '*' => { out.push(Token::Star); i += 1; }
             '/' => { out.push(Token::Slash); i += 1; }
+            '&' => { out.push(Token::Amp); i += 1; }
             '(' => { out.push(Token::LParen); i += 1; }
             ')' => { out.push(Token::RParen); i += 1; }
             ',' => { out.push(Token::Comma); i += 1; }
@@ -880,7 +1390,7 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_comparison(&mut self) -> Result<CellValue, FormulaError> {
-        let left = self.parse_add_sub()?;
+        let left = self.parse_concat()?;
         let Some(op) = self.peek().cloned() else {
             return Ok(left);
         };
@@ -891,7 +1401,7 @@ impl<'a> FormulaParser<'a> {
             return Ok(left);
         }
         self.pos += 1;
-        let right = self.parse_add_sub()?;
+        let right = self.parse_concat()?;
         if let CellValue::Error(e) = left {
             return Err(e);
         }
@@ -923,6 +1433,24 @@ impl<'a> FormulaParser<'a> {
             }
         };
         Ok(CellValue::Bool(res))
+    }
+
+    fn parse_concat(&mut self) -> Result<CellValue, FormulaError> {
+        let mut left = self.parse_add_sub()?;
+        while matches!(self.peek(), Some(Token::Amp)) {
+            self.pos += 1;
+            let right = self.parse_add_sub()?;
+            if let CellValue::Error(e) = left {
+                return Err(e);
+            }
+            if let CellValue::Error(e) = right {
+                return Err(e);
+            }
+            let mut joined = value_to_plain_string(&left);
+            joined.push_str(&value_to_plain_string(&right));
+            left = CellValue::Text(joined);
+        }
+        Ok(left)
     }
 
     fn parse_add_sub(&mut self) -> Result<CellValue, FormulaError> {
@@ -1084,7 +1612,51 @@ impl<'a> FormulaParser<'a> {
             return Ok(result);
         }
 
-        let mut args: Vec<Vec<CellValue>> = Vec::new();
+        // Lazy evaluation for IFERROR(expr, fallback)
+        if name == "IFERROR" {
+            let primary = self.parse_comparison();
+            let had_error = match &primary {
+                Err(_) | Ok(CellValue::Error(_)) => true,
+                Ok(_) => false,
+            };
+            if self.peek() != Some(&Token::Comma) {
+                return Err(FormulaError::Syntax);
+            }
+            self.pos += 1;
+            let result = if had_error {
+                self.parse_comparison()?
+            } else {
+                self.skip_arg_tokens()?;
+                primary.unwrap()
+            };
+            if self.peek() != Some(&Token::RParen) {
+                return Err(FormulaError::Syntax);
+            }
+            self.pos += 1;
+            return Ok(result);
+        }
+
+        enum FuncArg {
+            Scalar(CellValue),
+            Range {
+                rows: usize,
+                cols: usize,
+                values: Vec<CellValue>,
+            },
+        }
+        impl FuncArg {
+            fn values(&self) -> &[CellValue] {
+                match self {
+                    Self::Scalar(v) => std::slice::from_ref(v),
+                    Self::Range { values, .. } => values.as_slice(),
+                }
+            }
+            fn first(&self) -> Option<&CellValue> {
+                self.values().first()
+            }
+        }
+
+        let mut args: Vec<FuncArg> = Vec::new();
         if self.peek() != Some(&Token::RParen) {
             loop {
                 // Check for cell range `A1:B10`
@@ -1100,7 +1672,9 @@ impl<'a> FormulaParser<'a> {
                     let r_max = c1.row.max(c2.row);
                     let c_min = c1.col.min(c2.col);
                     let c_max = c1.col.max(c2.col);
-                    let mut vals = Vec::new();
+                    let rows = r_max - r_min + 1;
+                    let cols = c_max - c_min + 1;
+                    let mut vals = Vec::with_capacity(rows * cols);
                     for r in r_min..=r_max {
                         for c in c_min..=c_max {
                             let v = eval_cell_recursive(
@@ -1115,10 +1689,14 @@ impl<'a> FormulaParser<'a> {
                             vals.push(v);
                         }
                     }
-                    args.push(vals);
+                    args.push(FuncArg::Range {
+                        rows,
+                        cols,
+                        values: vals,
+                    });
                 } else {
                     let val = self.parse_comparison()?;
-                    args.push(vec![val]);
+                    args.push(FuncArg::Scalar(val));
                 }
 
                 if self.peek() == Some(&Token::Comma) {
@@ -1135,7 +1713,7 @@ impl<'a> FormulaParser<'a> {
 
         let flat_nums = || -> Vec<f64> {
             args.iter()
-                .flat_map(|g| g.iter())
+                .flat_map(|g| g.values().iter())
                 .filter_map(CellValue::as_number)
                 .collect()
         };
@@ -1196,6 +1774,103 @@ impl<'a> FormulaParser<'a> {
                 let factor = 10_f64.powi(digits.clamp(-6, 6));
                 Ok(CellValue::Number((n * factor).round() / factor))
             }
+            "AND" => {
+                if args.is_empty() {
+                    return Err(FormulaError::Syntax);
+                }
+                let mut all_true = true;
+                for v in args.iter().flat_map(|g| g.values().iter()) {
+                    if !cell_is_truthy(v) {
+                        all_true = false;
+                        break;
+                    }
+                }
+                Ok(CellValue::Bool(all_true))
+            }
+            "OR" => {
+                if args.is_empty() {
+                    return Err(FormulaError::Syntax);
+                }
+                let mut any_true = false;
+                for v in args.iter().flat_map(|g| g.values().iter()) {
+                    if cell_is_truthy(v) {
+                        any_true = true;
+                        break;
+                    }
+                }
+                Ok(CellValue::Bool(any_true))
+            }
+            "COUNTIF" => {
+                if args.len() < 2 {
+                    return Err(FormulaError::Syntax);
+                }
+                let crit = args[1].first().ok_or(FormulaError::Syntax)?;
+                let count = args[0]
+                    .values()
+                    .iter()
+                    .filter(|v| matches_criteria(v, crit))
+                    .count();
+                Ok(CellValue::Number(count as f64))
+            }
+            "SUMIF" => {
+                if args.len() < 2 {
+                    return Err(FormulaError::Syntax);
+                }
+                let crit = args[1].first().ok_or(FormulaError::Syntax)?;
+                let crit_vals = args[0].values();
+                let sum_vals = args.get(2).map(FuncArg::values).unwrap_or(crit_vals);
+                let mut total = 0.0_f64;
+                for (i, cv) in crit_vals.iter().enumerate() {
+                    if matches_criteria(cv, crit)
+                        && let Some(sv) = sum_vals.get(i)
+                        && let Some(n) = sv.as_number()
+                    {
+                        total += n;
+                    }
+                }
+                Ok(CellValue::Number(total))
+            }
+            "VLOOKUP" => {
+                if args.len() < 3 {
+                    return Err(FormulaError::Syntax);
+                }
+                let key = args[0].first().ok_or(FormulaError::Syntax)?;
+                let (rows, cols, table) = match &args[1] {
+                    FuncArg::Range { rows, cols, values } => (*rows, *cols, values.as_slice()),
+                    FuncArg::Scalar(v) => (1, 1, std::slice::from_ref(v)),
+                };
+                let col_idx = args[2]
+                    .first()
+                    .map(to_num)
+                    .transpose()?
+                    .ok_or(FormulaError::Value)? as isize;
+                if col_idx < 1 || (col_idx as usize) > cols {
+                    return Err(FormulaError::Ref);
+                }
+                let col_0 = (col_idx - 1) as usize;
+                let exact = args
+                    .get(3)
+                    .and_then(|g| g.first())
+                    .map(|v| !cell_is_truthy(v))
+                    .unwrap_or(true);
+                let mut approx_best: Option<usize> = None;
+                for r in 0..rows {
+                    let row_key = &table[r * cols];
+                    if cell_values_equal(row_key, key) {
+                        return Ok(table[r * cols + col_0].clone());
+                    }
+                    if !exact
+                        && let (CellValue::Number(rk), CellValue::Number(kv)) = (row_key, key)
+                        && rk <= kv
+                    {
+                        approx_best = Some(r);
+                    }
+                }
+                if let Some(best_r) = approx_best {
+                    return Ok(table[best_r * cols + col_0].clone());
+                }
+                Err(FormulaError::Na)
+            }
             "IF" => {
                 if args.len() < 2 {
                     return Err(FormulaError::Syntax);
@@ -1218,7 +1893,7 @@ impl<'a> FormulaParser<'a> {
             "CONCAT" => {
                 let joined: String = args
                     .iter()
-                    .flat_map(|g| g.iter())
+                    .flat_map(|g| g.values().iter())
                     .map(value_to_plain_string)
                     .collect();
                 Ok(CellValue::Text(joined))
@@ -1226,6 +1901,59 @@ impl<'a> FormulaParser<'a> {
             _ => Err(FormulaError::Syntax),
         }
     }
+}
+
+fn cell_is_truthy(v: &CellValue) -> bool {
+    match v {
+        CellValue::Bool(b) => *b,
+        CellValue::Number(n) => n.abs() > 1e-12,
+        CellValue::Text(s) => s.eq_ignore_ascii_case("TRUE"),
+        _ => false,
+    }
+}
+
+fn cell_values_equal(a: &CellValue, b: &CellValue) -> bool {
+    match (a.as_number(), b.as_number()) {
+        (Some(na), Some(nb)) => (na - nb).abs() < 1e-9,
+        _ => value_to_plain_string(a).eq_ignore_ascii_case(&value_to_plain_string(b)),
+    }
+}
+
+fn matches_criteria(val: &CellValue, crit: &CellValue) -> bool {
+    if let CellValue::Text(s) = crit {
+        let trimmed = s.trim();
+        for (op, rest) in [
+            (">=", trimmed.strip_prefix(">=")),
+            ("<=", trimmed.strip_prefix("<=")),
+            ("<>", trimmed.strip_prefix("<>")),
+            (">", trimmed.strip_prefix('>')),
+            ("<", trimmed.strip_prefix('<')),
+            ("=", trimmed.strip_prefix('=')),
+        ] {
+            if let Some(rhs) = rest {
+                let rhs = rhs.trim();
+                if let (Some(lv), Ok(rv)) = (val.as_number(), rhs.parse::<f64>()) {
+                    return match op {
+                        ">=" => lv >= rv - 1e-9,
+                        "<=" => lv <= rv + 1e-9,
+                        "<>" => (lv - rv).abs() >= 1e-9,
+                        ">" => lv > rv + 1e-9,
+                        "<" => lv < rv - 1e-9,
+                        "=" => (lv - rv).abs() < 1e-9,
+                        _ => false,
+                    };
+                }
+                let ls = value_to_plain_string(val);
+                return match op {
+                    "<>" => !ls.eq_ignore_ascii_case(rhs),
+                    "=" => ls.eq_ignore_ascii_case(rhs),
+                    _ => false,
+                };
+            }
+        }
+        return value_to_plain_string(val).eq_ignore_ascii_case(trimmed);
+    }
+    cell_values_equal(val, crit)
 }
 
 fn to_num(v: &CellValue) -> Result<f64, FormulaError> {
@@ -1329,5 +2057,70 @@ mod tests {
 
         assert_eq!(loaded.display_at(CellCoord { row: 4, col: 2 }), "123");
         assert_eq!(loaded.display_at(CellCoord { row: 9, col: 4 }), "246");
+    }
+
+    #[test]
+    fn wave3b_extra_functions_shift_refs_multisheet_and_structural_ops() {
+        let mut sheet = CalcSheet::new("P1", 30, 10);
+        sheet.set_cell_input(CellCoord { row: 0, col: 0 }, "Item".into());
+        sheet.set_cell_input(CellCoord { row: 0, col: 1 }, "Amount".into());
+        sheet.set_cell_input(CellCoord { row: 1, col: 0 }, "Alpha".into());
+        sheet.set_cell_input(CellCoord { row: 1, col: 1 }, "100".into());
+        sheet.set_cell_input(CellCoord { row: 2, col: 0 }, "Beta".into());
+        sheet.set_cell_input(CellCoord { row: 2, col: 1 }, "250".into());
+        sheet.set_cell_input(CellCoord { row: 3, col: 0 }, "Gamma".into());
+        sheet.set_cell_input(CellCoord { row: 3, col: 1 }, "50".into());
+
+        // SUMIF / COUNTIF / IFERROR / VLOOKUP / AND / OR / &
+        sheet.set_cell_input(CellCoord { row: 5, col: 0 }, "=COUNTIF(B2:B4, \">=100\")".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 1 }, "=SUMIF(B2:B4, \">=100\")".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 2 }, "=IFERROR(1/0, 777)".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 3 }, "=VLOOKUP(\"Beta\", A2:B4, 2, FALSE)".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 4 }, "=AND(1, B2>50)".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 5 }, "=OR(0, B4=50)".into());
+        sheet.set_cell_input(CellCoord { row: 5, col: 6 }, "=A2 & \"-\" & B2".into());
+
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 0 }), "2");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 1 }), "350");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 2 }), "777");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 3 }), "250");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 4 }), "TRUE");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 5 }), "TRUE");
+        assert_eq!(sheet.display_at(CellCoord { row: 5, col: 6 }), "Alpha-100");
+
+        // Relative reference shifting preserves $ locked axes
+        assert_eq!(
+            shift_formula_references("=SUM(B2:$E$2)+$A2", 2, 1),
+            "=SUM(C4:$E$2)+$A4"
+        );
+
+        // Sort descending by Amount (column 1), preserving row 0 header
+        let mut sortable = CalcSheet::new("Sort", 10, 4);
+        sortable.set_cell_input(CellCoord { row: 0, col: 0 }, "Name".into());
+        sortable.set_cell_input(CellCoord { row: 0, col: 1 }, "Score".into());
+        sortable.set_cell_input(CellCoord { row: 1, col: 0 }, "Low".into());
+        sortable.set_cell_input(CellCoord { row: 1, col: 1 }, "10".into());
+        sortable.set_cell_input(CellCoord { row: 2, col: 0 }, "High".into());
+        sortable.set_cell_input(CellCoord { row: 2, col: 1 }, "90".into());
+        assert!(sortable.sort_by_column(1, false, true));
+        assert_eq!(sortable.display_at(CellCoord { row: 1, col: 0 }), "High");
+
+        // Row insert shifts formula references
+        sortable.set_cell_input(CellCoord { row: 3, col: 1 }, "=B2+1".into());
+        sortable.insert_row(1);
+        assert_eq!(sortable.raw_at(CellCoord { row: 4, col: 1 }), "=B3+1");
+
+        // Multi-sheet XLSX roundtrip
+        let wb = CalcWorkbook::sample_workbook();
+        assert_eq!(wb.sheets.len(), 2);
+        let tmp = std::env::temp_dir().join(format!(
+            "slintrust_calc_multisheet_{}.xlsx",
+            std::process::id()
+        ));
+        wb.export_xlsx(&tmp).expect("multisheet xlsx export");
+        let loaded_wb = CalcWorkbook::import_xlsx(&tmp).expect("multisheet xlsx import");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded_wb.sheets.len(), 2);
+        assert_eq!(loaded_wb.sheets[1].name, "Summary");
     }
 }

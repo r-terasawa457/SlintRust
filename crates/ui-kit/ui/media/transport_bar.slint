@@ -8,6 +8,10 @@ export component MediaTransportBar inherits Rectangle {
     in property <string> current-timecode: "00:00.00";
     in property <string> total-timecode: "00:00.00";
     in property <string> speed-label: "1.0x";
+    in property <bool> show-volume-controls: false;
+    in property <bool> muted: false;
+    in property <float> volume: 1.0;
+    in property <string> audio-status-label: "";
 
     callback toggle-play();
     callback jump-start();
@@ -17,6 +21,8 @@ export component MediaTransportBar inherits Rectangle {
     callback seek-ratio(float);
     callback cycle-speed();
     callback toggle-loop();
+    callback toggle-mute();
+    callback set-volume(float);
 
     height: 44px;
     background: UiTokens.bg-elevated;
@@ -174,6 +180,99 @@ export component MediaTransportBar inherits Rectangle {
             border-color: root.looping ? UiTokens.accent : UiTokens.border-subtle;
             Text { text: "Loop"; color: root.looping ? UiTokens.accent : UiTokens.text-muted; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
             TouchArea { clicked => { root.toggle-loop(); } }
+        }
+
+        if root.show-volume-controls: HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+
+            Rectangle {
+                width: 44px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: root.muted ? UiTokens.badge-warn-bg : (mute-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+                border-width: 1px;
+                border-color: root.muted ? UiTokens.badge-warn-fg : UiTokens.border-subtle;
+                accessible-role: button;
+                accessible-label: root.muted ? "Unmute audio" : "Mute audio";
+                Text {
+                    text: root.muted ? "Mute" : "Vol";
+                    color: root.muted ? UiTokens.badge-warn-fg : UiTokens.text-primary;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                mute-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-mute(); }
+                }
+            }
+
+            vol-track := Rectangle {
+                width: 56px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                background: transparent;
+
+                Rectangle {
+                    y: (parent.height - 5px) / 2;
+                    width: parent.width;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: UiTokens.bg-surface-alt;
+                    border-width: 1px;
+                    border-color: UiTokens.border-subtle;
+
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * (root.muted ? 0.0 : Math.clamp(root.volume, 0.0, 1.0));
+                        height: 100%;
+                        border-radius: 2.5px;
+                        background: UiTokens.accent;
+                    }
+                }
+
+                vol-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    pointer-event(ev) => {
+                        if ((ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left)
+                            || (ev.kind == PointerEventKind.move && self.pressed))
+                            && vol-track.width > 1px
+                        {
+                            root.set-volume(Math.clamp(self.mouse-x / vol-track.width, 0.0, 1.0));
+                        }
+                    }
+                    moved => {
+                        if self.pressed && vol-track.width > 1px {
+                            root.set-volume(Math.clamp(self.mouse-x / vol-track.width, 0.0, 1.0));
+                        }
+                    }
+                }
+            }
+
+            if root.audio-status-label != "": Rectangle {
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: UiTokens.bg-surface-alt;
+                border-width: 1px;
+                border-color: UiTokens.border-subtle;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: root.audio-status-label;
+                        color: UiTokens.text-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 }

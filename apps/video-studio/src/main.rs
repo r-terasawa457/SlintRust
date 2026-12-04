@@ -6,6 +6,8 @@
 mod compositor;
 mod controller;
 mod exporter;
+mod media_io;
+mod project;
 mod snapshot;
 #[cfg(test)]
 mod ui_tests;

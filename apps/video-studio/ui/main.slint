@@ -18,7 +18,17 @@ export struct MediaBinItem {
     label: string,
     kind: string,
     duration-text: string,
+    meta-text: string,
     color-swatch: color,
+    thumbnail: image,
+    has-thumbnail: bool,
+}
+
+export struct TimelineMarkerItem {
+    marker-id: int,
+    x-px: length,
+    label: string,
+    color: color,
 }
 
 export struct RulerTickItem {
@@ -44,7 +54,9 @@ export struct TimelineTrackItem {
     name: string,
     kind: string,
     muted: bool,
+    solo: bool,
     locked: bool,
+    selected: bool,
     clips: [TimelineClipItem],
 }
 
@@ -87,8 +99,10 @@ export component VideoStudioWindow inherits Window {
     }
     in-out property <string> locale-code: "ja";
     in-out property <string> status-text: "Ready";
+    in-out property <string> project-label: "Untitled.slproj";
     in-out property <bool> can-undo: false;
     in-out property <bool> can-redo: false;
+    in property <[string]> recent-projects: [];
 
     // Preview monitor state
     in-out property <image> preview-image;
@@ -114,8 +128,15 @@ export component VideoStudioWindow inherits Window {
     in-out property <bool> hover-edge-resize: false;
     in-out property <bool> hover-clip-move: false;
     in-out property <length> playhead-x: 102px;
-    property <bool> shift-held: false;
-    property <bool> ctrl-held: false;
+    in-out property <bool> shift-held: false;
+    in-out property <bool> ctrl-held: false;
+    in-out property <int> selected-clip-count: 1;
+    in-out property <bool> in-out-active: false;
+    in-out property <length> in-x-px: 0px;
+    in-out property <length> out-x-px: 0px;
+    in-out property <string> in-out-label: "";
+    in-out property <bool> export-in-out-only: false;
+    in property <[TimelineMarkerItem]> timeline-markers: [];
 
     // Selected clip inspector
     in-out property <int> selected-clip-id: -1;
@@ -170,9 +191,16 @@ export component VideoStudioWindow inherits Window {
     callback toggle-locale();
     callback undo();
     callback redo();
+    callback open-project();
+    callback save-project();
+    callback save-project-as();
+    callback open-recent-project(string);
     callback import-media-file();
     callback add-bin-clip(string, string);
     callback toggle-play();
+    callback shuttle-j();
+    callback shuttle-k();
+    callback shuttle-l();
     callback jump-start();
     callback step-back();
     callback step-forward();
@@ -191,6 +219,7 @@ export component VideoStudioWindow inherits Window {
     callback timeline-lane-middle-down(length);
     callback timeline-lane-hover(int, length);
     callback timeline-lane-pointer-move(length);
+    callback timeline-lane-pointer-move-xy(length, length);
     callback timeline-lane-pointer-up();
     callback trim-clip-left(int, float);
     callback trim-clip-right(int, float);
@@ -199,7 +228,18 @@ export component VideoStudioWindow inherits Window {
     callback delete-selected();
     callback ripple-delete-selected-clip();
     callback toggle-track-mute(int);
+    callback toggle-track-solo(int);
     callback toggle-track-lock(int);
+    callback select-track(int);
+    callback add-track(string);
+    callback remove-track(int);
+    callback move-track(int, int);
+    callback toggle-marker();
+    callback jump-prev-marker();
+    callback jump-next-marker();
+    callback set-in-point();
+    callback set-out-point();
+    callback clear-in-out();
     callback set-transition(int);
     callback update-transition-dur(float);
     callback set-grade-preset(int);
@@ -260,6 +300,18 @@ export component VideoStudioWindow inherits Window {
                     return accept;
                 }
             }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "s" || ev.text == "S") {
+                root.save-project-as();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
+                root.save-project();
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "o" || ev.text == "O") {
+                root.open-project();
+                return accept;
+            }
             if !root.export-dialog-open && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open && !root.title-edit-focused {
                 if ev.modifiers.control && ev.modifiers.shift && (ev.text == "z" || ev.text == "Z") {
                     root.redo();
@@ -284,11 +336,19 @@ export component VideoStudioWindow inherits Window {
         }
 
         key-pressed(ev) => {
-            if !root.export-dialog-open && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open {
+            if !root.export-dialog-open && !root.command-palette-open && !root.shortcut-overlay-open && !root.close-confirm-open && !root.about-open && !root.title-edit-focused {
                 if ev.text == "?" { root.open-shortcuts(); return accept; }
                 if ev.text == " " { root.toggle-play(); return accept; }
                 if ev.text == Key.LeftArrow { root.step-back(); return accept; }
                 if ev.text == Key.RightArrow { root.step-forward(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "j" || ev.text == "J") { root.shuttle-j(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "k" || ev.text == "K") { root.shuttle-k(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "l" || ev.text == "L") { root.shuttle-l(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "m" || ev.text == "M") { root.toggle-marker(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && ev.text == "[" { root.jump-prev-marker(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && ev.text == "]" { root.jump-next-marker(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "i" || ev.text == "I") { root.set-in-point(); return accept; }
+                if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "o" || ev.text == "O") { root.set-out-point(); return accept; }
                 if !ev.modifiers.control && !ev.modifiers.alt && (ev.text == "s" || ev.text == "S") {
                     root.split-at-playhead();
                     return accept;
@@ -332,6 +392,27 @@ export component VideoStudioWindow inherits Window {
                     }
 
                     Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
+
+                    Rectangle {
+                        width: 46px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Open"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-project(); } }
+                    }
+                    Rectangle {
+                        width: 46px; height: 28px; y: 10px; border-radius: 5px;
+                        background: UiTokens.bg-surface-alt; border-width: 1px; border-color: UiTokens.border;
+                        Text { text: "Save"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.save-project(); } }
+                    }
+                    Text {
+                        text: root.project-label;
+                        color: UiTokens.text-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                        max-width: 140px;
+                        overflow: elide;
+                    }
 
                     Rectangle {
                         width: 54px; height: 28px; y: 10px; border-radius: 5px;
@@ -471,14 +552,19 @@ export component VideoStudioWindow inherits Window {
 
                                 HorizontalLayout {
                                     padding-left: 8px; padding-right: 8px; spacing: 8px;
-                                    Rectangle {
+                                    if item.has-thumbnail: Image {
+                                        width: 40px; height: 30px; y: 9px;
+                                        source: item.thumbnail;
+                                        image-fit: cover;
+                                    }
+                                    if !item.has-thumbnail: Rectangle {
                                         width: 8px; height: 30px; y: 9px; border-radius: 3px;
                                         background: item.color-swatch;
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1; alignment: center; spacing: 2px;
                                         Text { text: item.label; color: UiTokens.text-primary; font-size: 11px; font-weight: 600; overflow: elide; }
-                                        Text { text: item.kind + "  •  " + item.duration-text; color: UiTokens.text-muted; font-size: 10px; }
+                                        Text { text: item.meta-text != "" ? item.meta-text : (item.kind + "  •  " + item.duration-text); color: UiTokens.text-muted; font-size: 10px; overflow: elide; }
                                     }
                                     Text { text: "+"; color: UiTokens.accent; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                                 }
@@ -486,6 +572,20 @@ export component VideoStudioWindow inherits Window {
                                 bin-ta := TouchArea {
                                     clicked => { root.add-bin-clip(item.source-id, item.kind); }
                                 }
+                            }
+                        }
+
+                        if root.recent-projects.length > 0: VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Recent Projects"; color: UiTokens.text-muted; font-size: 10px; font-weight: 700; }
+                            for rp in root.recent-projects: Rectangle {
+                                height: 22px; border-radius: 4px;
+                                background: rp-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 6px;
+                                    Text { text: rp; color: UiTokens.text-secondary; font-size: 9px; overflow: elide; vertical-alignment: center; }
+                                }
+                                rp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-recent-project(rp); } }
                             }
                         }
                     }
@@ -835,6 +935,69 @@ export component VideoStudioWindow inherits Window {
                                 TouchArea { clicked => { root.toggle-snap(); } }
                             }
 
+                            Rectangle { width: 1px; height: 18px; y: 9px; background: UiTokens.border-subtle; }
+
+                            // Dynamic track creation (+V / +T / +A)
+                            for tr_add in [
+                                { id: "video", lbl: "+V" },
+                                { id: "overlay", lbl: "+T" },
+                                { id: "audio", lbl: "+A" },
+                            ]: Rectangle {
+                                width: 28px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: tr_add.lbl; color: UiTokens.text-primary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.add-track(tr_add.id); } }
+                            }
+
+                            Rectangle { width: 1px; height: 18px; y: 9px; background: UiTokens.border-subtle; }
+
+                            // Markers & In/Out controls
+                            Rectangle {
+                                width: 26px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "M"; color: #f59e0b; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.toggle-marker(); } }
+                            }
+                            Rectangle {
+                                width: 22px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "["; color: UiTokens.text-secondary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.jump-prev-marker(); } }
+                            }
+                            Rectangle {
+                                width: 22px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "]"; color: UiTokens.text-secondary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.jump-next-marker(); } }
+                            }
+                            Rectangle {
+                                width: 24px; height: 24px; y: 6px; border-radius: 4px;
+                                background: root.in-out-active ? UiTokens.bg-selected : UiTokens.bg-elevated;
+                                border-width: 1px; border-color: root.in-out-active ? UiTokens.accent : UiTokens.border;
+                                Text { text: "I"; color: UiTokens.text-primary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.set-in-point(); } }
+                            }
+                            Rectangle {
+                                width: 24px; height: 24px; y: 6px; border-radius: 4px;
+                                background: root.in-out-active ? UiTokens.bg-selected : UiTokens.bg-elevated;
+                                border-width: 1px; border-color: root.in-out-active ? UiTokens.accent : UiTokens.border;
+                                Text { text: "O"; color: UiTokens.text-primary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.set-out-point(); } }
+                            }
+                            if root.in-out-active: Rectangle {
+                                width: 42px; height: 24px; y: 6px; border-radius: 4px;
+                                background: UiTokens.bg-elevated; border-width: 1px; border-color: UiTokens.border;
+                                Text { text: "Clr I/O"; color: UiTokens.text-muted; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.clear-in-out(); } }
+                            }
+                            if root.selected-clip-count > 1: Text {
+                                text: root.selected-clip-count + " sel";
+                                color: UiTokens.accent;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
                             Rectangle { horizontal-stretch: 1; background: transparent; }
 
                             Text { text: "Zoom (" + Math.round(root.px-per-sec) + " px/s)"; color: UiTokens.text-secondary; font-size: 11px; vertical-alignment: center; }
@@ -891,6 +1054,26 @@ export component VideoStudioWindow inherits Window {
                                         }
                                     }
 
+                                    // In/Out range bar on ruler
+                                    if root.in-out-active: Rectangle {
+                                        x: root.in-x-px;
+                                        y: 18px;
+                                        width: Math.max(4px, root.out-x-px - root.in-x-px);
+                                        height: 6px;
+                                        background: #38bdf8aa;
+                                        border-radius: 2px;
+                                    }
+
+                                    // Timeline marker pins on ruler
+                                    for mk in root.timeline-markers: Rectangle {
+                                        x: mk.x-px - 4px;
+                                        y: 12px;
+                                        width: 8px;
+                                        height: 11px;
+                                        border-radius: 2px;
+                                        background: mk.color;
+                                    }
+
                                     ruler-ta := TouchArea {
                                         width: 100%; height: 100%;
                                         mouse-cursor: pointer;
@@ -933,146 +1116,214 @@ export component VideoStudioWindow inherits Window {
                                 }
                             }
 
-                            // 4 Tracks (V2, V1, T1, A1)
-                            for tr in root.tracks: HorizontalLayout {
-                                height: 54px;
-                                spacing: 0px;
+                            // Vertically scrollable dynamic tracks (5+ tracks supported cleanly)
+                            tracks-flick := Flickable {
+                                vertical-stretch: 1;
+                                interactive: false;
+                                content-height: Math.max(self.height, root.tracks.length * 54px);
 
-                                // Track Header (Name + Mute + Lock)
-                                Rectangle {
-                                    width: 128px;
-                                    background: UiTokens.bg-surface;
-                                    border-width: 1px;
-                                    border-color: UiTokens.border-subtle;
+                                VerticalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: tracks-flick.width;
+                                    spacing: 0px;
 
-                                    VerticalLayout {
-                                        padding: 6px;
-                                        spacing: 4px;
-                                        Text { text: tr.name; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; overflow: elide; }
-                                        HorizontalLayout {
-                                            spacing: 4px;
-                                            Rectangle {
-                                                width: 28px; height: 18px; border-radius: 3px;
-                                                background: tr.muted ? #ef4444 : UiTokens.bg-surface-alt;
-                                                border-width: 1px; border-color: UiTokens.border;
-                                                Text { text: "M"; color: tr.muted ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                                TouchArea { clicked => { root.toggle-track-mute(tr.track-id); } }
+                                    for tr in root.tracks: HorizontalLayout {
+                                        height: 54px;
+                                        spacing: 0px;
+
+                                        // Track Header (Name + M / S / L / Up / Down / Del)
+                                        Rectangle {
+                                            width: 128px;
+                                            background: tr.selected ? UiTokens.bg-selected : UiTokens.bg-surface;
+                                            border-width: 1px;
+                                            border-color: tr.selected ? UiTokens.accent : UiTokens.border-subtle;
+
+                                            TouchArea {
+                                                clicked => { root.select-track(tr.track-id); }
                                             }
-                                            Rectangle {
-                                                width: 28px; height: 18px; border-radius: 3px;
-                                                background: tr.locked ? #f59e0b : UiTokens.bg-surface-alt;
-                                                border-width: 1px; border-color: UiTokens.border;
-                                                Text { text: "L"; color: tr.locked ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                                TouchArea { clicked => { root.toggle-track-lock(tr.track-id); } }
+
+                                            VerticalLayout {
+                                                padding: 4px;
+                                                spacing: 3px;
+                                                HorizontalLayout {
+                                                    spacing: 2px;
+                                                    Text { text: tr.name; color: UiTokens.text-primary; font-size: 10px; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                                    Rectangle {
+                                                        width: 15px; height: 15px; border-radius: 3px;
+                                                        background: UiTokens.bg-surface-alt;
+                                                        Text { text: "↑"; color: UiTokens.text-muted; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.move-track(tr.track-id, -1); } }
+                                                    }
+                                                    Rectangle {
+                                                        width: 15px; height: 15px; border-radius: 3px;
+                                                        background: UiTokens.bg-surface-alt;
+                                                        Text { text: "↓"; color: UiTokens.text-muted; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.move-track(tr.track-id, 1); } }
+                                                    }
+                                                    if root.tracks.length > 1: Rectangle {
+                                                        width: 15px; height: 15px; border-radius: 3px;
+                                                        background: UiTokens.badge-error-bg;
+                                                        Text { text: "×"; color: UiTokens.badge-error-fg; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.remove-track(tr.track-id); } }
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Rectangle {
+                                                        width: 24px; height: 18px; border-radius: 3px;
+                                                        background: tr.muted ? #ef4444 : UiTokens.bg-surface-alt;
+                                                        border-width: 1px; border-color: UiTokens.border;
+                                                        Text { text: "M"; color: tr.muted ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-track-mute(tr.track-id); } }
+                                                    }
+                                                    Rectangle {
+                                                        width: 24px; height: 18px; border-radius: 3px;
+                                                        background: tr.solo ? #eab308 : UiTokens.bg-surface-alt;
+                                                        border-width: 1px; border-color: tr.solo ? #eab308 : UiTokens.border;
+                                                        Text { text: "S"; color: tr.solo ? #0f172a : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-track-solo(tr.track-id); } }
+                                                    }
+                                                    Rectangle {
+                                                        width: 24px; height: 18px; border-radius: 3px;
+                                                        background: tr.locked ? #f59e0b : UiTokens.bg-surface-alt;
+                                                        border-width: 1px; border-color: UiTokens.border;
+                                                        Text { text: "L"; color: tr.locked ? #ffffff : UiTokens.text-secondary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-track-lock(tr.track-id); } }
+                                                    }
+                                                }
                                             }
                                         }
-                                    }
-                                }
 
-                                // Track Lane with stationary lane-level drag TouchArea
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    background: tr.muted ? UiTokens.bg-surface-alt : UiTokens.bg-app;
-                                    border-width: 1px;
-                                    border-color: UiTokens.border-subtle;
-                                    clip: true;
+                                        // Track Lane with stationary lane-level drag TouchArea
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            background: tr.muted ? UiTokens.bg-surface-alt : UiTokens.bg-app;
+                                            border-width: 1px;
+                                            border-color: UiTokens.border-subtle;
+                                            clip: true;
 
-                                    for clip in tr.clips: Rectangle {
-                                        x: clip.x-px;
-                                        y: 5px;
-                                        width: Math.max(24px, clip.w-px);
-                                        height: 44px;
-                                        border-radius: 5px;
-                                        background: clip.clip-color;
-                                        border-width: clip.selected ? 2px : 1px;
-                                        border-color: clip.selected ? #f8fafc : #00000055;
-                                        opacity: tr.muted ? 0.45 : 1.0;
-                                        clip: true;
+                                            if root.in-out-active: Rectangle {
+                                                x: root.in-x-px;
+                                                y: 0px;
+                                                width: Math.max(4px, root.out-x-px - root.in-x-px);
+                                                height: parent.height;
+                                                background: #38bdf818;
+                                            }
 
-                                        // Audio waveform peaks visualization
-                                        if clip.is-audio: HorizontalLayout {
-                                            x: 4px; y: 18px;
-                                            width: parent.width - 8px;
-                                            height: 22px;
-                                            spacing: 2px;
-                                            alignment: stretch;
-                                            for pk in clip.waveform-bars: Rectangle {
-                                                horizontal-stretch: 1;
-                                                y: parent.height * (1.0 - Math.clamp(pk, 0.1, 1.0));
-                                                height: parent.height * Math.clamp(pk, 0.1, 1.0);
-                                                background: #ffffff66;
-                                                border-radius: 1px;
-                                            }
-                                        }
+                                            for clip in tr.clips: Rectangle {
+                                                x: clip.x-px;
+                                                y: 5px;
+                                                width: Math.max(24px, clip.w-px);
+                                                height: 44px;
+                                                border-radius: 5px;
+                                                background: clip.clip-color;
+                                                border-width: clip.selected ? 2px : 1px;
+                                                border-color: clip.selected ? #f8fafc : #00000055;
+                                                opacity: tr.muted ? 0.45 : 1.0;
+                                                clip: true;
 
-                                        HorizontalLayout {
-                                            padding-left: 6px; padding-right: 6px; padding-top: 3px;
-                                            spacing: 4px;
-                                            Text {
-                                                text: clip.label;
-                                                color: #ffffff;
-                                                font-size: 10px;
-                                                font-weight: 700;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                            }
-                                            if clip.transition-badge != "": Rectangle {
-                                                width: 34px; height: 14px; border-radius: 3px;
-                                                background: #00000055;
-                                                Text { text: clip.transition-badge; color: #e2e8f0; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
+                                                // Audio waveform peaks visualization
+                                                if clip.is-audio: HorizontalLayout {
+                                                    x: 4px; y: 18px;
+                                                    width: parent.width - 8px;
+                                                    height: 22px;
+                                                    spacing: 2px;
+                                                    alignment: stretch;
+                                                    for pk in clip.waveform-bars: Rectangle {
+                                                        horizontal-stretch: 1;
+                                                        y: parent.height * (1.0 - Math.clamp(pk, 0.1, 1.0));
+                                                        height: parent.height * Math.clamp(pk, 0.1, 1.0);
+                                                        background: #ffffff66;
+                                                        border-radius: 1px;
+                                                    }
+                                                }
 
-                                    // Stationary lane-level TouchArea: immune to clip model updates & local-coord oscillation
-                                    lane-ta := TouchArea {
-                                        width: 100%; height: 100%;
-                                        mouse-cursor: tr.locked ? not-allowed
-                                            : (self.pressed ? grabbing
-                                            : (root.hover-edge-resize ? ew-resize
-                                            : (root.hover-clip-move ? grab : pointer)));
-                                        accessible-role: groupbox;
-                                        accessible-label: "Track Lane " + tr.name;
-                                        pointer-event(ev) => {
-                                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                                root-scope.focus();
-                                                root.timeline-lane-pointer-down(tr.track-id, self.mouse-x);
-                                            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.middle {
-                                                root-scope.focus();
-                                                root.timeline-lane-middle-down(self.mouse-x);
-                                            } else if ev.kind == PointerEventKind.move && self.pressed {
-                                                root.timeline-lane-pointer-move(self.mouse-x);
-                                            } else if ev.kind == PointerEventKind.cancel
-                                                || (ev.kind == PointerEventKind.up && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.middle))
-                                            {
-                                                root.timeline-lane-pointer-up();
+                                                HorizontalLayout {
+                                                    padding-left: 6px; padding-right: 6px; padding-top: 3px;
+                                                    spacing: 4px;
+                                                    Text {
+                                                        text: clip.label;
+                                                        color: #ffffff;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        overflow: elide;
+                                                        horizontal-stretch: 1;
+                                                    }
+                                                    if clip.transition-badge != "": Rectangle {
+                                                        width: 34px; height: 14px; border-radius: 3px;
+                                                        background: #00000055;
+                                                        Text { text: clip.transition-badge; color: #e2e8f0; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
+                                                    }
+                                                }
                                             }
-                                        }
-                                        moved => {
-                                            if self.pressed {
-                                                root.timeline-lane-pointer-move(self.mouse-x);
-                                            } else {
-                                                root.timeline-lane-hover(tr.track-id, self.mouse-x);
+
+                                            // Stationary lane-level TouchArea: immune to clip model updates & local-coord oscillation
+                                            lane-ta := TouchArea {
+                                                width: 100%; height: 100%;
+                                                mouse-cursor: tr.locked ? not-allowed
+                                                    : (self.pressed ? grabbing
+                                                    : (root.hover-edge-resize ? ew-resize
+                                                    : (root.hover-clip-move ? grab : pointer)));
+                                                accessible-role: groupbox;
+                                                accessible-label: "Track Lane " + tr.name;
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                        root-scope.focus();
+                                                        root.timeline-lane-pointer-down(tr.track-id, self.mouse-x);
+                                                    } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.middle {
+                                                        root-scope.focus();
+                                                        root.timeline-lane-middle-down(self.mouse-x);
+                                                    } else if ev.kind == PointerEventKind.move && self.pressed {
+                                                        root.timeline-lane-pointer-move-xy(self.mouse-x, self.mouse-y);
+                                                    } else if ev.kind == PointerEventKind.cancel
+                                                        || (ev.kind == PointerEventKind.up && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.middle))
+                                                    {
+                                                        root.timeline-lane-pointer-up();
+                                                    }
+                                                }
+                                                moved => {
+                                                    if self.pressed {
+                                                        root.timeline-lane-pointer-move-xy(self.mouse-x, self.mouse-y);
+                                                    } else {
+                                                        root.timeline-lane-hover(tr.track-id, self.mouse-x);
+                                                    }
+                                                }
+                                                scroll-event(ev) => {
+                                                    if root.ctrl-held && ev.delta-y != 0px {
+                                                        root.zoom-timeline-at(ev.delta-y / 1px, self.mouse-x);
+                                                        return accept;
+                                                    }
+                                                    if ev.delta-x != 0px {
+                                                        root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-x / 1px) / Math.max(1.0, root.px-per-sec));
+                                                        return accept;
+                                                    }
+                                                    if root.shift-held && ev.delta-y != 0px {
+                                                        root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-y / 1px) / Math.max(1.0, root.px-per-sec));
+                                                        return accept;
+                                                    }
+                                                    let max-v = Math.max(0px, tracks-flick.content-height - tracks-flick.height);
+                                                    if max-v > 0px && ev.delta-y != 0px {
+                                                        tracks-flick.content-y = clamp(tracks-flick.content-y + ev.delta-y, -max-v, 0px);
+                                                        return accept;
+                                                    }
+                                                    reject
+                                                }
                                             }
-                                        }
-                                        scroll-event(ev) => {
-                                            if root.ctrl-held && ev.delta-y != 0px {
-                                                root.zoom-timeline-at(ev.delta-y / 1px, self.mouse-x);
-                                                return accept;
-                                            }
-                                            if ev.delta-x != 0px {
-                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-x / 1px) / Math.max(1.0, root.px-per-sec));
-                                                return accept;
-                                            }
-                                            if root.shift-held && ev.delta-y != 0px {
-                                                root.scroll-timeline-sec(root.scroll-x-sec - (ev.delta-y / 1px) / Math.max(1.0, root.px-per-sec));
-                                                return accept;
-                                            }
-                                            reject
                                         }
                                     }
                                 }
                             }
+                        }
+
+                        // Marker vertical lines across tracks
+                        for mk in root.timeline-markers: Rectangle {
+                            visible: mk.x-px >= 0px && mk.x-px <= ruler-area.width;
+                            x: 128px + mk.x-px;
+                            y: 24px;
+                            width: 1px;
+                            height: parent.height - 24px;
+                            background: #f59e0b55;
                         }
 
                         // Vertical Snap Guide Line (yellow/cyan) across all tracks during drag/trim
@@ -1226,7 +1477,7 @@ export component VideoStudioWindow inherits Window {
         TouchArea { clicked => { root.export-dialog-open = false; root-scope.focus(); } }
 
         Rectangle {
-            width: 440px; height: 320px;
+            width: 440px; height: 356px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: UiTokens.bg-elevated;
@@ -1292,6 +1543,21 @@ export component VideoStudioWindow inherits Window {
                         border-width: 1px; border-color: root.export-fps == fps_v ? UiTokens.accent : UiTokens.border;
                         Text { text: fps_v + " fps"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { mouse-cursor: pointer; clicked => { root.export-fps = fps_v; } }
+                    }
+                }
+
+                if root.in-out-active: HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 26px; horizontal-stretch: 1; border-radius: 5px;
+                        background: root.export-in-out-only ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+                        border-width: 1px; border-color: root.export-in-out-only ? UiTokens.accent : UiTokens.border;
+                        Text {
+                            text: (root.export-in-out-only ? "[x] " : "[ ] ") + "Export In/Out Range (" + root.in-out-label + ")";
+                            color: UiTokens.text-primary; font-size: 10px; font-weight: 600;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.export-in-out-only = !root.export-in-out-only; } }
                     }
                 }
 

@@ -219,8 +219,18 @@ pub struct TimelineTrack {
     pub name: String,
     pub kind: TrackKind,
     pub muted: bool,
+    pub solo: bool,
     pub locked: bool,
     pub clips: Vec<TimelineClip>,
+}
+
+/// Named marker pinned to a timestamp on the timeline ruler.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineMarker {
+    pub id: u64,
+    pub time_sec: f64,
+    pub label: String,
+    pub color_hex: String,
 }
 
 /// Tick mark on the timeline timecode ruler.
@@ -253,6 +263,10 @@ pub struct SnapEditResult {
 #[derive(Debug, Clone)]
 pub struct TimelineState {
     pub tracks: Vec<TimelineTrack>,
+    pub markers: Vec<TimelineMarker>,
+    pub in_point_sec: Option<f64>,
+    pub out_point_sec: Option<f64>,
+    pub selected_track_id: usize,
     pub playhead_sec: f64,
     pub px_per_sec: f32,
     pub scroll_x_sec: f64,
@@ -261,6 +275,7 @@ pub struct TimelineState {
     pub selected_clip_ids: Vec<u64>,
     pub fps: f64,
     next_clip_id: u64,
+    next_marker_id: u64,
 }
 
 const MIN_CLIP_DURATION_SEC: f64 = 0.25;
@@ -270,6 +285,10 @@ impl TimelineState {
     pub fn new(fps: f64) -> Self {
         Self {
             tracks: Vec::new(),
+            markers: Vec::new(),
+            in_point_sec: None,
+            out_point_sec: None,
+            selected_track_id: 0,
             playhead_sec: 0.0,
             px_per_sec: 64.0,
             scroll_x_sec: 0.0,
@@ -278,6 +297,7 @@ impl TimelineState {
             selected_clip_ids: Vec::new(),
             fps: fps.max(1.0),
             next_clip_id: 1,
+            next_marker_id: 1,
         }
     }
 
@@ -310,6 +330,43 @@ impl TimelineState {
         self.selected_clip_ids.clear();
     }
 
+    /// Select all clips between `anchor_id` and `target_id` (same track if they share one,
+    /// otherwise ordered by `(start_sec, track_id)` across tracks).
+    pub fn select_clip_range(&mut self, anchor_id: u64, target_id: u64) {
+        let Some((anchor_tr, _)) = self.locate_clip(anchor_id) else {
+            self.select_clip(Some(target_id));
+            return;
+        };
+        let Some((target_tr, _)) = self.locate_clip(target_id) else {
+            return;
+        };
+
+        let mut ordered: Vec<(u64, f64, usize)> = if anchor_tr == target_tr {
+            self.tracks[anchor_tr]
+                .clips
+                .iter()
+                .map(|c| (c.id, c.start_sec, c.track_id))
+                .collect()
+        } else {
+            self.tracks
+                .iter()
+                .flat_map(|t| t.clips.iter().map(|c| (c.id, c.start_sec, c.track_id)))
+                .collect()
+        };
+        ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+
+        let Some(p1) = ordered.iter().position(|&(id, _, _)| id == anchor_id) else {
+            self.select_clip(Some(target_id));
+            return;
+        };
+        let Some(p2) = ordered.iter().position(|&(id, _, _)| id == target_id) else {
+            return;
+        };
+        let (lo, hi) = if p1 <= p2 { (p1, p2) } else { (p2, p1) };
+        self.selected_clip_ids = ordered[lo..=hi].iter().map(|&(id, _, _)| id).collect();
+        self.selected_clip_id = Some(target_id);
+    }
+
     pub fn add_track(&mut self, name: impl Into<String>, kind: TrackKind) -> usize {
         let id = self.tracks.len();
         self.tracks.push(TimelineTrack {
@@ -317,6 +374,7 @@ impl TimelineState {
             name: name.into(),
             kind,
             muted: false,
+            solo: false,
             locked: false,
             clips: Vec::new(),
         });
@@ -335,6 +393,9 @@ impl TimelineState {
             }
         }
         self.reindex_tracks();
+        if self.selected_track_id >= self.tracks.len() {
+            self.selected_track_id = self.tracks.len().saturating_sub(1);
+        }
         let ph = self.playhead_sec;
         self.set_playhead(ph);
         true
@@ -347,6 +408,9 @@ impl TimelineState {
         let tr = self.tracks.remove(from_idx);
         self.tracks.insert(to_idx, tr);
         self.reindex_tracks();
+        if self.selected_track_id == from_idx {
+            self.selected_track_id = to_idx;
+        }
         true
     }
 
@@ -426,6 +490,34 @@ impl TimelineState {
         }
     }
 
+    pub fn toggle_track_solo(&mut self, track_id: usize) -> bool {
+        if let Some(track) = self.tracks.get_mut(track_id) {
+            track.solo = !track.solo;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns whether `track_id` should be rendered/mixed, respecting both Mute and per-`TrackKind` Solo.
+    pub fn is_track_active(&self, track_id: usize) -> bool {
+        let Some(track) = self.tracks.get(track_id) else {
+            return false;
+        };
+        if track.muted {
+            return false;
+        }
+        let any_solo_for_kind = self
+            .tracks
+            .iter()
+            .any(|t| t.kind == track.kind && t.solo);
+        if any_solo_for_kind {
+            track.solo
+        } else {
+            true
+        }
+    }
+
     pub fn toggle_track_lock(&mut self, track_id: usize) -> bool {
         if let Some(track) = self.tracks.get_mut(track_id) {
             track.locked = !track.locked;
@@ -435,8 +527,111 @@ impl TimelineState {
         }
     }
 
+    pub fn add_marker(&mut self, time_sec: f64, label: impl Into<String>) -> u64 {
+        let id = self.next_marker_id;
+        self.next_marker_id += 1;
+        let label_s = label.into();
+        let final_label = if label_s.trim().is_empty() {
+            format!("M{id}")
+        } else {
+            label_s
+        };
+        self.markers.push(TimelineMarker {
+            id,
+            time_sec: time_sec.max(0.0),
+            label: final_label,
+            color_hex: "#f59e0b".into(),
+        });
+        self.markers
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        id
+    }
+
+    pub fn remove_marker(&mut self, id: u64) -> bool {
+        let before = self.markers.len();
+        self.markers.retain(|m| m.id != id);
+        self.markers.len() != before
+    }
+
+    /// Toggle a marker at `playhead_sec`: removes an existing marker within 0.25s, otherwise adds one.
+    /// Returns `true` if a marker was added, `false` if an existing one was removed.
+    pub fn toggle_marker_at_playhead(&mut self) -> bool {
+        let t = self.playhead_sec;
+        if let Some(pos) = self
+            .markers
+            .iter()
+            .position(|m| (m.time_sec - t).abs() <= 0.25)
+        {
+            self.markers.remove(pos);
+            false
+        } else {
+            self.add_marker(t, "");
+            true
+        }
+    }
+
+    pub fn prev_marker_time(&self, from_sec: f64) -> Option<f64> {
+        self.markers
+            .iter()
+            .filter(|m| m.time_sec < from_sec - 1e-3)
+            .map(|m| m.time_sec)
+            .max_by(|a, b| a.total_cmp(b))
+    }
+
+    pub fn next_marker_time(&self, from_sec: f64) -> Option<f64> {
+        self.markers
+            .iter()
+            .filter(|m| m.time_sec > from_sec + 1e-3)
+            .map(|m| m.time_sec)
+            .min_by(|a, b| a.total_cmp(b))
+    }
+
+    pub fn set_in_point(&mut self, sec: f64) {
+        let clamped = sec.max(0.0);
+        self.in_point_sec = Some(clamped);
+        if let Some(out_s) = self.out_point_sec
+            && out_s < clamped
+        {
+            self.out_point_sec = None;
+        }
+    }
+
+    pub fn set_out_point(&mut self, sec: f64) {
+        let clamped = sec.max(0.0);
+        self.out_point_sec = Some(clamped);
+        if let Some(in_s) = self.in_point_sec
+            && in_s > clamped
+        {
+            self.in_point_sec = None;
+        }
+    }
+
+    pub fn clear_in_out(&mut self) {
+        self.in_point_sec = None;
+        self.out_point_sec = None;
+    }
+
+    pub fn in_out_range(&self) -> Option<(f64, f64)> {
+        let dur = self.total_duration_sec().max(0.1);
+        match (self.in_point_sec, self.out_point_sec) {
+            (Some(i), Some(o)) if o > i + 1e-4 => Some((i.clamp(0.0, dur), o.clamp(0.0, dur))),
+            (Some(i), None) if dur > i + 1e-4 => Some((i.clamp(0.0, dur), dur)),
+            (None, Some(o)) if o > 1e-4 => Some((0.0, o.clamp(0.0, dur))),
+            _ => None,
+        }
+    }
+
     fn collect_snap_targets(&self, exclude_clip_id: u64) -> Vec<f64> {
         let mut targets = vec![0.0, self.playhead_sec];
+        for m in &self.markers {
+            targets.push(m.time_sec);
+        }
+        if let Some(i) = self.in_point_sec {
+            targets.push(i);
+        }
+        if let Some(o) = self.out_point_sec {
+            targets.push(o);
+        }
         for tr in &self.tracks {
             for c in &tr.clips {
                 if c.id != exclude_clip_id {
@@ -778,7 +973,7 @@ impl TimelineState {
 
         self.tracks[track_id].clips[clip_idx].duration_sec = left_dur;
         self.tracks[track_id].clips.insert(clip_idx + 1, right_clip);
-        self.selected_clip_id = Some(new_id);
+        self.select_clip(Some(new_id));
         Some(new_id)
     }
 
@@ -793,7 +988,7 @@ impl TimelineState {
         copy.label = format!("{} Copy", copy.label);
         let new_id = self.add_clip(copy)?;
         self.move_clip(new_id, self.find_clip(new_id)?.start_sec);
-        self.selected_clip_id = Some(new_id);
+        self.select_clip(Some(new_id));
         Some(new_id)
     }
 
@@ -836,11 +1031,55 @@ impl TimelineState {
         true
     }
 
-    /// Query all active (non-muted) clips intersecting `time_sec`, ordered bottom-to-top.
+    /// Delete all currently selected clips across unlocked tracks. Returns the number deleted.
+    pub fn delete_selected_clips(&mut self) -> usize {
+        let mut ids = self.selected_clip_ids.clone();
+        if let Some(primary) = self.selected_clip_id
+            && !ids.contains(&primary)
+        {
+            ids.push(primary);
+        }
+        let mut removed = 0usize;
+        for id in ids {
+            if self.delete_clip(id) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Ripple-delete all currently selected clips (ordered by descending `start_sec` per track
+    /// so earlier shifts never invalidate later clip times). Returns the number deleted.
+    pub fn ripple_delete_selected_clips(&mut self) -> usize {
+        let mut ids = self.selected_clip_ids.clone();
+        if let Some(primary) = self.selected_clip_id
+            && !ids.contains(&primary)
+        {
+            ids.push(primary);
+        }
+        let mut located: Vec<(usize, f64, u64)> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let (tr, ci) = self.locate_clip(id)?;
+                Some((tr, self.tracks[tr].clips[ci].start_sec, id))
+            })
+            .collect();
+        located.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+
+        let mut removed = 0usize;
+        for (_, _, id) in located {
+            if self.ripple_delete_clip(id) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Query all active (non-muted, solo-respecting) clips intersecting `time_sec`, ordered bottom-to-top.
     pub fn active_clips_at(&self, time_sec: f64) -> Vec<ActiveClipSample> {
         let mut active = Vec::new();
         for track in &self.tracks {
-            if track.muted {
+            if !self.is_track_active(track.id) {
                 continue;
             }
             for clip in &track.clips {
@@ -1091,5 +1330,53 @@ mod tests {
         assert_eq!(tl.find_clip(c3).unwrap().track_id, 0);
         assert!(tl.remove_track(2)); // remove A1
         assert_eq!(tl.tracks.len(), 2);
+    }
+
+    #[test]
+    fn wave3b_solo_range_select_markers_and_in_out_work() {
+        let mut tl = TimelineState::new(30.0);
+        let v1 = tl.add_track("V1", TrackKind::Video);
+        let v2 = tl.add_track("V2", TrackKind::Video);
+        let a1 = tl.add_track("A1", TrackKind::Audio);
+
+        let c1 = tl.add_clip(sample_clip(v1, "A", 0.0, 2.0)).unwrap();
+        let c2 = tl.add_clip(sample_clip(v1, "B", 2.0, 2.0)).unwrap();
+        let c3 = tl.add_clip(sample_clip(v1, "C", 4.0, 2.0)).unwrap();
+        tl.add_clip(sample_clip(v2, "V2Clip", 0.0, 3.0));
+        tl.add_clip(sample_clip(a1, "BGM", 0.0, 6.0));
+
+        // Solo on V1 hides V2 (same kind) but leaves A1 (different kind) active.
+        assert!(tl.toggle_track_solo(v1));
+        assert!(tl.is_track_active(v1));
+        assert!(!tl.is_track_active(v2));
+        assert!(tl.is_track_active(a1));
+        let active = tl.active_clips_at(1.0);
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().all(|s| s.track_id == v1 || s.track_id == a1));
+        tl.toggle_track_solo(v1);
+
+        // Markers + snap + prev/next navigation
+        tl.playhead_sec = 3.0;
+        assert!(tl.toggle_marker_at_playhead());
+        assert_eq!(tl.markers.len(), 1);
+        assert_eq!(tl.next_marker_time(1.0), Some(3.0));
+        assert_eq!(tl.prev_marker_time(5.0), Some(3.0));
+        assert!(!tl.toggle_marker_at_playhead());
+        assert!(tl.markers.is_empty());
+
+        // In/Out range
+        tl.set_in_point(1.5);
+        tl.set_out_point(4.5);
+        assert_eq!(tl.in_out_range(), Some((1.5, 4.5)));
+        tl.clear_in_out();
+        assert_eq!(tl.in_out_range(), None);
+
+        // Range select + multi-clip ripple delete
+        tl.select_clip_range(c1, c2);
+        assert!(tl.is_clip_selected(c1));
+        assert!(tl.is_clip_selected(c2));
+        assert!(!tl.is_clip_selected(c3));
+        assert_eq!(tl.ripple_delete_selected_clips(), 2);
+        assert!((tl.find_clip(c3).unwrap().start_sec - 0.0).abs() < 1e-6);
     }
 }

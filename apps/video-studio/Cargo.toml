@@ -20,6 +20,8 @@ gif = { workspace = true }
 image = { workspace = true }
 png = { workspace = true }
 rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 tiny-skia = { workspace = true }
 tokio = { workspace = true }

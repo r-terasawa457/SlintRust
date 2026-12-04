@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use desktop_integration::clipboard::MemoryClipboard;
 use desktop_integration::diagnostics::DiagnosticLogger;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -51,6 +53,7 @@ fn setup_ui(tag: &str) -> (OfficeSuiteWindow, Rc<OfficeSuiteController>, PathBuf
             settings_path: dir.join("settings.toml"),
             logger: DiagnosticLogger::new(dir.join("diag.log"), 4096, 16),
             tokio_handle: None,
+            clipboard: Arc::new(MemoryClipboard::default()),
         },
     );
     ui.show().expect("show OfficeSuiteWindow");
@@ -448,6 +451,70 @@ fn ui_wave2b_calc_format_col_resize_and_slides_style_zorder() {
     ui.invoke_slide_zorder("bottom".into());
     tick();
     assert_eq!(ui.get_slide_elem_font(), 26);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_wave3b_writer_table_find_calc_range_sheets_and_slides_notes_reorder() {
+    let (ui, _ctrl, dir) = setup_ui("wave3b_office_p1");
+
+    // Writer: outline populated, table grid cell edit + row add, find & replace
+    assert!(ui.get_writer_outline_items().row_count() >= 2);
+    ui.invoke_writer_add_block("table".into());
+    tick();
+    let tbl_idx = ui.get_writer_selected_idx();
+    ui.invoke_writer_table_update_cell(tbl_idx, 1, 0, "UpdatedCell".into());
+    ui.invoke_writer_table_mutate(tbl_idx, "add-row".into());
+    tick();
+    let tbl_blk = ui.get_writer_blocks().row_data(tbl_idx as usize).unwrap();
+    assert_eq!(tbl_blk.table_rows.row_count(), 3);
+    assert_eq!(
+        tbl_blk.table_rows.row_data(1).unwrap().cells.row_data(0).unwrap().as_str(),
+        "UpdatedCell"
+    );
+    ui.set_writer_find_query("UpdatedCell".into());
+    ui.set_writer_replace_query("ReplacedCell".into());
+    ui.invoke_writer_find_next();
+    ui.invoke_writer_replace_all();
+    tick();
+    assert!(ui.get_writer_find_status().as_str().contains("Replaced 1"));
+
+    // Calc: range selection live stats, TSV copy/paste with relative shift, multi-sheet, freeze row 1
+    ui.invoke_set_mode("calc".into());
+    tick();
+    assert_eq!(ui.get_calc_sheet_names().row_count(), 2);
+    ui.invoke_calc_select_cell_range(1, 1, false);
+    ui.invoke_calc_select_cell_range(2, 1, true);
+    tick();
+    assert!(ui.get_calc_selection_stats().as_str().contains("Sum:"));
+    ui.invoke_calc_copy_selection();
+    ui.invoke_calc_select_cell(12, 1);
+    ui.invoke_calc_paste_selection();
+    tick();
+    ui.invoke_calc_toggle_freeze_row1();
+    tick();
+    assert!(ui.get_calc_freeze_row1());
+    assert!(ui.get_calc_frozen_row_cells().row_count() >= 6);
+    ui.invoke_calc_add_sheet();
+    tick();
+    assert_eq!(ui.get_calc_sheet_names().row_count(), 3);
+
+    // Slides: reorder, speaker notes, align to stage, miniature thumbnails
+    ui.invoke_set_mode("slides".into());
+    tick();
+    let first_thumb = ui.get_slide_thumbs().row_data(0).unwrap();
+    assert!(first_thumb.elements.row_count() > 0);
+    ui.invoke_slide_update_notes("Remember to highlight Rust performance".into());
+    ui.invoke_slide_move_order(1);
+    tick();
+    assert_eq!(ui.get_slide_active_index(), 1);
+    assert_eq!(
+        ui.get_slide_notes().as_str(),
+        "Remember to highlight Rust performance"
+    );
+    ui.invoke_slide_align_element("center-h".into());
+    tick();
 
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use app_core::settings::{
 use desktop_integration::diagnostics::DiagnosticLogger;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc,
-    Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
+    Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
 use ui_kit::command_registry::{CommandEntry, CommandRegistry};
 use ui_kit::timeline_state::{
@@ -23,16 +24,21 @@ use ui_kit::timeline_state::{
 use ui_kit::undo_stack::UndoStack;
 
 use crate::compositor::{
-    ComposedFrame, ImageSource, build_sample_timeline, compose_frame, compute_audio_vu,
-    generate_waveform_peaks,
+    ComposedFrame, ImageSource, build_sample_timeline, compose_frame_with_media,
+    compute_audio_vu_with_media, generate_waveform_peaks,
 };
 use crate::exporter::{
-    FfmpegBridge, export_animated_gif, export_mp4_via_ffmpeg, export_png_sequence,
-    export_wav_mixdown_with_progress,
+    FfmpegBridge, export_animated_gif_range, export_mp4_via_ffmpeg_range,
+    export_png_sequence_range, export_wav_mixdown_range,
 };
+use crate::media_io::{
+    AudioSource, VideoSource, decode_gif_video, decode_video_proxy_via_ffmpeg, decode_wav_bytes,
+    make_rgba_thumbnail,
+};
+use crate::project::{ProjectMediaAsset, SlprojDocument};
 use crate::{
     CommandPaletteItem, MediaBinItem, RulerTickItem, ShortcutRowItem, TimelineClipItem,
-    TimelineTrackItem, UiTokens, VideoStudioWindow,
+    TimelineMarkerItem, TimelineTrackItem, UiTokens, VideoStudioWindow,
 };
 
 const INSPECTOR_UNDO_COALESCE: Duration = Duration::from_millis(800);
@@ -89,6 +95,9 @@ struct NleState {
     media_bin_model: Rc<VecModel<MediaBinItem>>,
     active_drag: Option<ClipDragSession>,
     imported: HashMap<String, ImageSource>,
+    imported_videos: HashMap<String, VideoSource>,
+    imported_audios: HashMap<String, AudioSource>,
+    media_assets: Vec<ProjectMediaAsset>,
     frame_cache: ByteBudgetLruCache<u64, ComposedFrame>,
     cache_epoch: u64,
     settings: AppSettings,
@@ -100,6 +109,9 @@ struct NleState {
     speed: f32,
     playback_last_tick: Option<Instant>,
     undo: UndoStack<TimelineState>,
+    dirty: bool,
+    project_path: Option<PathBuf>,
+    ffplay_child: Option<(Child, PathBuf)>,
     inspector_undo_coalesce: Option<(u64, &'static str, Instant)>,
     commands: CommandRegistry,
     playback_timer: Timer,
@@ -124,7 +136,9 @@ impl VideoStudioController {
         let dark = matches!(settings.theme, ThemeMode::Dark);
         ui.set_dark_mode(dark);
         ui.invoke_apply_color_scheme(dark);
-        let _ = slint::select_bundled_translation("ja");
+        let init_lang = if settings.language == "en" { "en" } else { "ja" };
+        let _ = slint::select_bundled_translation(init_lang);
+        ui.set_locale_code(init_lang.into());
 
         let ffmpeg = FfmpegBridge::detect();
         ui.set_ffmpeg_available(ffmpeg.available);
@@ -159,42 +173,60 @@ impl VideoStudioController {
                 label: "Cyber Grid 60fps".into(),
                 kind: "Video".into(),
                 duration_text: "4.0s".into(),
+                meta_text: "Procedural • 4.0s".into(),
                 color_swatch: parse_color("#2563eb"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
             MediaBinItem {
                 source_id: "scene_sunset".into(),
                 label: "Sunset Wave".into(),
                 kind: "Video".into(),
                 duration_text: "4.0s".into(),
+                meta_text: "Procedural • 4.0s".into(),
                 color_swatch: parse_color("#ea580c"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
             MediaBinItem {
                 source_id: "scene_aurora".into(),
                 label: "Aurora Pulse".into(),
                 kind: "Video".into(),
                 duration_text: "4.0s".into(),
+                meta_text: "Procedural • 4.0s".into(),
                 color_swatch: parse_color("#059669"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
             MediaBinItem {
                 source_id: "scene_pip".into(),
                 label: "PiP Scope Overlay".into(),
                 kind: "Overlay".into(),
                 duration_text: "4.0s".into(),
+                meta_text: "PiP • 4.0s".into(),
                 color_swatch: parse_color("#7c3aed"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
             MediaBinItem {
                 source_id: "title".into(),
                 label: "Lower-Third Title".into(),
                 kind: "Title".into(),
                 duration_text: "3.0s".into(),
+                meta_text: "Overlay • 3.0s".into(),
                 color_swatch: parse_color("#0891b2"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
             MediaBinItem {
                 source_id: "audio_pad".into(),
                 label: "Synth Pad Audio".into(),
                 kind: "Audio".into(),
                 duration_text: "5.0s".into(),
+                meta_text: "Synth • 5.0s".into(),
                 color_swatch: parse_color("#16a34a"),
+                thumbnail: Image::default(),
+                has_thumbnail: false,
             },
         ];
         let media_bin_model = Rc::new(VecModel::from(bin_items));
@@ -215,6 +247,9 @@ impl VideoStudioController {
             media_bin_model,
             active_drag: None,
             imported: HashMap::new(),
+            imported_videos: HashMap::new(),
+            imported_audios: HashMap::new(),
+            media_assets: Vec::new(),
             frame_cache: ByteBudgetLruCache::new(32 * 1024 * 1024, 48),
             cache_epoch: 1,
             settings,
@@ -226,6 +261,9 @@ impl VideoStudioController {
             speed: 1.0,
             playback_last_tick: None,
             undo: UndoStack::new(128),
+            dirty: false,
+            project_path: None,
+            ffplay_child: None,
             inspector_undo_coalesce: None,
             commands,
             playback_timer: Timer::default(),
@@ -254,7 +292,8 @@ impl VideoStudioController {
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
-        self.state.borrow().undo.can_undo()
+        let s = self.state.borrow();
+        s.dirty || s.undo.can_undo()
     }
 
     pub fn request_close(&self, ui: &VideoStudioWindow) -> CloseRequestResponse {
@@ -264,9 +303,22 @@ impl VideoStudioController {
             ui.invoke_focus_close_confirm();
             CloseRequestResponse::KeepWindowShown
         } else {
+            Self::stop_ffplay_audio(&self.state);
             Self::persist_layout_settings(ui, &self.state);
             CloseRequestResponse::HideWindow
         }
+    }
+
+    /// Direct project save helper (also callable from tests without native file dialog).
+    #[allow(dead_code)]
+    pub fn save_project_direct(&self, ui: &VideoStudioWindow, path: &Path) -> Result<(), String> {
+        Self::save_project_impl(ui, &self.state, path)
+    }
+
+    /// Direct project load helper (also callable from tests without native file dialog).
+    #[allow(dead_code)]
+    pub fn load_project_direct(&self, ui: &VideoStudioWindow, path: &Path) -> Result<(), String> {
+        Self::load_project_impl(ui, &self.state, path)
     }
 
     fn sync_shortcut_items(ui: &VideoStudioWindow, commands: &CommandRegistry) {
@@ -359,12 +411,108 @@ impl VideoStudioController {
             });
         }
         {
+            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_toggle_locale(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
                 let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
                 let _ = slint::select_bundled_translation(next);
                 ui.set_locale_code(next.into());
+                let mut s = st.borrow_mut();
+                s.settings.language = next.to_string();
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_open_project(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Open Video Studio Project (.slproj)")
+                    .set_parent(&parent)
+                    .add_filter("SlintRust Video Project", &["slproj", "json"]);
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.pick_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            if let Err(e) = Self::load_project_impl(&ui, &st_rc, &path) {
+                                ui.set_status_text(e.into());
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_save_project(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let existing = st.borrow().project_path.clone();
+                if let Some(path) = existing {
+                    if let Err(e) = Self::save_project_impl(&ui, &st, &path) {
+                        ui.set_status_text(e.into());
+                    }
+                    return;
+                }
+                let Some(handle) = st.borrow().tokio_handle.clone() else {
+                    return;
+                };
+                let parent = ui.window().window_handle();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Save Video Studio Project")
+                    .set_parent(&parent)
+                    .add_filter("SlintRust Video Project", &["slproj"])
+                    .set_file_name("project.slproj");
+                let ui_w2 = ui_w.clone();
+                handle.spawn(async move {
+                    if let Some(file) = dialog.save_file().await {
+                        let path = file.path().to_path_buf();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = ui_w2.upgrade() else { return };
+                            let Some(st_rc) = ACTIVE_VS_STATE
+                                .with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+                            else {
+                                return;
+                            };
+                            if let Err(e) = Self::save_project_impl(&ui, &st_rc, &path) {
+                                ui.set_status_text(e.into());
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_save_project_as(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                st.borrow_mut().project_path = None;
+                ui.invoke_save_project();
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_open_recent_project(move |p| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let path = PathBuf::from(p.as_str());
+                if let Err(e) = Self::load_project_impl(&ui, &st, &path) {
+                    ui.set_status_text(e.into());
+                }
             });
         }
         {
@@ -429,17 +577,16 @@ impl VideoStudioController {
                 };
                 let parent = ui.window().window_handle();
                 let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Import Image Media")
+                    .set_title("Import Media (Image / GIF / WAV / Video)")
                     .set_parent(&parent)
-                    .add_filter("Images (PNG/JPG/WebP)", &["png", "jpg", "jpeg", "webp", "bmp"]);
+                    .add_filter(
+                        "Media Files",
+                        &["png", "jpg", "jpeg", "webp", "bmp", "gif", "wav", "mp4", "mov", "mkv", "webm", "avi"],
+                    );
                 let ui_w2 = ui_w.clone();
                 handle.spawn(async move {
                     if let Some(file) = dialog.pick_file().await {
                         let path = file.path().to_path_buf();
-                        let loaded = std::fs::read(&path).and_then(|raw| {
-                            image::load_from_memory(&raw)
-                                .map_err(|e| std::io::Error::other(e.to_string()))
-                        });
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(ui) = ui_w2.upgrade() else { return };
                             let Some(st_rc) = ACTIVE_VS_STATE
@@ -447,72 +594,8 @@ impl VideoStudioController {
                             else {
                                 return;
                             };
-                            match loaded {
-                                Ok(img) => {
-                                    let rgba = img.to_rgba8();
-                                    let (w, h) = rgba.dimensions();
-                                    let name = path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("Image")
-                                        .to_string();
-                                    let src_id = format!("img_{name}");
-                                    {
-                                        let mut s = st_rc.borrow_mut();
-                                        let already_in_bin = s.imported.contains_key(&src_id);
-                                        s.imported.insert(
-                                            src_id.clone(),
-                                            ImageSource {
-                                                width: w,
-                                                height: h,
-                                                rgba: rgba.into_raw(),
-                                            },
-                                        );
-                                        if !already_in_bin {
-                                            s.media_bin_model.push(MediaBinItem {
-                                                source_id: src_id.clone().into(),
-                                                label: name.clone().into(),
-                                                kind: "Video".into(),
-                                                duration_text: "4.0s".into(),
-                                                color_swatch: parse_color("#db2777"),
-                                            });
-                                        }
-                                        if s.timeline.tracks.get(1).is_some_and(|t| t.locked) {
-                                            ui.set_status_text(
-                                                "Added to Media Bin (Track V1 locked)".into(),
-                                            );
-                                            return;
-                                        }
-                                        let start = s.timeline.total_duration_sec();
-                                        let before = s.timeline.clone();
-                                        let cid = s.timeline.add_clip(TimelineClip {
-                                            id: 0,
-                                            track_id: 1,
-                                            label: name,
-                                            source_id: src_id,
-                                            start_sec: start,
-                                            duration_sec: 4.0,
-                                            source_offset_sec: 0.0,
-                                            color_hex: "#db2777".into(),
-                                            transition_in: TransitionKind::Crossfade,
-                                            transition_dur_sec: 0.6,
-                                            grade: ColorGrade::default(),
-                                            overlay_text: String::new(),
-                                            opacity: 1.0,
-                                            volume: 1.0,
-                                            waveform_peaks: Vec::new(),
-                                        });
-                                        s.timeline.selected_clip_id = cid;
-                                        let after = s.timeline.clone();
-                                        s.undo.push("Import image clip", before, after);
-                                        s.cache_epoch += 1;
-                                        s.frame_cache.clear();
-                                        s.settings.record_recent_file(&path.display().to_string());
-                                        let _ = save_settings_atomic(&s.settings_path, &s.settings);
-                                    }
-                                    Self::sync_all(&ui, &st_rc);
-                                    ui.set_status_text("Imported image to Media Bin & V1".into());
-                                }
+                            match Self::import_media_path_impl(&ui, &st_rc, &path) {
+                                Ok(msg) => ui.set_status_text(msg.into()),
                                 Err(e) => ui.set_status_text(format!("Import error: {e}").into()),
                             }
                         });
@@ -527,36 +610,52 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
-                    let (track_id, dur, color, peaks, overlay_text) = match kind.as_str() {
-                        "Overlay" => (0, 4.0, "#7c3aed", Vec::new(), String::new()),
-                        "Title" => (2, 3.0, "#0891b2", Vec::new(), "日本語タイトルテロップ".into()),
-                        "Audio" => (
-                            3,
-                            5.0,
-                            "#16a34a",
-                            generate_waveform_peaks(src_id.as_str(), 24),
-                            String::new(),
-                        ),
-                        _ => (1, 4.0, "#2563eb", Vec::new(), String::new()),
+                    let target_kind = match kind.as_str() {
+                        "Title" => TrackKind::Overlay,
+                        "Audio" => TrackKind::Audio,
+                        _ => TrackKind::Video,
                     };
-                    if s.timeline.tracks.get(track_id).is_some_and(|t| t.locked) {
-                        ui.set_status_text("Target track is locked — unlock (L) to add clips".into());
+                    let Some(track_id) = resolve_target_track_id(&s.timeline, target_kind, kind.as_str() == "Overlay") else {
+                        ui.set_status_text("No unlocked track of matching kind — add or unlock a track".into());
                         return;
-                    }
+                    };
+                    let (dur, color, peaks, overlay_text) = match kind.as_str() {
+                        "Overlay" => (4.0, "#7c3aed", Vec::new(), String::new()),
+                        "Title" => (3.0, "#0891b2", Vec::new(), "日本語タイトルテロップ".into()),
+                        "Audio" => {
+                            if let Some(audio) = s.imported_audios.get(src_id.as_str()) {
+                                (
+                                    audio.duration_sec,
+                                    "#16a34a",
+                                    audio.waveform_peaks.clone(),
+                                    String::new(),
+                                )
+                            } else {
+                                (
+                                    5.0,
+                                    "#16a34a",
+                                    generate_waveform_peaks(src_id.as_str(), 24),
+                                    String::new(),
+                                )
+                            }
+                        }
+                        _ => {
+                            let d = s
+                                .imported_videos
+                                .get(src_id.as_str())
+                                .map(|v| v.duration_sec)
+                                .unwrap_or(4.0);
+                            (d, "#2563eb", Vec::new(), String::new())
+                        }
+                    };
                     let before = s.timeline.clone();
-                    let start = s
-                        .timeline
-                        .tracks
-                        .get(track_id)
-                        .and_then(|t| t.clips.last())
-                        .map(|c| c.end_sec())
-                        .unwrap_or(0.0);
+                    let req_start = s.timeline.playhead_sec;
                     let cid = s.timeline.add_clip(TimelineClip {
                         id: 0,
                         track_id,
                         label: format!("Clip {}", src_id),
                         source_id: src_id.to_string(),
-                        start_sec: start,
+                        start_sec: req_start,
                         duration_sec: dur,
                         source_offset_sec: 0.0,
                         color_hex: color.into(),
@@ -564,13 +663,17 @@ impl VideoStudioController {
                         transition_dur_sec: 0.5,
                         grade: ColorGrade::default(),
                         overlay_text,
-                        opacity: if track_id == 0 { 0.88 } else { 1.0 },
+                        opacity: if kind.as_str() == "Overlay" { 0.88 } else { 1.0 },
                         volume: 0.8,
                         waveform_peaks: peaks,
                     });
-                    s.timeline.selected_clip_id = cid;
+                    if let Some(id) = cid {
+                        s.timeline.move_clip(id, req_start);
+                        s.timeline.select_clip(Some(id));
+                    }
                     let after = s.timeline.clone();
                     s.undo.push("Add clip", before, after);
+                    s.dirty = true;
                     s.cache_epoch += 1;
                     s.frame_cache.clear();
                 }
@@ -609,7 +712,72 @@ impl VideoStudioController {
                     Self::start_playback_timer(&ui, &st);
                 } else {
                     st.borrow_mut().playback_timer.stop();
+                    Self::stop_ffplay_audio(&st);
                 }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_shuttle_j(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let speed = {
+                    let mut s = st.borrow_mut();
+                    s.speed = if !s.playing || s.speed > 0.0 {
+                        -1.0
+                    } else if s.speed > -1.5 {
+                        -2.0
+                    } else {
+                        -4.0
+                    };
+                    s.playing = true;
+                    s.playback_last_tick = Some(Instant::now());
+                    s.speed
+                };
+                ui.set_playing(true);
+                ui.set_speed_label(format!("{speed:.1}x").into());
+                Self::stop_ffplay_audio(&st);
+                Self::start_playback_timer(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_shuttle_k(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    s.playing = false;
+                    s.speed = 1.0;
+                    s.playback_last_tick = None;
+                    s.playback_timer.stop();
+                }
+                Self::stop_ffplay_audio(&st);
+                ui.set_playing(false);
+                ui.set_speed_label("1.0x".into());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_shuttle_l(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let speed = {
+                    let mut s = st.borrow_mut();
+                    s.speed = if !s.playing || s.speed < 0.0 {
+                        1.0
+                    } else if s.speed < 1.5 {
+                        2.0
+                    } else {
+                        4.0
+                    };
+                    s.playing = true;
+                    s.playback_last_tick = Some(Instant::now());
+                    s.speed
+                };
+                ui.set_playing(true);
+                ui.set_speed_label(format!("{speed:.1}x").into());
+                Self::start_playback_timer(&ui, &st);
             });
         }
         {
@@ -885,11 +1053,20 @@ impl VideoStudioController {
                         })
                     });
                     if let Some((cid, cx, cw, start_sec, end_sec, locked)) = hit {
-                        s.timeline.selected_clip_id = Some(cid);
+                        let ctrl = ui.get_ctrl_held();
+                        let shift = ui.get_shift_held();
+                        if ctrl {
+                            s.timeline.toggle_select_clip(cid);
+                        } else if shift && let Some(anchor) = s.timeline.selected_clip_id {
+                            s.timeline.select_clip_range(anchor, cid);
+                        } else {
+                            s.timeline.select_clip(Some(cid));
+                        }
+                        s.timeline.selected_track_id = tid;
                         s.inspector_undo_coalesce = None;
                         if locked {
                             locked_msg = true;
-                        } else {
+                        } else if !ctrl && !shift {
                             let edge_px = (cw * 0.25).clamp(6.0, 10.0);
                             let before = s.timeline.clone();
                             let mode = if mouse_x <= cx + edge_px {
@@ -920,7 +1097,8 @@ impl VideoStudioController {
                             });
                         }
                     } else {
-                        s.timeline.selected_clip_id = None;
+                        s.timeline.clear_selection();
+                        s.timeline.selected_track_id = tid;
                     }
                 }
                 Self::sync_timeline_ui(&ui, &st);
@@ -935,112 +1113,15 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_timeline_lane_pointer_move(move |mouse_x| {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let mode_opt = st.borrow().active_drag.as_ref().map(|d| d.mode.clone());
-                let Some(mode) = mode_opt else {
-                    return;
-                };
-
-                if let ClipDragMode::Pan {
-                    start_mouse_x,
-                    orig_scroll_x_sec,
-                } = mode
-                {
-                    let ph_x = {
-                        let mut s = st.borrow_mut();
-                        let delta_sec =
-                            ((start_mouse_x - mouse_x) / s.timeline.px_per_sec.max(1.0)) as f64;
-                        let max_s = Self::max_scroll_sec(&ui, &s.timeline);
-                        s.timeline.scroll_x_sec = (orig_scroll_x_sec + delta_sec).clamp(0.0, max_s);
-                        ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32)
-                            * s.timeline.px_per_sec
-                    };
-                    ui.set_playhead_x(ph_x);
-                    Self::sync_timeline_ui(&ui, &st);
-                    return;
-                }
-
-                let (changed_track, snap_guide_x): (Option<usize>, Option<f32>) = {
-                    let mut s = st.borrow_mut();
-                    let pps = s.timeline.px_per_sec.max(1.0);
-                    let scroll_x = s.timeline.scroll_x_sec;
-                    let (tid, snap_res) = match mode {
-                        ClipDragMode::Move {
-                            track_id,
-                            clip_id,
-                            drag_offset_px,
-                        } => {
-                            let target_x = (mouse_x - drag_offset_px).max(0.0);
-                            let sec = (target_x / pps) as f64 + scroll_x;
-                            let res = s.timeline.move_clip_snapped(clip_id, sec);
-                            (track_id, res)
-                        }
-                        ClipDragMode::TrimLeft {
-                            track_id,
-                            clip_id,
-                            start_mouse_x,
-                            orig_start_sec,
-                        } => {
-                            let desired_start =
-                                orig_start_sec + ((mouse_x - start_mouse_x) / pps) as f64;
-                            let cur_start = s
-                                .timeline
-                                .find_clip(clip_id)
-                                .map(|c| c.start_sec)
-                                .unwrap_or(orig_start_sec);
-                            let res = s
-                                .timeline
-                                .trim_clip_left_snapped(clip_id, desired_start - cur_start);
-                            (track_id, res)
-                        }
-                        ClipDragMode::TrimRight {
-                            track_id,
-                            clip_id,
-                            start_mouse_x,
-                            orig_end_sec,
-                        } => {
-                            let desired_end =
-                                orig_end_sec + ((mouse_x - start_mouse_x) / pps) as f64;
-                            let cur_end = s
-                                .timeline
-                                .find_clip(clip_id)
-                                .map(|c| c.end_sec())
-                                .unwrap_or(orig_end_sec);
-                            let res = s
-                                .timeline
-                                .trim_clip_right_snapped(clip_id, desired_end - cur_end);
-                            (track_id, res)
-                        }
-                        ClipDragMode::Pan { .. } => unreachable!(),
-                    };
-
-                    let guide_px = snap_res
-                        .snap_guide_sec
-                        .map(|g| ((g - scroll_x) as f32) * pps);
-
-                    if snap_res.changed {
-                        if let Some(d) = s.active_drag.as_mut() {
-                            d.moved_any = true;
-                        }
-                        s.cache_epoch += 1;
-                        s.frame_cache.clear();
-                        (Some(tid), guide_px)
-                    } else {
-                        (None, guide_px)
-                    }
-                };
-
-                if let Some(gx) = snap_guide_x {
-                    ui.set_snap_guide_x(gx);
-                    ui.set_snap_guide_visible(true);
-                } else {
-                    ui.set_snap_guide_visible(false);
-                }
-
-                if let Some(tid) = changed_track {
-                    Self::sync_single_track_row(&ui, &st, tid);
-                    Self::sync_inspector(&ui, &st);
-                    Self::sync_playhead_and_preview(&ui, &st);
-                }
+                Self::handle_lane_pointer_move(&ui, &st, mouse_x, 27.0);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_timeline_lane_pointer_move_xy(move |mouse_x, mouse_y| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                Self::handle_lane_pointer_move(&ui, &st, mouse_x, mouse_y);
             });
         }
         {
@@ -1192,14 +1273,13 @@ impl VideoStudioController {
                 let Some(ui) = ui_w.upgrade() else { return };
                 {
                     let mut s = st.borrow_mut();
-                    if let Some(cid) = s.timeline.selected_clip_id {
-                        let before = s.timeline.clone();
-                        if s.timeline.delete_clip(cid) {
-                            let after = s.timeline.clone();
-                            s.undo.push("Delete clip", before, after);
-                            s.cache_epoch += 1;
-                            s.frame_cache.clear();
-                        }
+                    let before = s.timeline.clone();
+                    if s.timeline.delete_selected_clips() > 0 {
+                        let after = s.timeline.clone();
+                        s.undo.push("Delete clip(s)", before, after);
+                        s.dirty = true;
+                        s.cache_epoch += 1;
+                        s.frame_cache.clear();
                     }
                 }
                 Self::sync_all(&ui, &st);
@@ -1210,26 +1290,24 @@ impl VideoStudioController {
             let ui_w = ui.as_weak();
             ui.on_ripple_delete_selected_clip(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
-                let ok = {
+                let removed = {
                     let mut s = st.borrow_mut();
-                    if let Some(cid) = s.timeline.selected_clip_id {
-                        let before = s.timeline.clone();
-                        if s.timeline.ripple_delete_clip(cid) {
-                            let after = s.timeline.clone();
-                            s.undo.push("Ripple delete clip", before, after);
-                            s.cache_epoch += 1;
-                            s.frame_cache.clear();
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
+                    let before = s.timeline.clone();
+                    let n = s.timeline.ripple_delete_selected_clips();
+                    if n > 0 {
+                        let after = s.timeline.clone();
+                        s.undo.push("Ripple delete clip(s)", before, after);
+                        s.dirty = true;
+                        s.cache_epoch += 1;
+                        s.frame_cache.clear();
                     }
+                    n
                 };
-                if ok {
+                if removed > 0 {
                     Self::sync_all(&ui, &st);
-                    ui.set_status_text("Ripple-deleted clip and closed gap".into());
+                    ui.set_status_text(
+                        format!("Ripple-deleted {removed} clip(s) and closed gap").into(),
+                    );
                 }
             });
         }
@@ -1250,12 +1328,235 @@ impl VideoStudioController {
         {
             let st = state.clone();
             let ui_w = ui.as_weak();
+            ui.on_toggle_track_solo(move |tid| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if tid >= 0 {
+                    let mut s = st.borrow_mut();
+                    s.timeline.toggle_track_solo(tid as usize);
+                    s.cache_epoch += 1;
+                    s.frame_cache.clear();
+                }
+                Self::sync_all(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
             ui.on_toggle_track_lock(move |tid| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if tid >= 0 {
                     st.borrow_mut().timeline.toggle_track_lock(tid as usize);
                 }
                 Self::sync_timeline_ui(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_select_track(move |tid| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if tid >= 0 {
+                    let mut s = st.borrow_mut();
+                    if (tid as usize) < s.timeline.tracks.len() {
+                        s.timeline.selected_track_id = tid as usize;
+                    }
+                }
+                Self::sync_timeline_ui(&ui, &st);
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_add_track(move |kind_str| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let label = {
+                    let mut s = st.borrow_mut();
+                    let kind = match kind_str.as_str() {
+                        "overlay" => TrackKind::Overlay,
+                        "audio" => TrackKind::Audio,
+                        _ => TrackKind::Video,
+                    };
+                    let count_same = s.timeline.tracks.iter().filter(|t| t.kind == kind).count();
+                    let prefix = match kind {
+                        TrackKind::Video => "V",
+                        TrackKind::Overlay => "T",
+                        TrackKind::Audio => "A",
+                    };
+                    let name = format!("{prefix}{}", count_same + 1);
+                    let before = s.timeline.clone();
+                    let tid = s.timeline.add_track(name.clone(), kind);
+                    s.timeline.selected_track_id = tid;
+                    let after = s.timeline.clone();
+                    s.undo.push("Add track", before, after);
+                    s.dirty = true;
+                    s.cache_epoch += 1;
+                    s.frame_cache.clear();
+                    name
+                };
+                Self::sync_all(&ui, &st);
+                ui.set_status_text(format!("Added track {label}").into());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_remove_track(move |tid| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if tid < 0 {
+                    return;
+                }
+                let removed = {
+                    let mut s = st.borrow_mut();
+                    let before = s.timeline.clone();
+                    if s.timeline.remove_track(tid as usize) {
+                        let after = s.timeline.clone();
+                        s.undo.push("Remove track", before, after);
+                        s.dirty = true;
+                        s.cache_epoch += 1;
+                        s.frame_cache.clear();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if removed {
+                    Self::sync_all(&ui, &st);
+                    ui.set_status_text("Removed track".into());
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_move_track(move |tid, delta| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if tid < 0 {
+                    return;
+                }
+                let target = tid + delta;
+                if target < 0 {
+                    return;
+                }
+                let moved = {
+                    let mut s = st.borrow_mut();
+                    let before = s.timeline.clone();
+                    if s.timeline.move_track(tid as usize, target as usize) {
+                        let after = s.timeline.clone();
+                        s.undo.push("Reorder track", before, after);
+                        s.dirty = true;
+                        s.cache_epoch += 1;
+                        s.frame_cache.clear();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if moved {
+                    Self::sync_all(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_toggle_marker(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let added = {
+                    let mut s = st.borrow_mut();
+                    let before = s.timeline.clone();
+                    let added = s.timeline.toggle_marker_at_playhead();
+                    let after = s.timeline.clone();
+                    s.undo.push(
+                        if added { "Add marker" } else { "Remove marker" },
+                        before,
+                        after,
+                    );
+                    s.dirty = true;
+                    added
+                };
+                Self::sync_all(&ui, &st);
+                ui.set_status_text(
+                    if added { "Added timeline marker" } else { "Removed timeline marker" }.into(),
+                );
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_jump_prev_marker(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let jumped = {
+                    let mut s = st.borrow_mut();
+                    let t = s.timeline.playhead_sec;
+                    if let Some(prev) = s.timeline.prev_marker_time(t) {
+                        s.timeline.set_playhead(prev);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if jumped {
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_jump_next_marker(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let jumped = {
+                    let mut s = st.borrow_mut();
+                    let t = s.timeline.playhead_sec;
+                    if let Some(next) = s.timeline.next_marker_time(t) {
+                        s.timeline.set_playhead(next);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if jumped {
+                    Self::sync_playhead_and_preview(&ui, &st);
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_set_in_point(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let ph = s.timeline.playhead_sec;
+                    s.timeline.set_in_point(ph);
+                }
+                Self::sync_timeline_ui(&ui, &st);
+                ui.set_status_text("Set In point at playhead".into());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_set_out_point(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                {
+                    let mut s = st.borrow_mut();
+                    let ph = s.timeline.playhead_sec;
+                    s.timeline.set_out_point(ph);
+                }
+                Self::sync_timeline_ui(&ui, &st);
+                ui.set_status_text("Set Out point at playhead".into());
+            });
+        }
+        {
+            let st = state.clone();
+            let ui_w = ui.as_weak();
+            ui.on_clear_in_out(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                st.borrow_mut().timeline.clear_in_out();
+                ui.set_export_in_out_only(false);
+                Self::sync_timeline_ui(&ui, &st);
+                ui.set_status_text("Cleared In/Out range".into());
             });
         }
 
@@ -1763,11 +2064,491 @@ impl VideoStudioController {
         }
     }
 
+    fn stop_ffplay_audio(state: &Rc<RefCell<NleState>>) {
+        if let Some((mut child, tmp_wav)) = state.borrow_mut().ffplay_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(tmp_wav);
+        }
+    }
+
+    fn maybe_start_ffplay_audio(state: &Rc<RefCell<NleState>>) {
+        Self::stop_ffplay_audio(state);
+        let (tl, audios, handle_present, start_sec, speed) = {
+            let s = state.borrow();
+            (
+                s.timeline.clone(),
+                s.imported_audios.clone(),
+                s.tokio_handle.is_some(),
+                s.timeline.playhead_sec,
+                s.speed,
+            )
+        };
+        // Skip spawning external audio player in headless test mode or reverse/fast shuttle.
+        if !handle_present || (speed - 1.0).abs() > 0.05 {
+            return;
+        }
+        let has_audio = tl
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Audio && tl.is_track_active(t.id) && !t.clips.is_empty());
+        if !has_audio {
+            return;
+        }
+        let tmp_wav = std::env::temp_dir().join(format!(
+            "slintrust_vs_preview_{}.wav",
+            std::process::id()
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let end_sec = tl.in_out_range().map(|(_, o)| o).unwrap_or_else(|| tl.total_duration_sec().max(1.0));
+        if end_sec <= start_sec + 0.05 {
+            return;
+        }
+        if export_wav_mixdown_range(
+            &tl,
+            &audios,
+            Some((start_sec, end_sec)),
+            &tmp_wav,
+            22_050,
+            &cancel,
+            |_, _, _| {},
+        )
+        .is_err()
+        {
+            return;
+        }
+        if let Ok(child) = Command::new("ffplay")
+            .args(["-nodisp", "-autoexit", "-loglevel", "quiet"])
+            .arg(&tmp_wav)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            state.borrow_mut().ffplay_child = Some((child, tmp_wav));
+        } else {
+            let _ = std::fs::remove_file(&tmp_wav);
+        }
+    }
+
+    fn handle_lane_pointer_move(
+        ui: &VideoStudioWindow,
+        state: &Rc<RefCell<NleState>>,
+        mouse_x: f32,
+        mouse_y: f32,
+    ) {
+        let mode_opt = state.borrow().active_drag.as_ref().map(|d| d.mode.clone());
+        let Some(mode) = mode_opt else {
+            return;
+        };
+
+        if let ClipDragMode::Pan {
+            start_mouse_x,
+            orig_scroll_x_sec,
+        } = mode
+        {
+            let ph_x = {
+                let mut s = state.borrow_mut();
+                let delta_sec =
+                    ((start_mouse_x - mouse_x) / s.timeline.px_per_sec.max(1.0)) as f64;
+                let max_s = Self::max_scroll_sec(ui, &s.timeline);
+                s.timeline.scroll_x_sec = (orig_scroll_x_sec + delta_sec).clamp(0.0, max_s);
+                ((s.timeline.playhead_sec - s.timeline.scroll_x_sec) as f32) * s.timeline.px_per_sec
+            };
+            ui.set_playhead_x(ph_x);
+            Self::sync_timeline_ui(ui, state);
+            return;
+        }
+
+        let (changed_track, cross_track, snap_guide_x): (Option<usize>, bool, Option<f32>) = {
+            let mut s = state.borrow_mut();
+            let pps = s.timeline.px_per_sec.max(1.0);
+            let scroll_x = s.timeline.scroll_x_sec;
+            let mut cross = false;
+            let (tid, snap_res) = match mode {
+                ClipDragMode::Move {
+                    track_id,
+                    clip_id,
+                    drag_offset_px,
+                } => {
+                    let target_x = (mouse_x - drag_offset_px).max(0.0);
+                    let sec = (target_x / pps) as f64 + scroll_x;
+                    // Cross-track move when vertical drag leaves the 54px lane bounds
+                    let track_delta = ((mouse_y - 27.0) / 54.0).round() as isize;
+                    let desired_tid = (track_id as isize + track_delta)
+                        .clamp(0, s.timeline.tracks.len().saturating_sub(1) as isize)
+                        as usize;
+                    let cur_tid = s
+                        .timeline
+                        .find_clip(clip_id)
+                        .map(|c| c.track_id)
+                        .unwrap_or(track_id);
+                    let res = if desired_tid != cur_tid {
+                        let r = s.timeline.move_clip_to_track(clip_id, desired_tid, sec);
+                        if r.changed {
+                            cross = true;
+                            r
+                        } else {
+                            s.timeline.move_clip_snapped(clip_id, sec)
+                        }
+                    } else {
+                        s.timeline.move_clip_snapped(clip_id, sec)
+                    };
+                    (cur_tid, res)
+                }
+                ClipDragMode::TrimLeft {
+                    track_id,
+                    clip_id,
+                    start_mouse_x,
+                    orig_start_sec,
+                } => {
+                    let desired_start = orig_start_sec + ((mouse_x - start_mouse_x) / pps) as f64;
+                    let cur_start = s
+                        .timeline
+                        .find_clip(clip_id)
+                        .map(|c| c.start_sec)
+                        .unwrap_or(orig_start_sec);
+                    let res = s
+                        .timeline
+                        .trim_clip_left_snapped(clip_id, desired_start - cur_start);
+                    (track_id, res)
+                }
+                ClipDragMode::TrimRight {
+                    track_id,
+                    clip_id,
+                    start_mouse_x,
+                    orig_end_sec,
+                } => {
+                    let desired_end = orig_end_sec + ((mouse_x - start_mouse_x) / pps) as f64;
+                    let cur_end = s
+                        .timeline
+                        .find_clip(clip_id)
+                        .map(|c| c.end_sec())
+                        .unwrap_or(orig_end_sec);
+                    let res = s
+                        .timeline
+                        .trim_clip_right_snapped(clip_id, desired_end - cur_end);
+                    (track_id, res)
+                }
+                ClipDragMode::Pan { .. } => unreachable!(),
+            };
+
+            let guide_px = snap_res
+                .snap_guide_sec
+                .map(|g| ((g - scroll_x) as f32) * pps);
+
+            if snap_res.changed {
+                if let Some(d) = s.active_drag.as_mut() {
+                    d.moved_any = true;
+                }
+                s.dirty = true;
+                s.cache_epoch += 1;
+                s.frame_cache.clear();
+                (Some(tid), cross, guide_px)
+            } else {
+                (None, false, guide_px)
+            }
+        };
+
+        if let Some(gx) = snap_guide_x {
+            ui.set_snap_guide_x(gx);
+            ui.set_snap_guide_visible(true);
+        } else {
+            ui.set_snap_guide_visible(false);
+        }
+
+        if let Some(tid) = changed_track {
+            if cross_track {
+                Self::sync_timeline_ui(ui, state);
+            } else {
+                Self::sync_single_track_row(ui, state, tid);
+            }
+            Self::sync_inspector(ui, state);
+            Self::sync_playhead_and_preview(ui, state);
+        }
+    }
+
+    fn save_project_impl(
+        ui: &VideoStudioWindow,
+        state: &Rc<RefCell<NleState>>,
+        path: &Path,
+    ) -> Result<(), String> {
+        let doc = {
+            let s = state.borrow();
+            SlprojDocument::from_state(&s.timeline, s.media_assets.clone())
+        };
+        doc.save_to_path(path)?;
+        {
+            let mut s = state.borrow_mut();
+            s.project_path = Some(path.to_path_buf());
+            s.dirty = false;
+            s.undo = UndoStack::new(128);
+            s.settings.record_recent_file(&path.display().to_string());
+            let _ = save_settings_atomic(&s.settings_path, &s.settings);
+        }
+        Self::sync_all(ui, state);
+        ui.set_status_text(format!("Saved project: {}", path.display()).into());
+        Ok(())
+    }
+
+    fn load_project_impl(
+        ui: &VideoStudioWindow,
+        state: &Rc<RefCell<NleState>>,
+        path: &Path,
+    ) -> Result<(), String> {
+        let doc = SlprojDocument::load_from_path(path)?;
+        let (tl, assets) = doc.into_timeline_and_assets();
+        {
+            let mut s = state.borrow_mut();
+            s.timeline = tl;
+            s.project_path = Some(path.to_path_buf());
+            s.dirty = false;
+            s.undo = UndoStack::new(128);
+            s.cache_epoch += 1;
+            s.frame_cache.clear();
+            s.settings.record_recent_file(&path.display().to_string());
+            let _ = save_settings_atomic(&s.settings_path, &s.settings);
+        }
+        // Re-hydrate any referenced external media files gracefully
+        for asset in assets {
+            if let Some(ref fpath) = asset.file_path {
+                let p = PathBuf::from(fpath);
+                if p.exists() {
+                    let _ = Self::register_media_into_bin(state, &p, Some(asset.source_id.clone()));
+                } else {
+                    state.borrow_mut().logger.record(
+                        "WARN",
+                        "project",
+                        &format!("Missing external media asset: {}", p.display()),
+                    );
+                }
+            }
+        }
+        Self::sync_all(ui, state);
+        ui.set_status_text(format!("Opened project: {}", path.display()).into());
+        Ok(())
+    }
+
+    fn register_media_into_bin(
+        state: &Rc<RefCell<NleState>>,
+        path: &Path,
+        override_source_id: Option<String>,
+    ) -> Result<(String, String, String, f64, Vec<f32>), String> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Media")
+            .to_string();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if ext == "wav" {
+            let raw = std::fs::read(path).map_err(|e| format!("WAV read error: {e}"))?;
+            let audio = decode_wav_bytes(&raw)?;
+            let src_id = override_source_id.unwrap_or_else(|| format!("wav_{name}"));
+            let dur = audio.duration_sec;
+            let peaks = audio.waveform_peaks.clone();
+            let meta = format!("{}Hz WAV • {:.1}s", audio.sample_rate, dur);
+            let mut s = state.borrow_mut();
+            let exists = s.imported_audios.contains_key(&src_id);
+            s.imported_audios.insert(src_id.clone(), audio);
+            if !exists {
+                s.media_bin_model.push(MediaBinItem {
+                    source_id: src_id.clone().into(),
+                    label: name.clone().into(),
+                    kind: "Audio".into(),
+                    duration_text: format!("{dur:.1}s").into(),
+                    meta_text: meta.clone().into(),
+                    color_swatch: parse_color("#16a34a"),
+                    thumbnail: Image::default(),
+                    has_thumbnail: false,
+                });
+                s.media_assets.push(ProjectMediaAsset {
+                    source_id: src_id.clone(),
+                    label: name.clone(),
+                    kind: "Audio".into(),
+                    duration_sec: dur,
+                    color_hex: "#16a34a".into(),
+                    meta_text: meta,
+                    file_path: Some(path.display().to_string()),
+                });
+            }
+            return Ok((src_id, name, "Audio".into(), dur, peaks));
+        }
+
+        if ext == "gif" {
+            let raw = std::fs::read(path).map_err(|e| format!("GIF read error: {e}"))?;
+            let video = decode_gif_video(&raw)?;
+            let src_id = override_source_id.unwrap_or_else(|| format!("gif_{name}"));
+            let dur = video.duration_sec;
+            let meta = format!("{}x{} GIF • {:.1}s", video.width, video.height, dur);
+            let thumb_img = video
+                .frames
+                .first()
+                .map(|f| rgba_source_to_slint_image(&make_rgba_thumbnail(f, 64, 48)))
+                .unwrap_or_default();
+            let mut s = state.borrow_mut();
+            let exists = s.imported_videos.contains_key(&src_id);
+            s.imported_videos.insert(src_id.clone(), video);
+            if !exists {
+                s.media_bin_model.push(MediaBinItem {
+                    source_id: src_id.clone().into(),
+                    label: name.clone().into(),
+                    kind: "Video".into(),
+                    duration_text: format!("{dur:.1}s").into(),
+                    meta_text: meta.clone().into(),
+                    color_swatch: parse_color("#9333ea"),
+                    thumbnail: thumb_img,
+                    has_thumbnail: true,
+                });
+                s.media_assets.push(ProjectMediaAsset {
+                    source_id: src_id.clone(),
+                    label: name.clone(),
+                    kind: "Video".into(),
+                    duration_sec: dur,
+                    color_hex: "#9333ea".into(),
+                    meta_text: meta,
+                    file_path: Some(path.display().to_string()),
+                });
+            }
+            return Ok((src_id, name, "Video".into(), dur, Vec::new()));
+        }
+
+        if matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
+            let video = decode_video_proxy_via_ffmpeg(path)?;
+            let src_id = override_source_id.unwrap_or_else(|| format!("vid_{name}"));
+            let dur = video.duration_sec;
+            let meta = format!("Proxy {}f • {:.1}s", video.frames.len(), dur);
+            let thumb_img = video
+                .frames
+                .first()
+                .map(|f| rgba_source_to_slint_image(&make_rgba_thumbnail(f, 64, 48)))
+                .unwrap_or_default();
+            let mut s = state.borrow_mut();
+            let exists = s.imported_videos.contains_key(&src_id);
+            s.imported_videos.insert(src_id.clone(), video);
+            if !exists {
+                s.media_bin_model.push(MediaBinItem {
+                    source_id: src_id.clone().into(),
+                    label: name.clone().into(),
+                    kind: "Video".into(),
+                    duration_text: format!("{dur:.1}s").into(),
+                    meta_text: meta.clone().into(),
+                    color_swatch: parse_color("#0284c7"),
+                    thumbnail: thumb_img,
+                    has_thumbnail: true,
+                });
+                s.media_assets.push(ProjectMediaAsset {
+                    source_id: src_id.clone(),
+                    label: name.clone(),
+                    kind: "Video".into(),
+                    duration_sec: dur,
+                    color_hex: "#0284c7".into(),
+                    meta_text: meta,
+                    file_path: Some(path.display().to_string()),
+                });
+            }
+            return Ok((src_id, name, "Video".into(), dur, Vec::new()));
+        }
+
+        // Static image (PNG/JPG/WebP/BMP)
+        let raw = std::fs::read(path).map_err(|e| format!("Image read error: {e}"))?;
+        let img = image::load_from_memory(&raw).map_err(|e| format!("Image decode error: {e}"))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let img_src = ImageSource {
+            width: w,
+            height: h,
+            rgba: rgba.into_raw(),
+        };
+        let thumb_img = rgba_source_to_slint_image(&make_rgba_thumbnail(&img_src, 64, 48));
+        let src_id = override_source_id.unwrap_or_else(|| format!("img_{name}"));
+        let meta = format!("{w}x{h} • 4.0s");
+        let mut s = state.borrow_mut();
+        let exists = s.imported.contains_key(&src_id);
+        s.imported.insert(src_id.clone(), img_src);
+        if !exists {
+            s.media_bin_model.push(MediaBinItem {
+                source_id: src_id.clone().into(),
+                label: name.clone().into(),
+                kind: "Video".into(),
+                duration_text: "4.0s".into(),
+                meta_text: meta.clone().into(),
+                color_swatch: parse_color("#db2777"),
+                thumbnail: thumb_img,
+                has_thumbnail: true,
+            });
+            s.media_assets.push(ProjectMediaAsset {
+                source_id: src_id.clone(),
+                label: name.clone(),
+                kind: "Video".into(),
+                duration_sec: 4.0,
+                color_hex: "#db2777".into(),
+                meta_text: meta,
+                file_path: Some(path.display().to_string()),
+            });
+        }
+        Ok((src_id, name, "Video".into(), 4.0, Vec::new()))
+    }
+
+    fn import_media_path_impl(
+        ui: &VideoStudioWindow,
+        state: &Rc<RefCell<NleState>>,
+        path: &Path,
+    ) -> Result<String, String> {
+        let (src_id, name, kind, dur, peaks) = Self::register_media_into_bin(state, path, None)?;
+        let target_kind = if kind == "Audio" {
+            TrackKind::Audio
+        } else {
+            TrackKind::Video
+        };
+        {
+            let mut s = state.borrow_mut();
+            if let Some(tid) = resolve_target_track_id(&s.timeline, target_kind, false) {
+                let start = s.timeline.playhead_sec;
+                let before = s.timeline.clone();
+                let cid = s.timeline.add_clip(TimelineClip {
+                    id: 0,
+                    track_id: tid,
+                    label: name.clone(),
+                    source_id: src_id,
+                    start_sec: start,
+                    duration_sec: dur,
+                    source_offset_sec: 0.0,
+                    color_hex: if kind == "Audio" { "#16a34a" } else { "#db2777" }.into(),
+                    transition_in: TransitionKind::Crossfade,
+                    transition_dur_sec: 0.5,
+                    grade: ColorGrade::default(),
+                    overlay_text: String::new(),
+                    opacity: 1.0,
+                    volume: 1.0,
+                    waveform_peaks: peaks,
+                });
+                if let Some(id) = cid {
+                    s.timeline.move_clip(id, start);
+                    s.timeline.select_clip(Some(id));
+                }
+                let after = s.timeline.clone();
+                s.undo.push("Import media clip", before, after);
+                s.dirty = true;
+                s.cache_epoch += 1;
+                s.frame_cache.clear();
+            }
+        }
+        Self::sync_all(ui, state);
+        Ok(format!("Imported {name} ({kind}) to Media Bin & Timeline"))
+    }
+
     fn start_playback_timer(ui: &VideoStudioWindow, state: &Rc<RefCell<NleState>>) {
+        Self::maybe_start_ffplay_audio(state);
         let interval_ms = {
             let mut s = state.borrow_mut();
             s.playback_last_tick = Some(Instant::now());
-            ((1000.0 / (s.timeline.fps * s.speed as f64)).round() as u64).clamp(16, 60)
+            ((1000.0 / (s.timeline.fps * s.speed.abs().max(0.25) as f64)).round() as u64)
+                .clamp(16, 60)
         };
         let st = state.clone();
         let ui_w = ui.as_weak();
@@ -1787,15 +2568,29 @@ impl VideoStudioController {
                     s.playback_last_tick = Some(now);
                     let dt = elapsed * s.speed as f64;
                     let dur = s.timeline.total_duration_sec().max(1.0);
+                    let (range_lo, range_hi) = s.timeline.in_out_range().unwrap_or((0.0, dur));
                     let next = s.timeline.playhead_sec + dt;
-                    let stop = if next < dur {
+                    let stop = if dt >= 0.0 {
+                        if next < range_hi {
+                            s.timeline.set_playhead(next);
+                            false
+                        } else if s.looping {
+                            s.timeline.set_playhead(range_lo);
+                            false
+                        } else {
+                            s.timeline.set_playhead(range_hi);
+                            s.playing = false;
+                            s.playback_last_tick = None;
+                            true
+                        }
+                    } else if next > range_lo {
                         s.timeline.set_playhead(next);
                         false
                     } else if s.looping {
-                        s.timeline.set_playhead(0.0);
+                        s.timeline.set_playhead(range_hi);
                         false
                     } else {
-                        s.timeline.set_playhead(dur);
+                        s.timeline.set_playhead(range_lo);
                         s.playing = false;
                         s.playback_last_tick = None;
                         true
@@ -1822,6 +2617,7 @@ impl VideoStudioController {
                 if stop_now {
                     ui.set_playing(false);
                     st.borrow_mut().playback_timer.stop();
+                    Self::stop_ffplay_audio(&st);
                     Self::sync_playhead_and_preview(&ui, &st);
                 } else {
                     Self::sync_playhead_and_preview(&ui, &st);
@@ -1839,12 +2635,21 @@ impl VideoStudioController {
             ui.set_status_text("Export already in progress".into());
             return;
         }
-        let (tl, imported, handle_opt, cancel) = {
+        let use_in_out = ui.get_export_in_out_only();
+        let (tl, imported, imported_videos, imported_audios, export_range, handle_opt, cancel) = {
             let s = state.borrow();
             s.render_cancel.store(false, Ordering::SeqCst);
+            let range = if use_in_out {
+                s.timeline.in_out_range()
+            } else {
+                None
+            };
             (
                 s.timeline.clone(),
                 s.imported.clone(),
+                s.imported_videos.clone(),
+                s.imported_audios.clone(),
+                range,
                 s.tokio_handle.clone(),
                 s.render_cancel.clone(),
             )
@@ -1872,9 +2677,12 @@ impl VideoStudioController {
                     width,
                     height,
                     fps,
-                } => export_mp4_via_ffmpeg(
+                } => export_mp4_via_ffmpeg_range(
                     &tl,
                     &imported,
+                    &imported_videos,
+                    &imported_audios,
+                    export_range,
                     &path,
                     width,
                     height,
@@ -1898,9 +2706,12 @@ impl VideoStudioController {
                     width,
                     height,
                     fps,
-                } => export_animated_gif(
+                } => export_animated_gif_range(
                     &tl,
                     &imported,
+                    &imported_videos,
+                    &imported_audios,
+                    export_range,
                     &path,
                     width,
                     height,
@@ -1924,9 +2735,12 @@ impl VideoStudioController {
                     width,
                     height,
                     fps,
-                } => export_png_sequence(
+                } => export_png_sequence_range(
                     &tl,
                     &imported,
+                    &imported_videos,
+                    &imported_audios,
+                    export_range,
                     &dir,
                     width,
                     height,
@@ -1946,8 +2760,10 @@ impl VideoStudioController {
                     },
                 )
                 .map(|n| format!("Exported {n} PNG frames to {}", dir.display())),
-                RenderJobKind::Wav(path) => export_wav_mixdown_with_progress(
+                RenderJobKind::Wav(path) => export_wav_mixdown_range(
                     &tl,
+                    &imported_audios,
+                    export_range,
                     &path,
                     44_100,
                     &cancel,
@@ -2010,6 +2826,30 @@ impl VideoStudioController {
         let s = state.borrow();
         ui.set_can_undo(s.undo.can_undo());
         ui.set_can_redo(s.undo.can_redo());
+        let proj_name = s
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled.slproj");
+        let is_dirty = s.dirty || s.undo.can_undo();
+        ui.set_project_label(
+            if is_dirty {
+                format!("{proj_name} *")
+            } else {
+                proj_name.to_string()
+            }
+            .into(),
+        );
+        let recents: Vec<SharedString> = s
+            .settings
+            .recent_files
+            .iter()
+            .filter(|p| p.ends_with(".slproj") || p.ends_with(".json"))
+            .cloned()
+            .map(SharedString::from)
+            .collect();
+        ui.set_recent_projects(ModelRc::new(VecModel::from(recents)));
     }
 
     fn build_track_item(
@@ -2038,7 +2878,7 @@ impl VideoStudioController {
                     x_px,
                     w_px,
                     clip_color: parse_color(&c.color_hex),
-                    selected: tl.selected_clip_id == Some(c.id),
+                    selected: tl.is_clip_selected(c.id),
                     transition_badge: badge.into(),
                     is_audio: tr.kind == TrackKind::Audio,
                     waveform_bars: ModelRc::new(VecModel::from(c.waveform_peaks.clone())),
@@ -2050,7 +2890,9 @@ impl VideoStudioController {
             name: tr.name.clone().into(),
             kind: tr.kind.as_str().into(),
             muted: tr.muted,
+            solo: tr.solo,
             locked: tr.locked,
+            selected: tl.selected_track_id == tr.id,
             clips: ModelRc::new(VecModel::from(clips)),
         }
     }
@@ -2083,6 +2925,36 @@ impl VideoStudioController {
         ui.set_scroll_x_sec(tl.scroll_x_sec as f32);
         ui.set_total_duration_sec(tl.total_duration_sec() as f32);
         ui.set_snap_enabled(tl.snap_enabled);
+        ui.set_selected_clip_count(tl.selected_clip_ids.len() as i32);
+
+        let markers: Vec<TimelineMarkerItem> = tl
+            .markers
+            .iter()
+            .map(|m| TimelineMarkerItem {
+                marker_id: m.id as i32,
+                x_px: ((m.time_sec - tl.scroll_x_sec) as f32) * tl.px_per_sec,
+                label: m.label.clone().into(),
+                color: parse_color(&m.color_hex),
+            })
+            .collect();
+        ui.set_timeline_markers(ModelRc::new(VecModel::from(markers)));
+
+        if let Some((in_s, out_s)) = tl.in_out_range() {
+            ui.set_in_out_active(true);
+            ui.set_in_x_px(((in_s - tl.scroll_x_sec) as f32) * tl.px_per_sec);
+            ui.set_out_x_px(((out_s - tl.scroll_x_sec) as f32) * tl.px_per_sec);
+            ui.set_in_out_label(
+                format!(
+                    "{} - {}",
+                    format_timecode(in_s, tl.fps),
+                    format_timecode(out_s, tl.fps)
+                )
+                .into(),
+            );
+        } else {
+            ui.set_in_out_active(false);
+            ui.set_in_out_label("".into());
+        }
 
         let ticks: Vec<RulerTickItem> = tl
             .ruler_ticks(view_w)
@@ -2176,11 +3048,14 @@ impl VideoStudioController {
             let fps = s.timeline.fps;
             let playhead_x = ((t - s.timeline.scroll_x_sec) as f32) * s.timeline.px_per_sec;
 
-            // Update WGPU shader params if feature enabled
+            // Update WGPU shader params if feature enabled (dynamic bottom-most Video track, no hardcoded track_id)
             #[cfg(feature = "wgpu-preview")]
             if let Some(ref gpu_arc) = s.gpu_params {
                 let active = s.timeline.active_clips_at(t);
-                let main_v = active.iter().find(|a| a.track_id == 1);
+                let main_v = active
+                    .iter()
+                    .filter(|a| a.track_kind == TrackKind::Video)
+                    .max_by_key(|a| a.track_id);
                 let mut gp = gpu_arc.lock().unwrap();
                 gp.time_sec = main_v.map(|a| a.local_time_sec as f32).unwrap_or(t as f32);
                 if let Some(v) = main_v {
@@ -2207,7 +3082,7 @@ impl VideoStudioController {
 
             if wgpu_active {
                 // Skip redundant CPU full-frame synthesis when WGPU shader preview is active!
-                let (vl, vr) = compute_audio_vu(&s.timeline, t);
+                let (vl, vr) = compute_audio_vu_with_media(&s.timeline, t, &s.imported_audios);
                 (t, dur, fps, playhead_x, vl, vr, None)
             } else {
                 let frame_bucket = ((t * fps).round() as u64) | (s.cache_epoch << 32);
@@ -2215,7 +3090,15 @@ impl VideoStudioController {
                     let (vl, vr) = (hit.vu_left, hit.vu_right);
                     (t, dur, fps, playhead_x, vl, vr, Some((hit, true)))
                 } else {
-                    let composed = compose_frame(&s.timeline, t, 640, 360, &s.imported);
+                    let composed = compose_frame_with_media(
+                        &s.timeline,
+                        t,
+                        640,
+                        360,
+                        &s.imported,
+                        &s.imported_videos,
+                        &s.imported_audios,
+                    );
                     let (vl, vr) = (composed.vu_left, composed.vu_right);
                     let bytes = composed.rgba.len();
                     s.frame_cache.insert(frame_bucket, composed.clone(), bytes);
@@ -2270,6 +3153,36 @@ enum RenderJobKind {
         fps: u16,
     },
     Wav(PathBuf),
+}
+
+fn resolve_target_track_id(
+    timeline: &TimelineState,
+    kind: TrackKind,
+    prefer_top: bool,
+) -> Option<usize> {
+    if let Some(sel) = timeline.tracks.get(timeline.selected_track_id)
+        && sel.kind == kind
+        && !sel.locked
+    {
+        return Some(sel.id);
+    }
+    let matching = timeline
+        .tracks
+        .iter()
+        .filter(|t| t.kind == kind && !t.locked);
+    if prefer_top {
+        matching.min_by_key(|t| t.id).map(|t| t.id)
+    } else {
+        matching.max_by_key(|t| t.id).map(|t| t.id)
+    }
+}
+
+fn rgba_source_to_slint_image(src: &ImageSource) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(src.width.max(1), src.height.max(1));
+    let dst = buf.make_mut_bytes();
+    let copy_len = dst.len().min(src.rgba.len());
+    dst[..copy_len].copy_from_slice(&src.rgba[..copy_len]);
+    Image::from_rgba8(buf)
 }
 
 fn parse_color(hex: &str) -> Color {

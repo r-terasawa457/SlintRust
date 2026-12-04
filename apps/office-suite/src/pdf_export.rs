@@ -456,6 +456,17 @@ pub fn export_writer_pdf_bytes(doc: &WriterDocument) -> Vec<u8> {
             continue;
         }
         let size = b.font_size.clamp(9.0, 24.0);
+        if b.kind == BlockKind::Table {
+            let rows = crate::writer::parse_table_cells(&b.text);
+            let h_est = (rows.len().max(1) as f32) * (size * 1.8) + 14.0;
+            if y_est - h_est < 60.0 && !pages_blocks.last().unwrap().is_empty() {
+                pages_blocks.push(Vec::new());
+                y_est = 786.0;
+            }
+            pages_blocks.last_mut().unwrap().push((b, Vec::new()));
+            y_est -= h_est;
+            continue;
+        }
         let display = if b.kind == BlockKind::BulletItem {
             format!("• {}", b.text)
         } else {
@@ -526,6 +537,48 @@ pub fn export_writer_pdf_bytes(doc: &WriterDocument) -> Vec<u8> {
                 f_reg
             };
             let size = b.font_size.clamp(9.0, 24.0);
+            if b.kind == BlockKind::Table {
+                let grid = crate::writer::parse_table_cells(&b.text);
+                let col_count = grid.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+                let col_w = max_text_w / (col_count as f32);
+                let row_h = size * 1.8;
+                let (cr, cg, cb) = parse_hex_rgb(&b.color_hex).unwrap_or((0.12, 0.16, 0.24));
+                for (ri, row_cells) in grid.iter().enumerate() {
+                    let row_top = y - (ri as f32) * row_h;
+                    let row_bot = row_top - row_h;
+                    if ri == 0 {
+                        content.save_state();
+                        content.set_fill_rgb(0.92, 0.94, 0.98);
+                        content.rect(48.0, row_bot, max_text_w, row_h);
+                        content.fill_nonzero();
+                        content.restore_state();
+                    }
+                    content.save_state();
+                    content.set_stroke_rgb(0.75, 0.79, 0.85);
+                    content.set_line_width(0.75);
+                    for ci in 0..col_count {
+                        let cx = 48.0 + (ci as f32) * col_w;
+                        content.rect(cx, row_bot, col_w, row_h);
+                    }
+                    content.stroke();
+                    content.restore_state();
+
+                    for (ci, cell_text) in row_cells.iter().enumerate().take(col_count) {
+                        let cx = 48.0 + (ci as f32) * col_w + 5.0;
+                        let cell_lines = enc.wrap_lines(cell_text, size * 0.9, (col_w - 10.0).max(20.0));
+                        let first_line = cell_lines.first().map(String::as_str).unwrap_or("");
+                        let bytes = enc.encode_show_bytes(first_line);
+                        content.begin_text();
+                        content.set_fill_rgb(cr, cg, cb);
+                        content.set_font(if ri == 0 { f_bold } else { f_reg }, size * 0.9);
+                        content.next_line(cx, row_bot + (row_h - size * 0.9) * 0.5 + 1.5);
+                        content.show(Str(&bytes));
+                        content.end_text();
+                    }
+                }
+                y -= (grid.len().max(1) as f32) * row_h + 14.0;
+                continue;
+            }
             let line_h = size * 1.45;
             let block_h = line_h * (wrapped.len().max(1) as f32);
             if b.kind == BlockKind::Callout {
@@ -615,6 +668,34 @@ fn push_ellipse_path(content: &mut Content, x: f32, y: f32, w: f32, h: f32) {
     content.close_path();
 }
 
+/// Append a rounded rectangle path inside `(x, y, w, h)` with corner radius `radius`.
+fn push_rounded_rect_path(content: &mut Content, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    let r = radius.clamp(0.0, (w * 0.5).min(h * 0.5));
+    if r < 0.5 {
+        content.rect(x, y, w, h);
+        return;
+    }
+    const K: f32 = 0.552_284_8;
+    let kr = r * K;
+    content.move_to(x + r, y);
+    content.line_to(x + w - r, y);
+    content.cubic_to(x + w - r + kr, y, x + w, y + r - kr, x + w, y + r);
+    content.line_to(x + w, y + h - r);
+    content.cubic_to(
+        x + w,
+        y + h - r + kr,
+        x + w - r + kr,
+        y + h,
+        x + w - r,
+        y + h,
+    );
+    content.line_to(x + r, y + h);
+    content.cubic_to(x + r - kr, y + h, x, y + h - r + kr, x, y + h - r);
+    content.line_to(x, y + r);
+    content.cubic_to(x, y + r - kr, x + r - kr, y, x + r, y);
+    content.close_path();
+}
+
 /// Export a [`SlideDeck`] to 16:9 Landscape PDF bytes (`960 x 540` pt) with Japanese font & shapes.
 pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
     let mut enc = PdfFontEncoder::new();
@@ -660,13 +741,19 @@ pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
             let fill_transparent = is_transparent_hex(&el.fill_hex);
             let border_transparent = is_transparent_hex(&el.border_hex);
 
+            let corner_radius = match el.kind {
+                SlideElementKind::AccentCard => 10.0,
+                SlideElementKind::Rect => 4.0,
+                _ => 0.0,
+            };
+
             if !fill_transparent && let Some((fr, fg, fb)) = parse_hex_rgb(&el.fill_hex) {
                 content.save_state();
                 content.set_fill_rgb(fr, fg, fb);
                 if el.kind == SlideElementKind::Circle {
                     push_ellipse_path(&mut content, el.x, pdf_y, el.width, el.height);
                 } else {
-                    content.rect(el.x, pdf_y, el.width, el.height);
+                    push_rounded_rect_path(&mut content, el.x, pdf_y, el.width, el.height, corner_radius);
                 }
                 content.fill_nonzero();
                 content.restore_state();
@@ -679,7 +766,7 @@ pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
                 if el.kind == SlideElementKind::Circle {
                     push_ellipse_path(&mut content, el.x, pdf_y, el.width, el.height);
                 } else {
-                    content.rect(el.x, pdf_y, el.width, el.height);
+                    push_rounded_rect_path(&mut content, el.x, pdf_y, el.width, el.height, corner_radius);
                 }
                 content.stroke();
                 content.restore_state();
@@ -688,17 +775,35 @@ pub fn export_slides_pdf_bytes(deck: &SlideDeck) -> Vec<u8> {
             let (tr, tg, tb) = parse_hex_rgb(&el.text_hex).unwrap_or((1.0, 1.0, 1.0));
             let font_sz = el.font_size.clamp(10.0, 48.0);
             let line_step = font_sz * 1.35;
-            let wrapped = enc.wrap_lines(&el.text, font_sz, (el.width - 24.0).max(40.0));
+            let inner_w = (el.width - 24.0).max(40.0);
+            let wrapped = enc.wrap_lines(&el.text, font_sz, inner_w);
+            let total_text_h = (wrapped.len().max(1) as f32) * line_step;
+            let start_y = pdf_y + (el.height + total_text_h) * 0.5 - font_sz * 0.9;
+            let align = if el.text_align.is_empty() {
+                if el.kind == SlideElementKind::Circle {
+                    "center"
+                } else {
+                    "left"
+                }
+            } else {
+                el.text_align.as_str()
+            };
             for (li, line) in wrapped.iter().enumerate() {
-                let ly = pdf_y + el.height - font_sz - 12.0 - (li as f32) * line_step;
+                let ly = start_y - (li as f32) * line_step;
                 if ly < pdf_y + 4.0 {
                     break;
                 }
+                let lw = enc.measure_width(line, font_sz);
+                let lx = match align {
+                    "center" => el.x + ((el.width - lw) * 0.5).max(8.0),
+                    "right" => el.x + (el.width - 12.0 - lw).max(8.0),
+                    _ => el.x + 12.0,
+                };
                 let bytes = enc.encode_show_bytes(line);
                 content.begin_text();
                 content.set_fill_rgb(tr, tg, tb);
                 content.set_font(f_bold, font_sz);
-                content.next_line(el.x + 12.0, ly);
+                content.next_line(lx, ly);
                 content.show(Str(&bytes));
                 content.end_text();
             }
