@@ -19,11 +19,39 @@ pub fn generate_sample_pdf_bytes() -> Vec<u8> {
     let page_count = 4usize;
     let page_ids: Vec<Ref> = (0..page_count).map(|i| Ref::new(10 + (i as i32) * 2)).collect();
     let content_ids: Vec<Ref> = (0..page_count).map(|i| Ref::new(11 + (i as i32) * 2)).collect();
+    let outlines_id = Ref::new(40);
+    let outline_item_ids: Vec<Ref> = (0..page_count).map(|i| Ref::new(41 + i as i32)).collect();
 
-    pdf.catalog(catalog_id).pages(pages_id);
+    pdf.catalog(catalog_id)
+        .pages(pages_id)
+        .outlines(outlines_id);
     pdf.pages(pages_id)
         .kids(page_ids.iter().copied())
         .count(page_count as i32);
+
+    // Real PDF Outlines (Bookmarks / TOC) for all 4 chapters
+    let outline_titles = [
+        "1. Unified Media & Document Pipeline",
+        "2. Memory & Frame Upload Comparison",
+        "3. Vector & Color Calibration Sheet",
+        "4. Cross-OS CI & Licensing Notes",
+    ];
+    pdf.outline(outlines_id)
+        .first(outline_item_ids[0])
+        .last(*outline_item_ids.last().unwrap())
+        .count(page_count as i32);
+    for (idx, title) in outline_titles.iter().enumerate() {
+        let mut item = pdf.outline_item(outline_item_ids[idx]);
+        item.parent(outlines_id);
+        item.title(pdf_writer::TextStr(title));
+        if idx > 0 {
+            item.prev(outline_item_ids[idx - 1]);
+        }
+        if idx + 1 < page_count {
+            item.next(outline_item_ids[idx + 1]);
+        }
+        item.dest().page(page_ids[idx]).fit();
+    }
 
     pdf.type1_font(font_regular_id).base_font(Name(b"Helvetica"));
     pdf.type1_font(font_bold_id)

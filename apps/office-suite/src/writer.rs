@@ -349,6 +349,101 @@ impl WriterDocument {
         true
     }
 
+    pub fn update_table_cell(
+        &mut self,
+        block_index: usize,
+        row: usize,
+        col: usize,
+        new_value: &str,
+    ) -> bool {
+        let Some(blk) = self.blocks.get_mut(block_index) else {
+            return false;
+        };
+        if blk.kind != BlockKind::Table {
+            return false;
+        }
+        let mut grid = parse_table_cells(&blk.text);
+        if row >= grid.len() || col >= grid[row].len() {
+            return false;
+        }
+        let cleaned = new_value.replace(['\r', '\n', '|'], " ");
+        if grid[row][col] == cleaned {
+            return false;
+        }
+        grid[row][col] = cleaned;
+        blk.text = format_table_cells(&grid);
+        true
+    }
+
+    pub fn add_table_row(&mut self, block_index: usize) -> bool {
+        let Some(blk) = self.blocks.get_mut(block_index) else {
+            return false;
+        };
+        if blk.kind != BlockKind::Table {
+            return false;
+        }
+        let mut grid = parse_table_cells(&blk.text);
+        let cols = grid.first().map(|r| r.len()).unwrap_or(2).max(1);
+        grid.push(vec![String::new(); cols]);
+        blk.text = format_table_cells(&grid);
+        true
+    }
+
+    pub fn remove_table_row(&mut self, block_index: usize) -> bool {
+        let Some(blk) = self.blocks.get_mut(block_index) else {
+            return false;
+        };
+        if blk.kind != BlockKind::Table {
+            return false;
+        }
+        let mut grid = parse_table_cells(&blk.text);
+        if grid.len() <= 2 {
+            return false;
+        }
+        grid.pop();
+        blk.text = format_table_cells(&grid);
+        true
+    }
+
+    pub fn add_table_col(&mut self, block_index: usize) -> bool {
+        let Some(blk) = self.blocks.get_mut(block_index) else {
+            return false;
+        };
+        if blk.kind != BlockKind::Table {
+            return false;
+        }
+        let mut grid = parse_table_cells(&blk.text);
+        let next_col = grid.first().map(|r| r.len() + 1).unwrap_or(1);
+        for (idx, row) in grid.iter_mut().enumerate() {
+            if idx == 0 {
+                row.push(format!("Col {next_col}"));
+            } else {
+                row.push(String::new());
+            }
+        }
+        blk.text = format_table_cells(&grid);
+        true
+    }
+
+    pub fn remove_table_col(&mut self, block_index: usize) -> bool {
+        let Some(blk) = self.blocks.get_mut(block_index) else {
+            return false;
+        };
+        if blk.kind != BlockKind::Table {
+            return false;
+        }
+        let mut grid = parse_table_cells(&blk.text);
+        let cols = grid.first().map(|r| r.len()).unwrap_or(0);
+        if cols <= 1 {
+            return false;
+        }
+        for row in &mut grid {
+            row.pop();
+        }
+        blk.text = format_table_cells(&grid);
+        true
+    }
+
     pub fn from_markdown(title: impl Into<String>, md: &str) -> Self {
         let mut doc = Self {
             title: title.into(),
@@ -510,6 +605,32 @@ impl WriterDocument {
         }
         out
     }
+}
+
+/// Parse pipe-delimited table block text into a rectangular 2D cell grid.
+pub fn parse_table_cells(text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split('|').map(|c| c.trim().to_string()).collect())
+        .collect();
+    if rows.is_empty() {
+        rows.push(vec!["Col A".into(), "Col B".into()]);
+        rows.push(vec!["".into(), "".into()]);
+    }
+    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(2).max(1);
+    for r in &mut rows {
+        r.resize(cols, String::new());
+    }
+    rows
+}
+
+/// Serialize a 2D cell grid back into pipe-delimited table block text.
+pub fn format_table_cells(grid: &[Vec<String>]) -> String {
+    grid.iter()
+        .map(|r| r.join(" | "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

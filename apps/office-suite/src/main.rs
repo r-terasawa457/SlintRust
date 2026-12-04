@@ -18,6 +18,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use app_core::settings::resolve_app_settings_path;
+use std::sync::Arc;
+use desktop_integration::clipboard::SystemClipboard;
 use desktop_integration::diagnostics::{DiagnosticLogger, install_panic_diagnostic_hook};
 use desktop_integration::single_instance::{InstanceAcquireResult, SingleInstanceGuard};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -195,6 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             settings_path: resolve_app_settings_path("OfficeSuite", "office-suite.toml"),
             logger: DiagnosticLogger::new(log_dir.join("office-suite.log"), 512 * 1024, 128),
             tokio_handle: Some(rt.handle().clone()),
+            clipboard: Arc::new(SystemClipboard::new()),
         },
     );
     let startup_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;

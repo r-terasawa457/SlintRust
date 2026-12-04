@@ -418,3 +418,67 @@ fn ui_wave2b_edge_trim_scroll_cursor_zoom_ripple_and_inspector_undo() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_wave3b_dynamic_tracks_solo_shuttle_markers_in_out_project_and_locale_persist() {
+    let (ui, ctrl, dir) = setup_ui("wave3b_video_p1");
+
+    // 1. Dynamic track add / solo / reorder / remove
+    let initial_tracks = ui.get_tracks().row_count();
+    ui.invoke_add_track("video".into());
+    tick();
+    assert_eq!(ui.get_tracks().row_count(), initial_tracks + 1);
+    ui.invoke_toggle_track_solo(0);
+    tick();
+    assert!(ui.get_tracks().row_data(0).unwrap().solo);
+    ui.invoke_move_track(initial_tracks as i32, -1);
+    tick();
+    ui.invoke_remove_track((initial_tracks - 1) as i32);
+    tick();
+    assert_eq!(ui.get_tracks().row_count(), initial_tracks);
+
+    // 2. J / K / L shuttle playback
+    ui.invoke_shuttle_l();
+    tick();
+    assert!(ui.get_playing());
+    assert_eq!(ui.get_speed_label().as_str(), "1.0x");
+    ui.invoke_shuttle_l();
+    assert_eq!(ui.get_speed_label().as_str(), "2.0x");
+    ui.invoke_shuttle_j();
+    assert_eq!(ui.get_speed_label().as_str(), "-1.0x");
+    ui.invoke_shuttle_k();
+    assert!(!ui.get_playing());
+    assert_eq!(ui.get_speed_label().as_str(), "1.0x");
+
+    // 3. Markers + In/Out range
+    ui.invoke_toggle_marker();
+    tick();
+    assert_eq!(ui.get_timeline_markers().row_count(), 1);
+    ui.invoke_set_in_point();
+    ui.invoke_step_forward();
+    ui.invoke_step_forward();
+    ui.invoke_set_out_point();
+    tick();
+    assert!(ui.get_in_out_active());
+    assert!(!ui.get_in_out_label().as_str().is_empty());
+
+    // 4. Project save/load (.slproj) clears dirty & restores markers
+    let proj_path = dir.join("demo.slproj");
+    ctrl.save_project_direct(&ui, &proj_path)
+        .expect("save slproj");
+    assert!(!ctrl.has_unsaved_changes());
+    ui.invoke_clear_in_out();
+    assert!(!ui.get_in_out_active());
+    ctrl.load_project_direct(&ui, &proj_path)
+        .expect("load slproj");
+    assert!(ui.get_in_out_active());
+    assert_eq!(ui.get_timeline_markers().row_count(), 1);
+
+    // 5. Locale persistence to settings.toml
+    ui.invoke_toggle_locale();
+    tick();
+    let (loaded, _) = app_core::settings::load_settings(&dir.join("settings.toml"));
+    assert_eq!(loaded.language, ui.get_locale_code().as_str());
+
+    let _ = std::fs::remove_dir_all(dir);
+}

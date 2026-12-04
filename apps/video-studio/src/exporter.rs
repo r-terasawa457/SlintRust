@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ui_kit::timeline_state::{TimelineState, TrackKind};
 
-use crate::compositor::{ImageSource, compose_frame, render_audio_mix_stereo_i16};
+use crate::compositor::{
+    ImageSource, compose_frame_with_media, render_audio_mix_stereo_i16_range,
+};
+use crate::media_io::{AudioSource, VideoSource};
 
 #[derive(Debug, Clone)]
 pub struct FfmpegBridge {
@@ -48,12 +51,45 @@ pub fn export_animated_gif<F>(
     height: u16,
     fps: u16,
     cancel: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
+    export_animated_gif_range(
+        timeline,
+        imported,
+        &HashMap::new(),
+        &HashMap::new(),
+        None,
+        out_path,
+        width,
+        height,
+        fps,
+        cancel,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_animated_gif_range<F>(
+    timeline: &TimelineState,
+    imported: &HashMap<String, ImageSource>,
+    imported_videos: &HashMap<String, VideoSource>,
+    imported_audios: &HashMap<String, AudioSource>,
+    range: Option<(f64, f64)>,
+    out_path: &Path,
+    width: u16,
+    height: u16,
+    fps: u16,
+    cancel: &Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<usize, String>
 where
     F: FnMut(f32, usize, usize),
 {
-    let dur = timeline.total_duration_sec().max(1.0);
+    let (start_sec, end_sec) = range.unwrap_or((0.0, timeline.total_duration_sec().max(1.0)));
+    let dur = (end_sec - start_sec).max(0.25);
     let total_frames = ((dur * fps.max(1) as f64).round() as usize).max(1);
     let file = File::create(out_path).map_err(|e| format!("GIF create error: {e}"))?;
     let mut encoder = gif::Encoder::new(file, width, height, &[]).map_err(|e| {
@@ -73,8 +109,16 @@ where
             let _ = fs::remove_file(out_path);
             return Err("Render cancelled by user".into());
         }
-        let t = i as f64 / fps.max(1) as f64;
-        let mut composed = compose_frame(timeline, t, width as u32, height as u32, imported);
+        let t = start_sec + i as f64 / fps.max(1) as f64;
+        let mut composed = compose_frame_with_media(
+            timeline,
+            t,
+            width as u32,
+            height as u32,
+            imported,
+            imported_videos,
+            imported_audios,
+        );
         let mut frame = gif::Frame::from_rgba_speed(width, height, &mut composed.rgba, 18);
         frame.delay = delay_cs;
         if let Err(e) = encoder.write_frame(&frame) {
@@ -90,10 +134,44 @@ where
 
 /// Export the timeline as a numbered PNG frame sequence (`frame_0001.png`, ...).
 /// Pass `max_frames == 0` for no artificial frame cap (exports full timeline duration).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn export_png_sequence<F>(
     timeline: &TimelineState,
     imported: &HashMap<String, ImageSource>,
+    out_dir: &Path,
+    width: u32,
+    height: u32,
+    fps: u16,
+    max_frames: usize,
+    cancel: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
+    export_png_sequence_range(
+        timeline,
+        imported,
+        &HashMap::new(),
+        &HashMap::new(),
+        None,
+        out_dir,
+        width,
+        height,
+        fps,
+        max_frames,
+        cancel,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_png_sequence_range<F>(
+    timeline: &TimelineState,
+    imported: &HashMap<String, ImageSource>,
+    imported_videos: &HashMap<String, VideoSource>,
+    imported_audios: &HashMap<String, AudioSource>,
+    range: Option<(f64, f64)>,
     out_dir: &Path,
     width: u32,
     height: u32,
@@ -106,7 +184,8 @@ where
     F: FnMut(f32, usize, usize),
 {
     fs::create_dir_all(out_dir).map_err(|e| format!("Dir create error: {e}"))?;
-    let dur = timeline.total_duration_sec().max(1.0);
+    let (start_sec, end_sec) = range.unwrap_or((0.0, timeline.total_duration_sec().max(1.0)));
+    let dur = (end_sec - start_sec).max(0.25);
     let raw_frames = ((dur * fps.max(1) as f64).round() as usize).max(1);
     let total_frames = if max_frames == 0 {
         raw_frames
@@ -119,8 +198,16 @@ where
         if cancel.load(Ordering::SeqCst) {
             return Err("Render cancelled by user".into());
         }
-        let t = i as f64 / fps.max(1) as f64;
-        let composed = compose_frame(timeline, t, width, height, imported);
+        let t = start_sec + i as f64 / fps.max(1) as f64;
+        let composed = compose_frame_with_media(
+            timeline,
+            t,
+            width,
+            height,
+            imported,
+            imported_videos,
+            imported_audios,
+        );
         let path = out_dir.join(format!("frame_{:04}.png", i + 1));
         let file = File::create(&path).map_err(|e| format!("PNG create error: {e}"))?;
         let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
@@ -139,10 +226,42 @@ where
 }
 
 /// Export the timeline to MP4 (H.264 + AAC) by piping raw RGBA8 frames directly into `ffmpeg`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn export_mp4_via_ffmpeg<F>(
     timeline: &TimelineState,
     imported: &HashMap<String, ImageSource>,
+    out_path: &Path,
+    width: u32,
+    height: u32,
+    fps: u16,
+    cancel: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
+    export_mp4_via_ffmpeg_range(
+        timeline,
+        imported,
+        &HashMap::new(),
+        &HashMap::new(),
+        None,
+        out_path,
+        width,
+        height,
+        fps,
+        cancel,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_mp4_via_ffmpeg_range<F>(
+    timeline: &TimelineState,
+    imported: &HashMap<String, ImageSource>,
+    imported_videos: &HashMap<String, VideoSource>,
+    imported_audios: &HashMap<String, AudioSource>,
+    range: Option<(f64, f64)>,
     out_path: &Path,
     width: u32,
     height: u32,
@@ -157,19 +276,28 @@ where
     let enc_w = (width.max(16) / 2) * 2;
     let enc_h = (height.max(16) / 2) * 2;
     let fps_clamped = fps.clamp(1, 60);
-    let dur = timeline.total_duration_sec().max(1.0);
+    let (start_sec, end_sec) = range.unwrap_or((0.0, timeline.total_duration_sec().max(1.0)));
+    let dur = (end_sec - start_sec).max(0.25);
     let total_frames = ((dur * fps_clamped as f64).round() as usize).max(1);
 
     let has_audio = timeline
         .tracks
         .iter()
-        .any(|t| t.kind == TrackKind::Audio && !t.muted && !t.clips.is_empty());
+        .any(|t| t.kind == TrackKind::Audio && timeline.is_track_active(t.id) && !t.clips.is_empty());
     let tmp_wav = if has_audio {
         let p = std::env::temp_dir().join(format!(
             "slintrust_vs_audio_{}.wav",
             std::process::id()
         ));
-        export_wav_mixdown(timeline, &p, 44_100, cancel)?;
+        export_wav_mixdown_range(
+            timeline,
+            imported_audios,
+            Some((start_sec, end_sec)),
+            &p,
+            44_100,
+            cancel,
+            |_, _, _| {},
+        )?;
         Some(p)
     } else {
         None
@@ -224,8 +352,16 @@ where
             cancelled = true;
             break;
         }
-        let t = i as f64 / fps_clamped as f64;
-        let composed = compose_frame(timeline, t, enc_w, enc_h, imported);
+        let t = start_sec + i as f64 / fps_clamped as f64;
+        let composed = compose_frame_with_media(
+            timeline,
+            t,
+            enc_w,
+            enc_h,
+            imported,
+            imported_videos,
+            imported_audios,
+        );
         if let Err(e) = stdin.write_all(&composed.rgba) {
             write_err = Some(format!("FFmpeg pipe write error: {e}"));
             break;
@@ -283,8 +419,33 @@ pub fn export_wav_mixdown(
 }
 
 /// Export Stereo WAV with progress updates and cancellation cleanup.
+#[allow(dead_code)]
 pub fn export_wav_mixdown_with_progress<F>(
     timeline: &TimelineState,
+    out_path: &Path,
+    sample_rate: u32,
+    cancel: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(f32, usize, usize),
+{
+    export_wav_mixdown_range(
+        timeline,
+        &HashMap::new(),
+        None,
+        out_path,
+        sample_rate,
+        cancel,
+        on_progress,
+    )
+}
+
+/// Export Stereo WAV over `[start_sec, end_sec]` with imported WAV mixing & progress updates.
+pub fn export_wav_mixdown_range<F>(
+    timeline: &TimelineState,
+    imported_audios: &HashMap<String, AudioSource>,
+    range: Option<(f64, f64)>,
     out_path: &Path,
     sample_rate: u32,
     cancel: &Arc<AtomicBool>,
@@ -296,7 +457,9 @@ where
     if cancel.load(Ordering::SeqCst) {
         return Err("Render cancelled by user".into());
     }
-    let samples = render_audio_mix_stereo_i16(timeline, sample_rate);
+    let (start_sec, end_sec) = range.unwrap_or((0.0, timeline.total_duration_sec().max(1.0)));
+    let samples =
+        render_audio_mix_stereo_i16_range(timeline, start_sec, end_sec, sample_rate, imported_audios);
     if cancel.load(Ordering::SeqCst) {
         return Err("Render cancelled by user".into());
     }

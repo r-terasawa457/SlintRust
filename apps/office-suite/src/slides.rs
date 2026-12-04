@@ -35,6 +35,8 @@ pub struct SlideElement {
     pub fill_hex: String,
     pub text_hex: String,
     pub border_hex: String,
+    #[serde(default)]
+    pub text_align: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +46,8 @@ pub struct Slide {
     pub background_hex: String,
     pub transition: String,
     pub elements: Vec<SlideElement>,
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,6 +240,7 @@ impl SlideDeck {
             background_hex: bg_hex.into(),
             transition: "Fade".into(),
             elements: Vec::new(),
+            notes: String::new(),
         });
         self.slides.len() - 1
     }
@@ -258,6 +263,11 @@ impl SlideDeck {
         let slide = self.slides.get_mut(slide_idx)?;
         let id = self.next_id;
         self.next_id += 1;
+        let default_align = if kind == SlideElementKind::Circle {
+            "center"
+        } else {
+            "left"
+        };
         slide.elements.push(SlideElement {
             id,
             kind,
@@ -270,8 +280,76 @@ impl SlideDeck {
             fill_hex: fill_hex.into(),
             text_hex: text_hex.into(),
             border_hex: border_hex.into(),
+            text_align: default_align.into(),
         });
         Some(id)
+    }
+
+    pub fn move_slide(&mut self, index: usize, delta: isize) -> Option<usize> {
+        let target = index as isize + delta;
+        if index < self.slides.len() && target >= 0 && (target as usize) < self.slides.len() {
+            let new_idx = target as usize;
+            self.slides.swap(index, new_idx);
+            Some(new_idx)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_slide_notes(&mut self, slide_idx: usize, notes: impl Into<String>) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        let next = notes.into();
+        if slide.notes == next {
+            return false;
+        }
+        slide.notes = next;
+        true
+    }
+
+    pub fn set_element_align(&mut self, slide_idx: usize, elem_id: u64, align: &str) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        let normalized = match align {
+            "center" => "center",
+            "right" => "right",
+            _ => "left",
+        };
+        if let Some(el) = slide.elements.iter_mut().find(|e| e.id == elem_id) {
+            if el.text_align == normalized {
+                return false;
+            }
+            el.text_align = normalized.into();
+            return true;
+        }
+        false
+    }
+
+    /// Align an element to the 960x540 stage bounds (`"left"`, `"center-h"`, `"right"`, `"top"`, `"middle-v"`, `"bottom"`).
+    pub fn align_element_to_stage(&mut self, slide_idx: usize, elem_id: u64, mode: &str) -> bool {
+        let Some(slide) = self.slides.get_mut(slide_idx) else {
+            return false;
+        };
+        let Some(el) = slide.elements.iter_mut().find(|e| e.id == elem_id) else {
+            return false;
+        };
+        let (nx, ny) = match mode {
+            "left" => (24.0, el.y),
+            "center-h" => (((960.0 - el.width) * 0.5).max(0.0), el.y),
+            "right" => ((960.0 - el.width - 24.0).max(0.0), el.y),
+            "top" => (el.x, 24.0),
+            "middle-v" => (el.x, ((540.0 - el.height) * 0.5).max(0.0)),
+            "bottom" => (el.x, (540.0 - el.height - 24.0).max(0.0)),
+            _ => return false,
+        };
+        if (el.x - nx).abs() < 0.01 && (el.y - ny).abs() < 0.01 {
+            return false;
+        }
+        el.x = nx;
+        el.y = ny;
+        true
     }
 
     pub fn duplicate_slide(&mut self, idx: usize) -> Option<usize> {

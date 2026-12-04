@@ -219,6 +219,31 @@ pub fn compose_frame(
     height: u32,
     imported_images: &HashMap<String, ImageSource>,
 ) -> ComposedFrame {
+    static EMPTY_VIDEOS: std::sync::OnceLock<HashMap<String, crate::media_io::VideoSource>> =
+        std::sync::OnceLock::new();
+    static EMPTY_AUDIOS: std::sync::OnceLock<HashMap<String, crate::media_io::AudioSource>> =
+        std::sync::OnceLock::new();
+    compose_frame_with_media(
+        timeline,
+        time_sec,
+        width,
+        height,
+        imported_images,
+        EMPTY_VIDEOS.get_or_init(HashMap::new),
+        EMPTY_AUDIOS.get_or_init(HashMap::new),
+    )
+}
+
+/// Compose a single RGBA8 frame using imported images, multi-frame video/GIF proxies, and WAV audio.
+pub fn compose_frame_with_media(
+    timeline: &TimelineState,
+    time_sec: f64,
+    width: u32,
+    height: u32,
+    imported_images: &HashMap<String, ImageSource>,
+    imported_videos: &HashMap<String, crate::media_io::VideoSource>,
+    imported_audios: &HashMap<String, crate::media_io::AudioSource>,
+) -> ComposedFrame {
     let t0 = Instant::now();
     let mut canvas = vec![0u8; (width * height * 4) as usize];
     // Dark cinema background
@@ -231,19 +256,26 @@ pub fn compose_frame(
 
     let active = timeline.active_clips_at(time_sec);
 
-    // 1. Main video (track_id == 1 -> V1 Main) first, then V2 PiP (track_id == 0)
+    // 1. Dynamic video layering: bottom-most (highest track_id) active Video track renders full-frame,
+    //    and any higher Video tracks (smaller track_id) render as PiP insets (no hardcoded track_id 0..3).
     let mut video_samples: Vec<_> = active
         .iter()
         .filter(|s| s.track_kind == TrackKind::Video)
         .collect();
-    // Sort so higher track_id (V1=1) renders underneath lower track_id (V2=0)
     video_samples.sort_by_key(|a| std::cmp::Reverse(a.track_id));
+    let base_video_track_id = timeline
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Video && timeline.is_track_active(t.id))
+        .map(|t| t.id)
+        .max();
 
     let mut layer_buf = vec![0u8; (width * height * 4) as usize];
+    let mut pip_index = 0u32;
     for sample in video_samples {
-        let is_pip = sample.track_id == 0;
+        let is_pip = base_video_track_id.is_some_and(|base_id| sample.track_id < base_id);
         if is_pip {
-            // Render PiP into top-right 30% inset
+            // Render PiP into top-right 30% inset (staggered if multiple PiP tracks exist)
             let pip_w = (width * 30 / 100).max(64);
             let pip_h = (height * 30 / 100).max(36);
             let mut pip_buf = vec![0u8; (pip_w * pip_h * 4) as usize];
@@ -253,11 +285,13 @@ pub fn compose_frame(
                 pip_w,
                 pip_h,
                 imported_images,
+                imported_videos,
                 &mut pip_buf,
             );
             apply_color_grade(&mut pip_buf, pip_w, pip_h, &sample.clip.grade);
             let ox = width.saturating_sub(pip_w + 18);
-            let oy = 18u32;
+            let oy = 18u32 + pip_index * (pip_h + 12).min(height.saturating_sub(pip_h + 18));
+            pip_index += 1;
             let alpha = sample.clip.opacity * sample.transition_progress;
             blit_inset_with_border(&mut canvas, width, height, &pip_buf, pip_w, pip_h, ox, oy, alpha);
         } else {
@@ -267,6 +301,7 @@ pub fn compose_frame(
                 width,
                 height,
                 imported_images,
+                imported_videos,
                 &mut layer_buf,
             );
             apply_color_grade(&mut layer_buf, width, height, &sample.clip.grade);
@@ -282,7 +317,7 @@ pub fn compose_frame(
         }
     }
 
-    // 2. Title overlays (T1) drawn via tiny-skia vector banner
+    // 2. Title overlays drawn via tiny-skia vector banner + ab_glyph text
     for sample in active.iter().filter(|s| s.track_kind == TrackKind::Overlay) {
         draw_title_lower_third(
             &mut canvas,
@@ -294,7 +329,7 @@ pub fn compose_frame(
     }
 
     // 3. Instantaneous Audio VU levels
-    let (vu_l, vu_r) = compute_audio_vu(timeline, time_sec);
+    let (vu_l, vu_r) = compute_audio_vu_with_media(timeline, time_sec, imported_audios);
 
     let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
     ComposedFrame {
@@ -309,11 +344,28 @@ pub fn compose_frame(
 
 /// Lightweight audio VU computation used by both CPU compositor and WGPU preview mode
 /// (avoids running full CPU frame synthesis when WGPU shader rendering is active).
+#[allow(dead_code)]
 pub fn compute_audio_vu(timeline: &TimelineState, time_sec: f64) -> (f32, f32) {
+    static EMPTY_AUDIOS: std::sync::OnceLock<HashMap<String, crate::media_io::AudioSource>> =
+        std::sync::OnceLock::new();
+    compute_audio_vu_with_media(timeline, time_sec, EMPTY_AUDIOS.get_or_init(HashMap::new))
+}
+
+pub fn compute_audio_vu_with_media(
+    timeline: &TimelineState,
+    time_sec: f64,
+    imported_audios: &HashMap<String, crate::media_io::AudioSource>,
+) -> (f32, f32) {
     let active = timeline.active_clips_at(time_sec);
     let mut vu_l = 0.0_f32;
     let mut vu_r = 0.0_f32;
     for sample in active.iter().filter(|s| s.track_kind == TrackKind::Audio) {
+        if let Some(audio) = imported_audios.get(&sample.clip.source_id) {
+            let (sl, sr) = audio.sample_at(sample.local_time_sec);
+            vu_l = (vu_l + sl.abs() * sample.clip.volume).clamp(0.0, 1.0);
+            vu_r = (vu_r + sr.abs() * sample.clip.volume).clamp(0.0, 1.0);
+            continue;
+        }
         let t = sample.local_time_sec as f32;
         let base = if sample.clip.source_id == "audio_pulse" {
             (0.45 + 0.45 * (t * 6.0).sin().abs()) * sample.clip.volume
@@ -332,9 +384,14 @@ fn render_source_into(
     w: u32,
     h: u32,
     imported_images: &HashMap<String, ImageSource>,
+    imported_videos: &HashMap<String, crate::media_io::VideoSource>,
     out: &mut [u8],
 ) {
-    if let Some(img) = imported_images.get(source_id) {
+    let frame_img = imported_videos
+        .get(source_id)
+        .and_then(|v| v.frame_at(t as f64))
+        .or_else(|| imported_images.get(source_id));
+    if let Some(img) = frame_img {
         // Aspect-ratio-preserving letterbox contain with bilinear sampling.
         for px in out.as_chunks_mut::<4>().0 {
             px[0] = 10;
@@ -874,26 +931,50 @@ fn draw_title_lower_third(canvas: &mut [u8], w: u32, h: u32, text: &str, alpha: 
 }
 
 /// Synthesize a 44.1 kHz 16-bit Stereo PCM audio mixdown across all active `Audio` tracks.
+#[allow(dead_code)]
 pub fn render_audio_mix_stereo_i16(timeline: &TimelineState, sample_rate: u32) -> Vec<i16> {
     let dur = timeline.total_duration_sec().max(1.0);
+    render_audio_mix_stereo_i16_range(timeline, 0.0, dur, sample_rate, &HashMap::new())
+}
+
+/// Synthesize Stereo PCM over `[start_sec, end_sec]` respecting Mute/Solo and imported WAV audio.
+pub fn render_audio_mix_stereo_i16_range(
+    timeline: &TimelineState,
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    imported_audios: &HashMap<String, crate::media_io::AudioSource>,
+) -> Vec<i16> {
+    let dur = (end_sec - start_sec).max(0.25);
     let total_samples = (dur * sample_rate as f64).round() as usize;
     let mut out = vec![0i16; total_samples * 2];
 
     let audio_clips: Vec<TimelineClip> = timeline
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Audio && !t.muted)
+        .filter(|t| t.kind == TrackKind::Audio && timeline.is_track_active(t.id))
         .flat_map(|t| t.clips.iter().cloned())
         .collect();
 
     for i in 0..total_samples {
-        let t = i as f64 / sample_rate as f64;
+        let t = start_sec + i as f64 / sample_rate as f64;
         let mut l = 0.0_f64;
         let mut r = 0.0_f64;
         for clip in &audio_clips {
             if clip.contains_time(t) {
-                let local = t - clip.start_sec;
-                let fade = (local / 0.15).min(1.0).min((clip.end_sec() - t) / 0.15).clamp(0.0, 1.0);
+                let local = (t - clip.start_sec) + clip.source_offset_sec;
+                let rel = t - clip.start_sec;
+                let fade = (rel / 0.15)
+                    .min(1.0)
+                    .min((clip.end_sec() - t) / 0.15)
+                    .clamp(0.0, 1.0);
+                if let Some(audio) = imported_audios.get(&clip.source_id) {
+                    let (sl, sr) = audio.sample_at(local);
+                    let vol = clip.volume as f64 * fade;
+                    l += sl as f64 * vol;
+                    r += sr as f64 * vol;
+                    continue;
+                }
                 let vol = clip.volume as f64 * fade * 0.25;
                 let (s_l, s_r) = if clip.source_id == "audio_pulse" {
                     let f = 440.0;
