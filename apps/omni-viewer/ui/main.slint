@@ -391,15 +391,15 @@ export component OmniViewerWindow inherits Window {
                 border-color: UiTokens.border-subtle;
 
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 5px;
                     alignment: stretch;
 
                     Text {
                         text: @tr("SlintRust Omni Viewer");
                         color: UiTokens.text-primary;
-                        font-size: 14px;
+                        font-size: 13px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
@@ -407,14 +407,14 @@ export component OmniViewerWindow inherits Window {
                     Rectangle { width: 1px; height: 22px; y: 13px; background: UiTokens.border-subtle; }
 
                     Rectangle {
-                        width: 78px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 72px; height: 30px; y: 9px; border-radius: 6px;
                         background: UiTokens.accent;
                         Text { text: @tr("Open File"); color: UiTokens.accent-fg; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { mouse-cursor: pointer; clicked => { root.open-file-dialog(); } }
                     }
 
                     Rectangle {
-                        width: 82px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 76px; height: 30px; y: 9px; border-radius: 6px;
                         background: fld-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: @tr("Open Folder"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
@@ -422,23 +422,23 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 68px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 60px; height: 30px; y: 9px; border-radius: 6px;
                         background: rot-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: @tr("Rotate 90°"); color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: @tr("Rotate 90°"); color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         rot-ta := TouchArea { mouse-cursor: pointer; clicked => { root.rotate-cw(); } }
                     }
 
                     Rectangle {
-                        width: 42px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 34px; height: 30px; y: 9px; border-radius: 6px;
                         background: fit-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: "Fit"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "Fit"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         fit-ta := TouchArea { mouse-cursor: pointer; clicked => { root.fit-width(); } }
                     }
 
                     Rectangle {
-                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 38px; height: 30px; y: 9px; border-radius: 6px;
                         background: fitw-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "Fit W"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
@@ -446,7 +446,7 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 38px; height: 30px; y: 9px; border-radius: 6px;
                         background: act-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "100%"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
@@ -454,41 +454,44 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     if root.active-mode == "pdf": HorizontalLayout {
-                        spacing: 4px;
+                        spacing: 3px;
                         alignment: center;
                         Rectangle {
-                            width: 26px; height: 28px; y: 10px; border-radius: 4px;
+                            width: 24px; height: 28px; y: 10px; border-radius: 4px;
                             background: pprev-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: "<"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                             pprev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.prev-page(); } }
                         }
-                        LineEdit {
-                            width: 48px;
-                            height: 28px;
-                            text <=> root.page-jump-input;
-                            changed has-focus => { root.input-focused = self.has-focus; }
-                            accepted(t) => {
-                                root.jump-to-page(t);
-                                root-scope.focus();
+                        VerticalLayout {
+                            alignment: center;
+                            LineEdit {
+                                width: 40px;
+                                height: 28px;
+                                text <=> root.page-jump-input;
+                                changed has-focus => { root.input-focused = self.has-focus; }
+                                accepted(t) => {
+                                    root.jump-to-page(t);
+                                    root-scope.focus();
+                                }
                             }
                         }
                         Text {
                             text: "/ " + root.total-pages;
                             color: UiTokens.text-primary;
-                            font-size: 12px;
+                            font-size: 11px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
                         Rectangle {
-                            width: 26px; height: 28px; y: 10px; border-radius: 4px;
+                            width: 24px; height: 28px; y: 10px; border-radius: 4px;
                             background: pnext-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                             border-width: 1px; border-color: UiTokens.border;
                             Text { text: ">"; color: UiTokens.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                             pnext-ta := TouchArea { mouse-cursor: pointer; clicked => { root.next-page(); } }
                         }
                         Rectangle {
-                            width: 50px; height: 28px; y: 10px; border-radius: 4px;
+                            width: 44px; height: 28px; y: 10px; border-radius: 4px;
                             background: root.pdf-continuous-mode ? UiTokens.accent : (cont-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
                             border-width: 1px; border-color: root.pdf-continuous-mode ? UiTokens.accent : UiTokens.border;
                             Text {
@@ -504,7 +507,7 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 36px; height: 30px; y: 9px; border-radius: 6px;
                         background: root.gallery-view-open ? UiTokens.accent : (grid-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
                         border-width: 1px; border-color: root.gallery-view-open ? UiTokens.accent : UiTokens.border;
                         Text {
@@ -519,7 +522,7 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     if root.active-mode == "pdf" || root.active-mode == "markdown": Rectangle {
-                        width: 44px; height: 30px; y: 9px; border-radius: 6px;
+                        width: 36px; height: 30px; y: 9px; border-radius: 6px;
                         background: root.find-bar-open ? UiTokens.accent : (find-btn-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
                         border-width: 1px; border-color: root.find-bar-open ? UiTokens.accent : UiTokens.border;
                         Text {
@@ -537,21 +540,21 @@ export component OmniViewerWindow inherits Window {
 
                     // Pane collapse & Fullscreen toggles
                     Rectangle {
-                        width: 26px; height: 28px; y: 10px; border-radius: 5px;
+                        width: 24px; height: 28px; y: 10px; border-radius: 5px;
                         background: root.left-pane-collapsed ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "["; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { mouse-cursor: pointer; clicked => { root.left-pane-collapsed = !root.left-pane-collapsed; } }
                     }
                     Rectangle {
-                        width: 26px; height: 28px; y: 10px; border-radius: 5px;
+                        width: 24px; height: 28px; y: 10px; border-radius: 5px;
                         background: root.right-pane-collapsed ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "]"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { mouse-cursor: pointer; clicked => { root.right-pane-collapsed = !root.right-pane-collapsed; } }
                     }
                     Rectangle {
-                        width: 34px; height: 28px; y: 10px; border-radius: 5px;
+                        width: 30px; height: 28px; y: 10px; border-radius: 5px;
                         background: root.fullscreen ? UiTokens.accent : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
                         Text { text: "F11"; color: root.fullscreen ? UiTokens.accent-fg : UiTokens.text-secondary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
@@ -559,42 +562,42 @@ export component OmniViewerWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 72px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 54px; height: 28px; y: 10px; border-radius: 6px;
                         background: cmd-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "Ctrl+K"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         cmd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                     }
 
                     Rectangle {
-                        width: 28px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 26px; height: 28px; y: 10px; border-radius: 6px;
                         background: help-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: "?"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "?"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         help-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-shortcuts(); } }
                     }
 
                     Rectangle {
-                        width: 44px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 34px; height: 28px; y: 10px; border-radius: 6px;
                         background: loc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: root.locale-code == "ja" ? "JA" : "EN"; color: UiTokens.text-primary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: root.locale-code == "ja" ? "JA" : "EN"; color: UiTokens.text-primary; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         loc-ta := TouchArea { clicked => { root.toggle-locale(); } }
                     }
 
                     Rectangle {
-                        width: 56px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 44px; height: 28px; y: 10px; border-radius: 6px;
                         background: theme-btn-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: root.dark-mode ? "Light" : "Dark"; color: UiTokens.text-primary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: root.dark-mode ? "Light" : "Dark"; color: UiTokens.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         theme-btn-ta := TouchArea { clicked => { root.toggle-theme(); } }
                     }
 
                     Rectangle {
-                        width: 56px; height: 28px; y: 10px; border-radius: 6px;
+                        width: 46px; height: 28px; y: 10px; border-radius: 6px;
                         background: ab-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
                         border-width: 1px; border-color: UiTokens.border;
-                        Text { text: "About"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "About"; color: UiTokens.text-secondary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                         ab-ta := TouchArea { clicked => { root.about-open = true; } }
                     }
                 }

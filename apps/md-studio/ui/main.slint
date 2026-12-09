@@ -414,15 +414,21 @@ export component MdStudioWindow inherits Window {
                             options: ["Edit", "Split", "Preview"];
                             selected-index <=> root.view-mode;
                         }
-                        FormatChip {
-                            label: root.sync-scroll-enabled ? "Sync" : "NoSync";
-                            active: root.sync-scroll-enabled;
-                            clicked => { root.sync-scroll-enabled = !root.sync-scroll-enabled; }
+                        VerticalLayout {
+                            alignment: center;
+                            FormatChip {
+                                label: root.sync-scroll-enabled ? "Sync" : "NoSync";
+                                active: root.sync-scroll-enabled;
+                                clicked => { root.sync-scroll-enabled = !root.sync-scroll-enabled; }
+                            }
                         }
-                        FormatChip {
-                            label: root.right-panel-open ? "Panel ▸" : "Panel ◂";
-                            active: root.right-panel-open;
-                            clicked => { root.right-panel-open = !root.right-panel-open; }
+                        VerticalLayout {
+                            alignment: center;
+                            FormatChip {
+                                label: root.right-panel-open ? "Panel ▸" : "Panel ◂";
+                                active: root.right-panel-open;
+                                clicked => { root.right-panel-open = !root.right-panel-open; }
+                            }
                         }
                         Button {
                             text: "JA";
