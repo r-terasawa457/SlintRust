@@ -400,15 +400,21 @@ export component LogWorkbenchWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 6px;
-                        FilterPill {
-                            label: "Plot";
-                            active: root.show-plot;
-                            clicked => { root.toggle-plot(); }
+                        VerticalLayout {
+                            alignment: center;
+                            FilterPill {
+                                label: "Plot";
+                                active: root.show-plot;
+                                clicked => { root.toggle-plot(); }
+                            }
                         }
-                        FilterPill {
-                            label: "Inspector";
-                            active: root.show-inspector;
-                            clicked => { root.toggle-inspector(); }
+                        VerticalLayout {
+                            alignment: center;
+                            FilterPill {
+                                label: "Inspector";
+                                active: root.show-inspector;
+                                clicked => { root.toggle-inspector(); }
+                            }
                         }
                         Button {
                             text: "JA";

@@ -29,11 +29,12 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [デスクトップ GUI 開発の主流手法と多角的比較](01-landscape/desktop-gui-comparison.md) (`researched`)
 - [Slint + Rust の概要・位置づけ・強み・欠点・ライセンス詳細](01-landscape/slint-rust-positioning.md) (`researched`)
 
-### 02. アーキテクチャ（Phase 2 / Phase 3-2 / Phase 7 / Phase 8）
+### 02. アーキテクチャ（Phase 2 / Phase 3-2 / Phase 7 / Phase 8 / Stage 3）
 - [UI Gallery アーキテクチャ設計](02-architecture/ui-gallery-architecture.md) (`verified`)
 - [実践デスクトップアプリ設計パターン（AppState・Tokio・設定永続化・マルチウィンドウ）](02-architecture/desktop-app-architecture-patterns.md) (`verified`)
 - [実用デスクトップアプリ 3 本の開発で直面した Slint 1.19 + Rust の壁と実践回避パターン](02-architecture/practical-apps-slint-walls-and-patterns.md) (`verified`)
 - [リッチメディア・オフィススイート・動画編集で直面した Slint 1.19 + Rust の壁と実践回避パターン](02-architecture/rich-media-office-video-slint-walls.md) (`verified`)
+- [Stage 1〜3 実用アプリ総点検・UX 強化で確立した Slint 1.19 + Rust 操作・設計パターン](02-architecture/stage3-ux-interaction-and-polish-patterns.md) (`verified`)
 
 ### 03. UI/UX・日本語環境（Phase 2 / Phase 3-3 / Phase 4 / Phase 6）
 - [Kubuntu 26.04 LTS（KDE Wayland）UI/UX 実機検証と視覚テスト手法](03-ui-ux/kubuntu-wayland-ui-verification.md) (`verified`)
@@ -65,6 +66,6 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [一次情報リンク集](references/sources.md) (`researched`)
 - [用語集](references/glossary.md) (`researched`)
 
-## 次のステップ（Windows 11 実機検証）
-- **Phase 8 完了（Kubuntu 26.04 LTS 実機検証済）**: 超高難度 3 領域（`apps/omni-viewer`・`apps/office-suite`・`apps/video-studio`）を Pure-Rust 完結＋任意 FFmpeg / WGPU 30 拡張で実装し、新たな Slint 1.19 + Rust の壁・回避パターン・Kubuntu 実測値を体系化済み
+## 次のステップ（Windows 11 実機検証 / P2 拡張）
+- **Stage 1〜3 完了（Kubuntu 26.04 LTS 実機再計測・視覚監査済）**: 実用 6 アプリ＋共有基盤の操作系不具合総点検・実利用 UX レビュー・P0/P1 本格強化（PR #6〜#11）および Kubuntu Wayland での `release-thin` 再計測・全 22 枚 `--snapshot` 目視監査・ナレッジ還元を完了
 - **Windows 11 実機検証（後続フェーズ）**: 全実用アプリの実機起動・4 レンダラ＆WGPU 30 計測・Win32 `SystemTrayIcon`・WinRT 通知・MS-IME・HiDPI・ダークモード・ナレーター・NSIS/MSI パッケージングと OS 間差異の追記

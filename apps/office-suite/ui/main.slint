@@ -937,25 +937,6 @@ export component OfficeSuiteWindow inherits Window {
                                 }
                             }
                         }
-
-                        // Speaker Notes Pane (collapsible)
-                        if root.slide-notes-open: Rectangle {
-                            height: 82px;
-                            background: UiTokens.bg-elevated;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: UiTokens.border;
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 4px;
-                                Text { text: "Speaker Notes"; color: UiTokens.text-muted; font-size: 10px; font-weight: 700; }
-                                TextEdit {
-                                    vertical-stretch: 1;
-                                    text: root.slide-notes;
-                                    edited(t) => { root.slide-update-notes(t); }
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -1297,25 +1278,6 @@ export component OfficeSuiteWindow inherits Window {
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-
-                        // Speaker Notes Pane (collapsible)
-                        if root.slide-notes-open: Rectangle {
-                            height: 82px;
-                            background: UiTokens.bg-elevated;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: UiTokens.border;
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 4px;
-                                Text { text: "Speaker Notes"; color: UiTokens.text-muted; font-size: 10px; font-weight: 700; }
-                                TextEdit {
-                                    vertical-stretch: 1;
-                                    text: root.slide-notes;
-                                    edited(t) => { root.slide-update-notes(t); }
                                 }
                             }
                         }
@@ -2072,12 +2034,14 @@ export component OfficeSuiteWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 4px;
                                 LineEdit {
+                                    min-width: 0px;
                                     horizontal-stretch: 1;
                                     text <=> root.calc-chart-label-range;
                                     placeholder-text: "A2:A7";
                                     accepted => { root.calc-update-chart-range(root.calc-chart-label-range, root.calc-chart-value-range); }
                                 }
                                 LineEdit {
+                                    min-width: 0px;
                                     horizontal-stretch: 1;
                                     text <=> root.calc-chart-value-range;
                                     placeholder-text: "F2:F7";
@@ -2115,25 +2079,6 @@ export component OfficeSuiteWindow inherits Window {
                                         font-size: 10px;
                                         wrap: word-wrap;
                                     }
-                                }
-                            }
-                        }
-
-                        // Speaker Notes Pane (collapsible)
-                        if root.slide-notes-open: Rectangle {
-                            height: 82px;
-                            background: UiTokens.bg-elevated;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: UiTokens.border;
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 4px;
-                                Text { text: "Speaker Notes"; color: UiTokens.text-muted; font-size: 10px; font-weight: 700; }
-                                TextEdit {
-                                    vertical-stretch: 1;
-                                    text: root.slide-notes;
-                                    edited(t) => { root.slide-update-notes(t); }
                                 }
                             }
                         }

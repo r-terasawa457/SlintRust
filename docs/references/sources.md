@@ -1,7 +1,7 @@
 ---
 title: "一次情報リンク集"
 status: researched
-last_updated: "2026-11-30"
+last_updated: "2026-12-09"
 slint_version: "1.19.1"
 platforms: ["windows-11", "linux-kubuntu-26"]
 tags: ["references", "sources"]
@@ -102,3 +102,12 @@ tags: ["references", "sources"]
 | `image` (v0.25.10) | https://crates.io/crates/image | 公式クレート | 2026-12-01 | Pure-Rust PNG/JPEG/WebP/GIF/BMP デコーダ（Omni Viewer / Video Studio、MIT/Apache-2.0） |
 | `gif` (v0.14.2) | https://crates.io/crates/gif | 公式クレート | 2026-12-01 | Pure-Rust アニメーション GIF デコーダ＆エンコーダ（MIT/Apache-2.0） |
 | `tiny-skia` (v0.12.0) | https://crates.io/crates/tiny-skia | 公式クレート | 2026-12-01 | Pure-Rust 2D ベクタラスタライザ（Video Studio テロップ・オーバーレイ描画、BSD-3-Clause） |
+
+## 日本語フォント・PDF 埋込み・圧縮基盤（Stage 3）
+
+| タイトル | URL | 種別 | 最終確認日 | メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| `ab_glyph` (v0.2.32) | https://crates.io/crates/ab_glyph | 公式クレート | 2026-12-09 | Pure-Rust TrueType/OpenType グリフラスタライザ（Video Studio アンチエイリアステロップ合成、Apache-2.0） |
+| `flate2` (v1.1.11) | https://crates.io/crates/flate2 | 公式クレート | 2026-12-09 | Deflate/Zlib ストリーム圧縮（Office Suite PDF 埋込みフォントストリーム圧縮、MIT/Apache-2.0） |
+| `fontdb` (v0.24.0) | https://crates.io/crates/fontdb | 公式クレート | 2026-12-09 | OS インストール済みシステムフォント検索データベース（Office Suite / Video Studio / Omni Viewer 共通 CJK フォント解決、MIT） |
+| `ttf-parser` (v0.25.1) | https://crates.io/crates/ttf-parser | 公式クレート | 2026-12-09 | `#![no_std]` 対応 Pure-Rust TrueType/OpenType パーサ（グリフ幅・CMAP 取得および TTC→SFNT 抽出、MIT/Apache-2.0） |

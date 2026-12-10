@@ -1,7 +1,7 @@
 ---
 title: "Phase 7 実用デスクトップアプリ 3 本の Kubuntu 26.04 LTS 実機計測・ベンチマーク"
 status: verified
-last_updated: "2026-11-30"
+last_updated: "2026-12-09"
 slint_version: "1.19.1"
 platforms: ["windows-11", "linux-kubuntu-26"]
 tags: ["performance", "benchmarks", "kubuntu", "wayland", "sqlite", "markdown", "log-viewer", "lazy-model"]
@@ -73,7 +73,44 @@ tags: ["performance", "benchmarks", "kubuntu", "wayland", "sqlite", "markdown", 
 
 ---
 
-## 4. Slint + Rust の実戦適性マトリクス（Phase 7 実体験ベース）
+## 4. Stage 3（P0/P1 機能強化後）再計測 ＆ Phase 7 基準との前後比較（2026-12-09）
+
+Stage 1〜3（PR #6〜#11）で非同期 `rfd::AsyncFileDialog`・`ConfirmDialog`・`SplitHandle` 永続化・`CodeTextEdit`・`ContextMenuArea`・ページング・複数列 AND フィルタ・マルチラインログ解析・YAML Frontmatter / `StyledText` / `[[wikilink]]` 遷移・同期スクロール等を全 3 アプリへ実装した後の、`--profile release-thin`（Rust `1.100.1` / Slint `1.19.1` / Kubuntu 26.04 LTS Wayland）実機再計測結果を示す。
+
+### 4.1 バイナリサイズ ＆ ライブ 60 フレーム `--perf-probe` 前後比較
+
+| アプリ | バイナリサイズ (`release-thin`) | Phase 7 比増分 | `startup_ms` | 実機 60f FPS | `step_avg` / `P95` | `VmRSS` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`apps/md-studio`** | **`30.10 MiB`** (`31,564,912 B`) | `+3.13 MiB` | `70.5 ms` | **`43.44 FPS`** | `0.006` / `0.007 ms` | **`115.8 MiB`** |
+| **`apps/log-workbench`** | **`30.54 MiB`** (`32,020,096 B`) | `+1.80 MiB` | `279.3 ms` ※1 | **`50.61 FPS`** | `2.020` / `3.459 ms` | **`201.3 MiB`** ※1 |
+| **`apps/data-studio`** | **`31.59 MiB`** (`33,125,872 B`) | `+2.65 MiB` | `75.1 ms` | **`47.48 FPS`** | `0.012` / `0.019 ms` | **`116.8 MiB`** |
+
+- **※1**: `log-workbench` の通常起動（ライブ監視 OFF）では Stage 3 でアイドル時 `request_redraw()` と疑似波形描画を完全撤廃済み。`--perf-probe` 時のみ毎フレーム 24 行追記＋RGBA8 グラフ更新の負荷ベンチを実行している。
+- **バイナリサイズ所見**: P0/P1 の大規模 UI・機能拡張（`tokio` ランタイム統一、画像貼付用 `image`、コンテキストメニュー、DiffViewer 等）を載せても **`+1.80〜+3.13 MiB`** の増加に留まり、全 3 本とも `30–32 MiB` 帯の単一ネイティブバイナリを維持した。
+
+### 4.2 ヘッドレス `--bench` 前後比較（`release-thin`）
+
+| アプリ / 項目 | Phase 7 基準 | Stage 3 再計測 | 変化と技術要因 |
+| :--- | ---: | ---: | :--- |
+| `log-workbench`: `log_parse_200k` | `230.22 ms` | **`331.64 ms`** (`603,055 lines/s`) | マルチラインスタック集約・lossy UTF-8 経路対応 |
+| `log-workbench`: `log_regex_search_200k` | `3.99 ms` | **`6.49 ms`** | 複数レベルマスク・除外クエリ・時間帯フィルタ判定追加後も 16.6 ms 予算内 |
+| `log-workbench`: `log_incremental_append` | `1.154 ms/batch` | **`1.590 ms/batch`** | 20 バッチ × 1,000 行 (`total 31.80 ms`) |
+| `log-workbench`: `log_plot_raster` | `0.875 ms/frame` | **`1.174 ms/frame`** | 640×104 3 系列 RGBA8（理論 `851 FPS`） |
+| `md-studio`: `md_parse_large` (9,500 行) | `2.90 ms` | **`5.93 ms`** | `line_starts` 二分探索 (`source_line`)・真 2D テーブルセル・ネスト番号付リスト・画像ブロック解析追加後も 60 FPS 予算内 |
+| `md-studio`: `md_vault_backlinks` (500 ノート) | `0.30 ms` | **`0.42 ms`** | 編集時はノート単位 O(1) 増分更新を併用 |
+| `md-studio`: `md_vault_search` (500 ノート) | `0.76 ms` | **`1.01 ms`** | 検索スニペット抽出込み |
+| `data-studio`: `sqlite_100k_x12` (Insert / Query) | `67.81` / `63.94 ms` | **`122.44`** / **`89.88 ms`** | BLOB 安全対応・型推論拡張後 |
+| `data-studio`: **Lazy Model 30 行可視読出** | `0.052 ms` (3,029x) | **`0.138 ms`** (**`2,254.6x`** vs Eager `310.57 ms`) | 10 万行 × 12 列でも 1 ms 未満の即時表示を維持 |
+| `data-studio`: `histogram_100k` / `csv_export_50k` | `5.56` / `44.62 ms` | **`7.75`** / **`60.79 ms`** | 中央値（`med`）算出込み |
+
+### 4.3 Stage 3 オフスクリーン視覚監査（`--snapshot` 全 9 枚）
+
+- `data-studio`（3 枚）・`log-workbench`（3 枚）・`md-studio`（3 枚）の全 Light/Dark/About PNG を再生成して目視検査した。
+- **発見・修正**: `log-workbench`（`Plot`/`Inspector`）および `md-studio`（`Sync`/`Panel ▸`）のヘッダ右側トグルチップが上揃えになっていたため、`VerticalLayout { alignment: center; }` で上下中央揃えへ修正し、再スナップショットで解消を確認した。
+
+---
+
+## 5. Slint + Rust の実戦適性マトリクス（Phase 7〜Stage 3 実体験ベース）
 
 | 領域 | 評価 | 実戦所見 |
 | :--- | :--- | :--- |
@@ -86,8 +123,8 @@ tags: ["performance", "benchmarks", "kubuntu", "wayland", "sqlite", "markdown", 
 
 ---
 
-## 5. 実機確認項目（Kubuntu 26.04 完了 / Windows 11 持ち越し）
+## 6. 実機確認項目（Kubuntu 26.04 完了 / Windows 11 持ち越し）
 
-- [x] Kubuntu 26.04 LTS（KDE Wayland）での `release-thin` バイナリサイズ・`--bench`・ライブ `--perf-probe`（60 frames / `VmRSS`）実測完了
-- [x] 3 アプリの Light/Dark PNG スナップショット目視確認・レイアウト修正完了
+- [x] Kubuntu 26.04 LTS（KDE Wayland）での Phase 7 基準 ＆ Stage 3 機能強化後 `release-thin` バイナリサイズ・`--bench`・ライブ `--perf-probe`（60 frames / `VmRSS`）実測完了
+- [x] 3 アプリの Stage 3 Light/Dark/About PNG スナップショット全 9 枚目視確認・レイアウト修正完了
 - [ ] Windows 11 実機での 3 アプリ起動・バイナリサイズ・`VmRSS`・60 FPS 実測および Kubuntu 比較追記
