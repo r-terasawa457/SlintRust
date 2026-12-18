@@ -1,14 +1,15 @@
 import { Button } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 /// Reusable modal confirmation dialog for unsaved-changes close guard and destructive actions.
 export component ConfirmDialog inherits Rectangle {
     in property <bool> open: false;
-    in property <string> title: "未保存の変更があります";
-    in property <string> message: "変更を保存せずに終了してもよろしいですか？";
-    in property <string> confirm-label: "保存せず終了";
+    in property <string> title: UiI18n.confirm-title;
+    in property <string> message: UiI18n.confirm-message;
+    in property <string> confirm-label: UiI18n.confirm-discard;
     in property <string> secondary-label: "";
-    in property <string> cancel-label: "キャンセル";
+    in property <string> cancel-label: UiI18n.confirm-cancel;
     in property <bool> destructive: true;
 
     callback confirmed();
@@ -40,6 +41,8 @@ export component ConfirmDialog inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: #00000044;
         clip: true;
+        accessible-role: region;
+        accessible-label: root.title;
 
         // Absorb interior clicks so backdrop TouchArea does not fire
         TouchArea { }

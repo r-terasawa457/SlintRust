@@ -1,4 +1,157 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component TransportActionBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> label: "";
+    in property <length> font-size: 11px;
+    in property <int> font-weight: 700;
+    in property <color> fg: UiTokens.text-secondary;
+    in property <color> bg: transparent;
+    in property <color> hover-bg: UiTokens.bg-hover;
+    in property <color> stroke: transparent;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    callback clicked();
+
+    border-radius: 4px;
+    background: ta.has-hover ? root.hover-bg : root.bg;
+    border-width: root.stroke != transparent ? 1px : 0px;
+    border-color: root.stroke;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.text;
+        color: root.fg;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: root.border-radius;
+    }
+}
+
+component TransportSliderTrack inherits Rectangle {
+    in property <string> label: "";
+    in property <float> ratio: 0.0;
+    in property <bool> show-knob: false;
+    in property <length> bar-height: 6px;
+    callback ratio-changed(float);
+
+    height: 24px;
+    background: transparent;
+    forward-focus: fs;
+    accessible-role: slider;
+    accessible-orientation: Orientation.horizontal;
+    accessible-label: root.label;
+    accessible-value: Math.round(Math.clamp(root.ratio, 0.0, 1.0) * 100) + "%";
+    accessible-value-minimum: 0.0;
+    accessible-value-maximum: 100.0;
+    accessible-value-step: 5.0;
+    accessible-action-decrement => { root.ratio-changed(Math.clamp(root.ratio - 0.05, 0.0, 1.0)); }
+    accessible-action-increment => { root.ratio-changed(Math.clamp(root.ratio + 0.05, 0.0, 1.0)); }
+
+    Rectangle {
+        y: (parent.height - root.bar-height) / 2;
+        width: parent.width;
+        height: root.bar-height;
+        border-radius: root.bar-height / 2;
+        background: UiTokens.bg-surface-alt;
+        border-width: 1px;
+        border-color: UiTokens.border-subtle;
+
+        Rectangle {
+            x: 0px;
+            width: parent.width * Math.clamp(root.ratio, 0.0, 1.0);
+            height: 100%;
+            border-radius: root.bar-height / 2;
+            background: UiTokens.accent;
+        }
+    }
+
+    if root.show-knob: Rectangle {
+        x: Math.clamp(root.ratio, 0.0, 1.0) * max(0px, parent.width - 12px);
+        y: (parent.height - 12px) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: UiTokens.accent-fg;
+        border-width: 2px;
+        border-color: UiTokens.accent;
+    }
+
+    track-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+
+        pointer-event(ev) => {
+            if ((ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left)
+                || (ev.kind == PointerEventKind.move && self.pressed))
+                && root.width > 1px
+            {
+                root.ratio-changed(Math.clamp(self.mouse-x / root.width, 0.0, 1.0));
+            }
+        }
+        moved => {
+            if self.pressed && root.width > 1px {
+                root.ratio-changed(Math.clamp(self.mouse-x / root.width, 0.0, 1.0));
+            }
+        }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            let step = ev.modifiers.shift ? 0.1 : 0.05;
+            if ev.text == Key.LeftArrow {
+                root.ratio-changed(Math.clamp(root.ratio - step, 0.0, 1.0));
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.ratio-changed(Math.clamp(root.ratio + step, 0.0, 1.0));
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
 
 /// Reusable media playback & scrubbing transport bar.
 export component MediaTransportBar inherits Rectangle {
@@ -41,46 +194,56 @@ export component MediaTransportBar inherits Rectangle {
             spacing: 4px;
             alignment: center;
 
-            Rectangle {
-                width: 26px; height: 26px; border-radius: 4px;
-                background: start-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: "|<"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                start-ta := TouchArea { clicked => { root.jump-start(); } }
+            TransportActionBtn {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                text: "|<";
+                label: UiI18n.media-jump-start;
+                clicked => { root.jump-start(); }
             }
 
-            Rectangle {
-                width: 26px; height: 26px; border-radius: 4px;
-                background: prev-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: "<"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                prev-ta := TouchArea { clicked => { root.step-back(); } }
+            TransportActionBtn {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                text: "<";
+                font-size: 12px;
+                label: UiI18n.media-step-back;
+                clicked => { root.step-back(); }
             }
 
-            Rectangle {
-                width: 34px; height: 28px; border-radius: 6px;
-                background: UiTokens.accent;
-                Text {
-                    text: root.playing ? "||" : "▶";
-                    color: UiTokens.accent-fg;
-                    font-size: 12px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                TouchArea { clicked => { root.toggle-play(); } }
+            TransportActionBtn {
+                width: 34px;
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 6px;
+                bg: UiTokens.accent;
+                hover-bg: UiTokens.accent;
+                fg: UiTokens.accent-fg;
+                text: root.playing ? "||" : "▶";
+                font-size: 12px;
+                label: root.playing ? UiI18n.media-pause : UiI18n.media-play;
+                clicked => { root.toggle-play(); }
             }
 
-            Rectangle {
-                width: 26px; height: 26px; border-radius: 4px;
-                background: next-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: ">"; color: UiTokens.text-secondary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                next-ta := TouchArea { clicked => { root.step-forward(); } }
+            TransportActionBtn {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                text: ">";
+                font-size: 12px;
+                label: UiI18n.media-step-forward;
+                clicked => { root.step-forward(); }
             }
 
-            Rectangle {
-                width: 26px; height: 26px; border-radius: 4px;
-                background: end-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: ">|"; color: UiTokens.text-secondary; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                end-ta := TouchArea { clicked => { root.jump-end(); } }
+            TransportActionBtn {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                text: ">|";
+                label: UiI18n.media-jump-end;
+                clicked => { root.jump-end(); }
             }
         }
 
@@ -95,61 +258,14 @@ export component MediaTransportBar inherits Rectangle {
         }
 
         // Scrub bar
-        scrub-track := Rectangle {
+        TransportSliderTrack {
             horizontal-stretch: 1;
-            height: 24px;
             y: (parent.height - self.height) / 2;
-            background: transparent;
-
-            Rectangle {
-                y: (parent.height - 6px) / 2;
-                width: parent.width;
-                height: 6px;
-                border-radius: 3px;
-                background: UiTokens.bg-surface-alt;
-                border-width: 1px;
-                border-color: UiTokens.border-subtle;
-
-                Rectangle {
-                    x: 0px;
-                    width: parent.width * Math.clamp(root.position-ratio, 0.0, 1.0);
-                    height: 100%;
-                    border-radius: 3px;
-                    background: UiTokens.accent;
-                }
-            }
-
-            // Playhead knob
-            Rectangle {
-                x: Math.clamp(root.position-ratio, 0.0, 1.0) * (parent.width - 12px);
-                y: (parent.height - 12px) / 2;
-                width: 12px;
-                height: 12px;
-                border-radius: 6px;
-                background: UiTokens.accent-fg;
-                border-width: 2px;
-                border-color: UiTokens.accent;
-            }
-
-            scrub-ta := TouchArea {
-                width: 100%;
-                height: 100%;
-                mouse-cursor: pointer;
-
-                pointer-event(ev) => {
-                    if ((ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left)
-                        || (ev.kind == PointerEventKind.move && self.pressed))
-                        && scrub-track.width > 1px
-                    {
-                        root.seek-ratio(Math.clamp(self.mouse-x / scrub-track.width, 0.0, 1.0));
-                    }
-                }
-                moved => {
-                    if self.pressed && scrub-track.width > 1px {
-                        root.seek-ratio(Math.clamp(self.mouse-x / scrub-track.width, 0.0, 1.0));
-                    }
-                }
-            }
+            label: UiI18n.media-scrub;
+            ratio: root.position-ratio;
+            show-knob: true;
+            bar-height: 6px;
+            ratio-changed(r) => { root.seek-ratio(r); }
         }
 
         // Total timecode
@@ -162,96 +278,63 @@ export component MediaTransportBar inherits Rectangle {
         }
 
         // Speed & loop toggles
-        Rectangle {
-            width: 42px; height: 24px; y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            background: spd-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
-            border-width: 1px;
-            border-color: UiTokens.border-subtle;
-            Text { text: root.speed-label; color: UiTokens.text-primary; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-            spd-ta := TouchArea { clicked => { root.cycle-speed(); } }
+        TransportActionBtn {
+            width: 42px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            bg: UiTokens.bg-surface-alt;
+            stroke: UiTokens.border-subtle;
+            fg: UiTokens.text-primary;
+            font-weight: 600;
+            text: root.speed-label;
+            label: UiI18n.media-speed + " (" + root.speed-label + ")";
+            clicked => { root.cycle-speed(); }
         }
 
-        Rectangle {
-            width: 44px; height: 24px; y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            background: root.looping ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
-            border-width: 1px;
-            border-color: root.looping ? UiTokens.accent : UiTokens.border-subtle;
-            Text { text: "Loop"; color: root.looping ? UiTokens.accent : UiTokens.text-muted; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.toggle-loop(); } }
+        TransportActionBtn {
+            width: 44px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            bg: root.looping ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+            hover-bg: root.looping ? UiTokens.bg-selected : UiTokens.bg-hover;
+            stroke: root.looping ? UiTokens.accent : UiTokens.border-subtle;
+            fg: root.looping ? UiTokens.accent : UiTokens.text-muted;
+            font-weight: 600;
+            text: UiI18n.media-loop-short;
+            label: UiI18n.media-loop-toggle;
+            checkable: true;
+            checked: root.looping;
+            clicked => { root.toggle-loop(); }
         }
 
         if root.show-volume-controls: HorizontalLayout {
             spacing: 6px;
             alignment: center;
 
-            Rectangle {
+            TransportActionBtn {
                 width: 44px;
                 height: 24px;
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: root.muted ? UiTokens.badge-warn-bg : (mute-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
-                border-width: 1px;
-                border-color: root.muted ? UiTokens.badge-warn-fg : UiTokens.border-subtle;
-                accessible-role: button;
-                accessible-label: root.muted ? "Unmute audio" : "Mute audio";
-                Text {
-                    text: root.muted ? "Mute" : "Vol";
-                    color: root.muted ? UiTokens.badge-warn-fg : UiTokens.text-primary;
-                    font-size: 10px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                mute-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggle-mute(); }
-                }
+                bg: root.muted ? UiTokens.badge-warn-bg : UiTokens.bg-surface-alt;
+                hover-bg: root.muted ? UiTokens.badge-warn-bg : UiTokens.bg-hover;
+                stroke: root.muted ? UiTokens.badge-warn-fg : UiTokens.border-subtle;
+                fg: root.muted ? UiTokens.badge-warn-fg : UiTokens.text-primary;
+                font-size: 10px;
+                text: root.muted ? UiI18n.media-mute-short : UiI18n.media-vol-short;
+                label: root.muted ? UiI18n.media-unmute : UiI18n.media-mute;
+                checkable: true;
+                checked: root.muted;
+                clicked => { root.toggle-mute(); }
             }
 
-            vol-track := Rectangle {
+            TransportSliderTrack {
                 width: 56px;
-                height: 24px;
                 y: (parent.height - self.height) / 2;
-                background: transparent;
-
-                Rectangle {
-                    y: (parent.height - 5px) / 2;
-                    width: parent.width;
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: UiTokens.bg-surface-alt;
-                    border-width: 1px;
-                    border-color: UiTokens.border-subtle;
-
-                    Rectangle {
-                        x: 0px;
-                        width: parent.width * (root.muted ? 0.0 : Math.clamp(root.volume, 0.0, 1.0));
-                        height: 100%;
-                        border-radius: 2.5px;
-                        background: UiTokens.accent;
-                    }
-                }
-
-                vol-ta := TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    mouse-cursor: pointer;
-                    pointer-event(ev) => {
-                        if ((ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left)
-                            || (ev.kind == PointerEventKind.move && self.pressed))
-                            && vol-track.width > 1px
-                        {
-                            root.set-volume(Math.clamp(self.mouse-x / vol-track.width, 0.0, 1.0));
-                        }
-                    }
-                    moved => {
-                        if self.pressed && vol-track.width > 1px {
-                            root.set-volume(Math.clamp(self.mouse-x / vol-track.width, 0.0, 1.0));
-                        }
-                    }
-                }
+                label: UiI18n.media-volume-slider;
+                ratio: root.muted ? 0.0 : root.volume;
+                show-knob: false;
+                bar-height: 5px;
+                ratio-changed(r) => { root.set-volume(r); }
             }
 
             if root.audio-status-label != "": Rectangle {

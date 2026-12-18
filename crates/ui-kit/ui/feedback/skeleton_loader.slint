@@ -1,4 +1,5 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 /// Unmounts completely when `loading == false` so idle CPU/GPU cost stays 0%.
 export component SkeletonLoader inherits Rectangle {
@@ -8,6 +9,8 @@ export component SkeletonLoader inherits Rectangle {
 
     if root.loading: VerticalLayout {
         spacing: 8px;
+        accessible-role: progress-indicator;
+        accessible-label: UiI18n.loading;
 
         HorizontalLayout {
             spacing: 10px;

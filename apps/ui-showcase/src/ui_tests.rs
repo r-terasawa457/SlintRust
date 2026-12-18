@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
+use slint::{ComponentHandle, Global, LogicalPosition, Model, PhysicalSize, SharedString};
 
-use crate::ShowcaseWindow;
+use crate::{ShowcaseWindow, UiI18n};
 use crate::controller::ShowcaseController;
 use crate::pro_controller::ProController;
 
@@ -1131,4 +1131,201 @@ fn ui_09_inspector_switches_have_accessible_labels() {
             "Inspector Switch must expose accessible-label '{label}'"
         );
     }
+}
+
+#[test]
+fn ui_10_uikit_i18n_runtime_switch_ja_en() {
+    let (ui, _controller, _pro) = setup_showcase(1280, 820);
+
+    // Default Japanese labels on ui-kit shell components
+    for label in [
+        "同期状態を切替",
+        "通知センターを開く",
+        "コマンドパレットを開く",
+        "ショートカット一覧を開く",
+        "テーマ切替",
+        "新しいタブを開く",
+        "ナビゲーションを折りたたむ",
+    ] {
+        assert!(
+            ElementQuery::from_root(&ui)
+                .match_accessible_label(label)
+                .find_first()
+                .is_some(),
+            "Default ja label '{label}' should be present"
+        );
+    }
+
+    // Switch ui-kit runtime locale to English
+    UiI18n::get(&ui).set_lang("en".into());
+    tick();
+
+    for label in [
+        "Cycle sync state",
+        "Open notifications",
+        "Open command palette",
+        "Open keyboard shortcuts",
+        "Switch theme",
+        "Open new tab",
+        "Collapse navigation",
+    ] {
+        assert!(
+            ElementQuery::from_root(&ui)
+                .match_accessible_label(label)
+                .find_first()
+                .is_some(),
+            "Switched en label '{label}' should be present"
+        );
+    }
+
+    // Open CommandPalette and verify English accessible search label
+    ui.set_command_palette_open(true);
+    tick();
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_label("Search commands")
+            .find_first()
+            .is_some(),
+        "CommandPalette search input should use English accessible-label in en mode"
+    );
+    ui.set_command_palette_open(false);
+    tick();
+
+    // Switch back to Japanese
+    UiI18n::get(&ui).set_lang("ja".into());
+    tick();
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_label("コマンドパレットを開く")
+            .find_first()
+            .is_some(),
+        "Switching back to ja should restore Japanese accessible-label"
+    );
+}
+
+#[test]
+fn ui_11_uikit_accessibility_roles_and_default_actions() {
+    let (ui, _controller, _pro) = setup_showcase(1280, 820);
+
+    // Landmarks & TabLists
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::ContentInfo)
+            .match_accessible_label("ステータスバー")
+            .find_first()
+            .is_some(),
+        "StatusBar must expose ContentInfo landmark"
+    );
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::TabList)
+            .match_accessible_label("アクティビティバー")
+            .find_first()
+            .is_some(),
+        "ActivityBar must expose TabList role"
+    );
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::Navigation)
+            .match_accessible_label("パンくずリスト")
+            .find_first()
+            .is_some(),
+        "BreadcrumbBar must expose Navigation landmark"
+    );
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::TabList)
+            .match_accessible_label("タブバー")
+            .find_first()
+            .is_some(),
+        "MultiTabBar must expose TabList role"
+    );
+
+    // StatusBar default action opens CommandPalette
+    let cmd_btn = ElementQuery::from_root(&ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label("コマンドパレットを開く")
+        .find_first()
+        .expect("StatusBar command palette button");
+    cmd_btn.invoke_accessible_default_action();
+    tick();
+    assert!(
+        ui.get_command_palette_open(),
+        "StatusBar command palette button default action should open CommandPalette"
+    );
+    ui.set_command_palette_open(false);
+    tick();
+
+    // MultiTabBar '+' default action creates a new tab
+    let tabs_before = ui.get_tabs().row_count();
+    let new_tab_btn = ElementQuery::from_root(&ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label("新しいタブを開く")
+        .find_first()
+        .expect("MultiTabBar new tab button");
+    new_tab_btn.invoke_accessible_default_action();
+    tick();
+    assert_eq!(
+        ui.get_tabs().row_count(),
+        tabs_before + 1,
+        "MultiTabBar '+' default action should add a new tab"
+    );
+
+    // NavigationRail collapse button exposes expanded state and toggles on default action
+    let nav_collapse_btn = ElementQuery::from_root(&ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label("ナビゲーションを折りたたむ")
+        .find_first()
+        .expect("NavigationRail collapse button");
+    assert_eq!(nav_collapse_btn.accessible_expanded(), Some(true));
+    nav_collapse_btn.invoke_accessible_default_action();
+    tick();
+    assert!(ui.get_nav_collapsed());
+    let nav_expand_btn = ElementQuery::from_root(&ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label("ナビゲーションを展開")
+        .find_first()
+        .expect("NavigationRail expand button after collapse");
+    assert_eq!(nav_expand_btn.accessible_expanded(), Some(false));
+    nav_expand_btn.invoke_accessible_default_action();
+    tick();
+    assert!(!ui.get_nav_collapsed());
+
+    // Advanced Inputs: RangeSlider exposes Slider role and supports increment/decrement
+    click_elem(&find_button(&ui, "Advanced Inputs"));
+    tick();
+    let low_before = ui.get_latency_low();
+    let low_slider = ElementQuery::from_root(&ui)
+        .match_accessible_role(AccessibleRole::Slider)
+        .match_accessible_label("最小値スライダー")
+        .find_first()
+        .expect("RangeSlider low thumb");
+    low_slider.invoke_accessible_increment_action();
+    tick();
+    assert!(
+        ui.get_latency_low() > low_before,
+        "RangeSlider low thumb increment action should increase latency_low"
+    );
+
+    // Overlays & States: AccordionItem exposes expanded state and toggles via default action
+    click_elem(&find_button(&ui, "Overlays & States"));
+    tick();
+    let overlays_view = ElementHandle::find_by_element_type_name(&ui, "OverlaysView")
+        .next()
+        .expect("OverlaysView");
+    let accordion_btn = overlays_view
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_expanded().is_some())
+        .expect("AccordionItem header button with accessible_expanded");
+    let exp_before = accordion_btn.accessible_expanded().unwrap();
+    accordion_btn.invoke_accessible_default_action();
+    tick();
+    assert_ne!(
+        accordion_btn.accessible_expanded(),
+        Some(exp_before),
+        "AccordionItem default action should toggle accessible_expanded"
+    );
 }

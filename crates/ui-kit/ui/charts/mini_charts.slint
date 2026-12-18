@@ -17,6 +17,8 @@ export component MiniBarChart inherits Rectangle {
     background: UiTokens.bg-elevated;
     border-width: 1px;
     border-color: UiTokens.border;
+    accessible-role: region;
+    accessible-label: root.title;
 
     VerticalLayout {
         padding: UiTokens.space-sm;
@@ -74,6 +76,8 @@ export component SparklineCard inherits Rectangle {
     background: UiTokens.bg-elevated;
     border-width: 1px;
     border-color: UiTokens.border;
+    accessible-role: region;
+    accessible-label: root.title;
 
     VerticalLayout {
         padding: UiTokens.space-sm;

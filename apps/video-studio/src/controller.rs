@@ -139,6 +139,7 @@ impl VideoStudioController {
         let init_lang = if settings.language == "en" { "en" } else { "ja" };
         let _ = slint::select_bundled_translation(init_lang);
         ui.set_locale_code(init_lang.into());
+        crate::UiI18n::get(ui).set_lang(init_lang.into());
 
         let ffmpeg = FfmpegBridge::detect();
         ui.set_ffmpeg_available(ffmpeg.available);
@@ -418,6 +419,7 @@ impl VideoStudioController {
                 let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
                 let _ = slint::select_bundled_translation(next);
                 ui.set_locale_code(next.into());
+                crate::UiI18n::get(&ui).set_lang(next.into());
                 let mut s = st.borrow_mut();
                 s.settings.language = next.to_string();
                 let _ = save_settings_atomic(&s.settings_path, &s.settings);

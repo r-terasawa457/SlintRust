@@ -6,6 +6,7 @@ import { UiTokens } from "../tokens.slint";
 export component CodeTextEdit inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder-text: "";
+    in property <string> accessible-name: "";
     in property <bool> read-only: false;
     in property <bool> wrap-text: true;
     in property <length> font-size: UiTokens.font-sm;
@@ -59,6 +60,7 @@ export component CodeTextEdit inherits Rectangle {
             font-size: root.font-size;
             color: UiTokens.text-muted;
             wrap: word-wrap;
+            accessible-role: none;
         }
 
         ti := TextInput {
@@ -75,6 +77,9 @@ export component CodeTextEdit inherits Rectangle {
             color: UiTokens.text-primary;
             selection-background-color: UiTokens.accent;
             selection-foreground-color: UiTokens.accent-fg;
+            accessible-label: root.accessible-name;
+            accessible-placeholder-text: root.placeholder-text;
+            accessible-read-only: root.read-only;
             edited => {
                 root.edited(self.text);
             }

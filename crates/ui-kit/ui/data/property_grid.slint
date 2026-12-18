@@ -1,5 +1,7 @@
 import { LineEdit, Switch } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct PropertyRowItem {
     id: string,
@@ -11,7 +13,107 @@ export struct PropertyRowItem {
     text-val: string,
 }
 
+component PropStepBtn inherits Rectangle {
+    in property <string> glyph: "-";
+    in property <string> label: "";
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    background: ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.glyph;
+        font-size: 13px;
+        color: UiTokens.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
+
+component PropEnumBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> label: "";
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: enum-ta.has-hover ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    enum-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text + " ▾";
+            font-size: UiTokens.font-xs;
+            font-weight: 600;
+            color: UiTokens.text-primary;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 5px;
+    }
+}
+
 export component PropertyGrid inherits Rectangle {
+    in property <string> title: UiI18n.property-grid-title;
     in property <[PropertyRowItem]> items;
 
     callback toggle-bool(string);
@@ -23,6 +125,8 @@ export component PropertyGrid inherits Rectangle {
     background: UiTokens.bg-elevated;
     border-width: 1px;
     border-color: UiTokens.border;
+    accessible-role: region;
+    accessible-label: root.title;
 
     VerticalLayout {
         padding: UiTokens.space-sm;
@@ -30,7 +134,7 @@ export component PropertyGrid inherits Rectangle {
         alignment: start;
 
         Text {
-            text: "PROPERTY GRID / INSPECTOR";
+            text: root.title;
             font-size: UiTokens.font-xs;
             font-weight: 700;
             letter-spacing: 0.5px;
@@ -66,6 +170,7 @@ export component PropertyGrid inherits Rectangle {
                 alignment: end;
                 Switch {
                     checked: prop.bool-val;
+                    accessible-label: prop.label;
                     toggled => { root.toggle-bool(prop.id); }
                 }
             }
@@ -75,17 +180,11 @@ export component PropertyGrid inherits Rectangle {
                 alignment: end;
                 spacing: 6px;
 
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
+                dec-ta := PropStepBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 4px;
-                    background: dec-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
-                    dec-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.step-number(prop.id, -4); }
-                    }
-                    Text { text: "-"; font-size: 14px; color: UiTokens.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                    glyph: "-";
+                    label: prop.label + " " + UiI18n.prop-decrease;
+                    clicked => { root.step-number(prop.id, -4); }
                 }
 
                 Text {
@@ -98,51 +197,29 @@ export component PropertyGrid inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
+                inc-ta := PropStepBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 4px;
-                    background: inc-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
-                    inc-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.step-number(prop.id, 4); }
-                    }
-                    Text { text: "+"; font-size: 13px; color: UiTokens.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                    glyph: "+";
+                    label: prop.label + " " + UiI18n.prop-increase;
+                    clicked => { root.step-number(prop.id, 4); }
                 }
             }
 
             if prop.kind == "enum": HorizontalLayout {
                 horizontal-stretch: 1;
                 alignment: end;
-                Rectangle {
-                    height: 26px;
+                enum-ta := PropEnumBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 5px;
-                    background: enum-ta.has-hover ? UiTokens.bg-selected : UiTokens.bg-surface-alt;
-                    border-width: 1px;
-                    border-color: UiTokens.border;
-                    enum-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.cycle-enum(prop.id); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        Text {
-                            text: prop.text-val + " ▾";
-                            font-size: UiTokens.font-xs;
-                            font-weight: 600;
-                            color: UiTokens.text-primary;
-                            vertical-alignment: center;
-                        }
-                    }
+                    text: prop.text-val;
+                    label: prop.label + ": " + prop.text-val + " (" + UiI18n.prop-cycle + ")";
+                    clicked => { root.cycle-enum(prop.id); }
                 }
             }
 
             if prop.kind == "text": LineEdit {
                 horizontal-stretch: 1;
                 height: 26px;
+                accessible-label: prop.label;
                 text: prop.text-val;
                 accepted(val) => { root.commit-text(prop.id, val); }
             }

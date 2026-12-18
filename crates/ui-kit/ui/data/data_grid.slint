@@ -1,5 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct DataGridRowItem {
     id: int,
@@ -25,10 +27,26 @@ component HeaderCell inherits Rectangle {
 
     height: 34px;
     background: sort-ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: UiI18n.grid-sort-prefix + root.label;
+    accessible-action-default => { root.sort-clicked(root.col-index); }
 
     sort-ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.sort-clicked(root.col-index); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.sort-clicked(root.col-index);
+                return accept;
+            }
+            return reject;
+        }
     }
 
     HorizontalLayout {
@@ -77,6 +95,73 @@ component HeaderCell inherits Rectangle {
             }
         }
     }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 3px;
+    }
+}
+
+component GridCheckboxBtn inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> label: "";
+    callback clicked();
+
+    width: 30px;
+    height: 34px;
+    forward-focus: fs;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked ? UiTokens.accent : UiTokens.border;
+        background: root.checked ? UiTokens.accent : UiTokens.bg-elevated;
+
+        Text {
+            text: root.checked ? "✓" : "";
+            font-size: 11px;
+            font-weight: 700;
+            color: UiTokens.accent-fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        x: (parent.width - 22px) / 2;
+        y: (parent.height - 22px) / 2;
+        width: 22px;
+        height: 22px;
+        ring-radius: 4px;
+    }
 }
 
 export component DataGrid inherits Rectangle {
@@ -89,6 +174,12 @@ export component DataGrid inherits Rectangle {
     in property <length> col3-width: 108px;
     in property <length> col4-width: 88px;
     in property <length> col5-width: 92px;
+    in property <string> col0-label: UiI18n.grid-col-id;
+    in property <string> col1-label: UiI18n.grid-col-name;
+    in property <string> col2-label: UiI18n.grid-col-category;
+    in property <string> col3-label: UiI18n.grid-col-status;
+    in property <string> col4-label: UiI18n.grid-col-priority;
+    in property <string> col5-label: UiI18n.grid-col-latency;
 
     in property <int> selected-count: 0;
     in-out property <int> editing-row-id: -1;
@@ -128,39 +219,15 @@ export component DataGrid inherits Rectangle {
                 spacing: 0px;
 
                 // Select-all checkbox cell
-                Rectangle {
-                    width: 30px;
-                    height: 34px;
-
-                    Rectangle {
-                        width: 16px;
-                        height: 16px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 3px;
-                        border-width: 1px;
-                        border-color: root.selected-count > 0 ? UiTokens.accent : UiTokens.border;
-                        background: root.selected-count > 0 ? UiTokens.accent : UiTokens.bg-elevated;
-
-                        Text {
-                            text: root.selected-count > 0 ? "✓" : "";
-                            font-size: 11px;
-                            font-weight: 700;
-                            color: UiTokens.accent-fg;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle-select-all(); }
-                    }
+                GridCheckboxBtn {
+                    checked: root.selected-count > 0;
+                    label: UiI18n.grid-select-all;
+                    clicked => { root.toggle-select-all(); }
                 }
 
                 HeaderCell {
                     width: root.col0-width;
-                    label: "ID";
+                    label: root.col0-label;
                     col-index: 0;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -170,7 +237,7 @@ export component DataGrid inherits Rectangle {
                 HeaderCell {
                     horizontal-stretch: 1;
                     min-width: root.col1-width;
-                    label: "タスク名（ダブルクリック編集）";
+                    label: root.col1-label;
                     col-index: 1;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -179,7 +246,7 @@ export component DataGrid inherits Rectangle {
                 }
                 HeaderCell {
                     width: root.col2-width;
-                    label: "カテゴリ";
+                    label: root.col2-label;
                     col-index: 2;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -188,7 +255,7 @@ export component DataGrid inherits Rectangle {
                 }
                 HeaderCell {
                     width: root.col3-width;
-                    label: "状態";
+                    label: root.col3-label;
                     col-index: 3;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -197,7 +264,7 @@ export component DataGrid inherits Rectangle {
                 }
                 HeaderCell {
                     width: root.col4-width;
-                    label: "優先度";
+                    label: root.col4-label;
                     col-index: 4;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -206,7 +273,7 @@ export component DataGrid inherits Rectangle {
                 }
                 HeaderCell {
                     width: root.col5-width;
-                    label: "レイテンシ";
+                    label: root.col5-label;
                     col-index: 5;
                     sort-column: root.sort-column;
                     sort-direction: root.sort-direction;
@@ -226,6 +293,10 @@ export component DataGrid inherits Rectangle {
                 background: item.selected ? UiTokens.bg-selected : (row-ta.has-hover ? UiTokens.bg-hover : (mod(idx, 2) == 1 ? UiTokens.bg-surface : transparent));
                 accessible-role: AccessibleRole.list-item;
                 accessible-label: item.name + " " + item.status;
+                accessible-item-selectable: true;
+                accessible-item-selected: item.selected;
+                accessible-item-index: idx;
+                accessible-action-default => { root.row-selected(idx, false, false); }
 
                 Rectangle {
                     x: 0px;
@@ -251,34 +322,10 @@ export component DataGrid inherits Rectangle {
                     spacing: 0px;
 
                     // Checkbox cell (additive multi-select)
-                    Rectangle {
-                        width: 30px;
-                        height: 34px;
-
-                        Rectangle {
-                            width: 16px;
-                            height: 16px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 3px;
-                            border-width: 1px;
-                            border-color: item.selected ? UiTokens.accent : UiTokens.border;
-                            background: item.selected ? UiTokens.accent : UiTokens.bg-elevated;
-
-                            Text {
-                                text: item.selected ? "✓" : "";
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: UiTokens.accent-fg;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.row-selected(idx, false, true); }
-                        }
+                    GridCheckboxBtn {
+                        checked: item.selected;
+                        label: UiI18n.grid-select-row-prefix + item.name;
+                        clicked => { root.row-selected(idx, false, true); }
                     }
 
                     // ID

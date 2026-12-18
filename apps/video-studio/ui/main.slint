@@ -1,5 +1,6 @@
 import { AboutSlint, LineEdit, ListView, Palette, ScrollView, Slider } from "std-widgets.slint";
 import {
+    UiI18n,
     UiTokens,
     MediaTransportBar,
     CommandPalette,
@@ -11,7 +12,7 @@ import {
     VerticalSplitHandle,
 } from "@ui-kit";
 
-export { Palette, UiTokens }
+export { Palette, UiI18n, UiTokens }
 
 export struct MediaBinItem {
     source-id: string,
@@ -1462,10 +1463,12 @@ export component VideoStudioWindow inherits Window {
             width: 100%;
             height: 100%;
             open: root.close-confirm-open;
-            title: "未保存のタイムライン編集があります";
-            message: "タイムラインの変更を保存せずに終了してもよろしいですか？";
-            confirm-label: "保存せず終了";
-            cancel-label: "キャンセル";
+            title: UiI18n.is-ja ? "未保存のタイムライン編集があります" : "Unsaved Timeline Changes";
+            message: UiI18n.is-ja
+                ? "タイムラインの変更を保存せずに終了してもよろしいですか？"
+                : "Exit without saving your timeline changes?";
+            confirm-label: UiI18n.confirm-discard;
+            cancel-label: UiI18n.confirm-cancel;
             confirmed => { root.close-confirm-discard(); }
             cancelled => { root.close-confirm-cancel(); }
         }

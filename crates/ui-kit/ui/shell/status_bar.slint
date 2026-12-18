@@ -1,7 +1,83 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component StatusBarTrigger inherits Rectangle {
+    in property <string> label: "";
+    in property <string> text: "";
+    in property <color> text-color: UiTokens.text-secondary;
+    in property <int> text-weight: 400;
+    in property <int> badge-count: 0;
+    callback clicked();
+
+    height: 20px;
+    border-radius: 4px;
+    background: ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+
+        Text {
+            text: root.text;
+            font-size: UiTokens.font-xs;
+            font-weight: root.text-weight;
+            color: root.text-color;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        if root.badge-count > 0: Rectangle {
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 7px;
+            background: UiTokens.accent;
+            HorizontalLayout {
+                padding-left: 5px;
+                padding-right: 5px;
+                Text {
+                    text: root.badge-count;
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: UiTokens.accent-fg;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
 
 export component StatusBar inherits Rectangle {
-    in property <string> status-text: "Ready";
+    in property <string> status-text: UiI18n.status-ready;
     in property <string> active-tab-label: "";
     in property <string> theme-label: "Light";
     in property <string> viewport-label: "Wide";
@@ -20,6 +96,8 @@ export component StatusBar inherits Rectangle {
 
     height: 26px;
     background: UiTokens.bg-surface-alt;
+    accessible-role: content-info;
+    accessible-label: UiI18n.status-bar;
 
     Rectangle {
         x: 0px;
@@ -53,11 +131,12 @@ export component StatusBar inherits Rectangle {
                     font-size: UiTokens.font-xs;
                     color: UiTokens.text-primary;
                     vertical-alignment: center;
+                    accessible-live-region: polite;
                 }
             }
 
             if root.active-tab-label != "": Text {
-                text: "Tab: " + root.active-tab-label;
+                text: UiI18n.status-tab-prefix + root.active-tab-label;
                 font-size: UiTokens.font-xs;
                 color: UiTokens.text-muted;
                 vertical-alignment: center;
@@ -68,146 +147,46 @@ export component StatusBar inherits Rectangle {
         HorizontalLayout {
             spacing: 6px;
 
-            if root.show-sync-button: Rectangle {
-                height: 20px;
+            if root.show-sync-button: sync-ta := StatusBarTrigger {
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: sync-ta.has-hover ? UiTokens.bg-hover : transparent;
-                sync-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.cycle-sync-state(); }
-                }
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: root.sync-state == "saved" ? "● 同期済"
-                            : (root.sync-state == "saving" ? "● 保存中"
-                            : (root.sync-state == "dirty" ? "● 未保存" : "● オフライン"));
-                        font-size: UiTokens.font-xs;
-                        font-weight: 600;
-                        color: root.sync-state == "saved" ? UiTokens.badge-success-fg
-                            : (root.sync-state == "saving" ? UiTokens.badge-info-fg
-                            : (root.sync-state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
-                        vertical-alignment: center;
-                    }
-                }
+                label: UiI18n.sync-cycle-action;
+                text: root.sync-state == "saved" ? UiI18n.sync-saved-short
+                    : (root.sync-state == "saving" ? UiI18n.sync-saving-short
+                    : (root.sync-state == "dirty" ? UiI18n.sync-dirty-short : UiI18n.sync-offline-short));
+                text-weight: 600;
+                text-color: root.sync-state == "saved" ? UiTokens.badge-success-fg
+                    : (root.sync-state == "saving" ? UiTokens.badge-info-fg
+                    : (root.sync-state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
+                clicked => { root.cycle-sync-state(); }
             }
 
-            if root.show-notifications-button: Rectangle {
-                height: 20px;
+            if root.show-notifications-button: notif-ta := StatusBarTrigger {
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: notif-ta.has-hover ? UiTokens.bg-hover : transparent;
-                accessible-role: AccessibleRole.button;
-                accessible-label: "通知センターを開く";
-                notif-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-notifications(); }
-                }
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    spacing: 4px;
-                    Text {
-                        text: "通知";
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-secondary;
-                        vertical-alignment: center;
-                    }
-                    if root.unread-notifications > 0: Rectangle {
-                        height: 15px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 7px;
-                        background: UiTokens.accent;
-                        HorizontalLayout {
-                            padding-left: 5px;
-                            padding-right: 5px;
-                            Text {
-                                text: root.unread-notifications;
-                                font-size: 9px;
-                                font-weight: 700;
-                                color: UiTokens.accent-fg;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
+                label: UiI18n.open-notifications;
+                text: UiI18n.notifications-label;
+                badge-count: root.unread-notifications;
+                clicked => { root.open-notifications(); }
             }
 
-            if root.show-command-palette-button: Rectangle {
-                height: 20px;
+            if root.show-command-palette-button: cmd-ta := StatusBarTrigger {
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: cmd-ta.has-hover ? UiTokens.bg-hover : transparent;
-                accessible-role: button;
-                accessible-label: "コマンドパレットを開く";
-
-                cmd-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-command-palette(); }
-                }
-
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: "Ctrl+K コマンド";
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-secondary;
-                        vertical-alignment: center;
-                    }
-                }
+                label: UiI18n.open-command-palette;
+                text: UiI18n.command-palette-trigger;
+                clicked => { root.open-command-palette(); }
             }
 
-            if root.show-shortcuts-button: Rectangle {
-                height: 20px;
+            if root.show-shortcuts-button: key-ta := StatusBarTrigger {
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: key-ta.has-hover ? UiTokens.bg-hover : transparent;
-                accessible-role: button;
-                accessible-label: "ショートカット一覧を開く";
-
-                key-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-shortcuts(); }
-                }
-
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: "? ショートカット";
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-secondary;
-                        vertical-alignment: center;
-                    }
-                }
+                label: UiI18n.open-shortcuts;
+                text: UiI18n.shortcuts-trigger;
+                clicked => { root.open-shortcuts(); }
             }
 
-            Rectangle {
-                height: 20px;
+            theme-ta := StatusBarTrigger {
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: theme-ta.has-hover ? UiTokens.bg-hover : transparent;
-                accessible-role: button;
-                accessible-label: "テーマ切替";
-
-                theme-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.cycle-theme(); }
-                }
-
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: "Theme: " + root.theme-label;
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-secondary;
-                        vertical-alignment: center;
-                    }
-                }
+                label: UiI18n.switch-theme;
+                text: UiI18n.theme-prefix + root.theme-label;
+                clicked => { root.cycle-theme(); }
             }
 
             Text {

@@ -1,4 +1,65 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component RangeThumb inherits Rectangle {
+    in property <string> label: "";
+    in property <float> value: 0;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <string> unit: "";
+    callback dragged(length);
+    callback step-by(float);
+
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: UiTokens.bg-elevated;
+    border-width: 2px;
+    border-color: UiTokens.accent;
+    forward-focus: fs;
+    accessible-role: slider;
+    accessible-orientation: Orientation.horizontal;
+    accessible-label: root.label;
+    accessible-value: round(root.value) + root.unit;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 1.0;
+    accessible-action-decrement => { root.step-by(-1.0); }
+    accessible-action-increment => { root.step-by(1.0); }
+
+    thumb-ta := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                root.dragged(self.mouse-x);
+            }
+        }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            let delta = ev.modifiers.shift ? 5.0 : 1.0;
+            if ev.text == Key.LeftArrow {
+                root.step-by(-delta);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.step-by(delta);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 9px;
+    }
+}
 
 export component RangeSlider inherits VerticalLayout {
     in property <float> min-bound: 0;
@@ -6,6 +67,8 @@ export component RangeSlider inherits VerticalLayout {
     in property <string> unit: "";
     in-out property <float> low-value: 20;
     in-out property <float> high-value: 75;
+    in property <string> min-prefix: UiI18n.range-min-prefix;
+    in property <string> max-prefix: UiI18n.range-max-prefix;
 
     callback range-changed(float, float);
 
@@ -18,13 +81,13 @@ export component RangeSlider inherits VerticalLayout {
     HorizontalLayout {
         alignment: space-between;
         Text {
-            text: "最小: " + round(root.low-value) + root.unit;
+            text: root.min-prefix + round(root.low-value) + root.unit;
             font-size: UiTokens.font-xs;
             font-weight: 600;
             color: UiTokens.text-secondary;
         }
         Text {
-            text: "最大: " + round(root.high-value) + root.unit;
+            text: root.max-prefix + round(root.high-value) + root.unit;
             font-size: UiTokens.font-xs;
             font-weight: 600;
             color: UiTokens.text-secondary;
@@ -60,50 +123,46 @@ export component RangeSlider inherits VerticalLayout {
         }
 
         // Low thumb
-        Rectangle {
+        low-ta := RangeThumb {
             x: track-area.usable-w * root.low-ratio;
             y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            border-radius: 9px;
-            background: UiTokens.bg-elevated;
-            border-width: 2px;
-            border-color: UiTokens.accent;
-
-            low-ta := TouchArea {
-                mouse-cursor: ew-resize;
-                moved => {
-                    if self.pressed {
-                        let next_x = (parent.x + self.mouse-x - 9px) / track-area.usable-w;
-                        let next_val = clamp(root.min-bound + next_x * root.span, root.min-bound, root.high-value - 1.0);
-                        root.low-value = round(next_val);
-                        root.range-changed(root.low-value, root.high-value);
-                    }
-                }
+            label: UiI18n.range-low-thumb;
+            value: root.low-value;
+            minimum: root.min-bound;
+            maximum: root.high-value - 1.0;
+            unit: root.unit;
+            dragged(mx) => {
+                let next-x = (low-ta.x + mx - 9px) / track-area.usable-w;
+                let next-val = clamp(root.min-bound + next-x * root.span, root.min-bound, root.high-value - 1.0);
+                root.low-value = round(next-val);
+                root.range-changed(root.low-value, root.high-value);
+            }
+            step-by(d) => {
+                let next-val = clamp(root.low-value + d, root.min-bound, root.high-value - 1.0);
+                root.low-value = round(next-val);
+                root.range-changed(root.low-value, root.high-value);
             }
         }
 
         // High thumb
-        Rectangle {
+        high-ta := RangeThumb {
             x: track-area.usable-w * root.high-ratio;
             y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            border-radius: 9px;
-            background: UiTokens.bg-elevated;
-            border-width: 2px;
-            border-color: UiTokens.accent;
-
-            high-ta := TouchArea {
-                mouse-cursor: ew-resize;
-                moved => {
-                    if self.pressed {
-                        let next_x = (parent.x + self.mouse-x - 9px) / track-area.usable-w;
-                        let next_val = clamp(root.min-bound + next_x * root.span, root.low-value + 1.0, root.max-bound);
-                        root.high-value = round(next_val);
-                        root.range-changed(root.low-value, root.high-value);
-                    }
-                }
+            label: UiI18n.range-high-thumb;
+            value: root.high-value;
+            minimum: root.low-value + 1.0;
+            maximum: root.max-bound;
+            unit: root.unit;
+            dragged(mx) => {
+                let next-x = (high-ta.x + mx - 9px) / track-area.usable-w;
+                let next-val = clamp(root.min-bound + next-x * root.span, root.low-value + 1.0, root.max-bound);
+                root.high-value = round(next-val);
+                root.range-changed(root.low-value, root.high-value);
+            }
+            step-by(d) => {
+                let next-val = clamp(root.high-value + d, root.low-value + 1.0, root.max-bound);
+                root.high-value = round(next-val);
+                root.range-changed(root.low-value, root.high-value);
             }
         }
     }

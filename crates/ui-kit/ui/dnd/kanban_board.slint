@@ -1,10 +1,59 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct KanbanCardItem {
     id: string,
     title: string,
     tag: string,
     column: int,
+}
+
+component KanbanShiftBtn inherits Rectangle {
+    in property <string> glyph: "→";
+    in property <string> label: "";
+    callback clicked();
+
+    width: 22px;
+    height: 20px;
+    border-radius: 4px;
+    background: ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.glyph;
+        font-size: 11px;
+        color: UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
 }
 
 component KanbanColumnLane inherits Rectangle {
@@ -123,39 +172,15 @@ component KanbanColumnLane inherits Rectangle {
 
                             HorizontalLayout {
                                 spacing: 3px;
-                                if root.column-index > 0: Rectangle {
-                                    width: 22px;
-                                    height: 20px;
-                                    border-radius: 4px;
-                                    background: left-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
-                                    left-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.shift-card(card.id, -1); }
-                                    }
-                                    Text {
-                                        text: "←";
-                                        font-size: 11px;
-                                        color: UiTokens.text-secondary;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
+                                if root.column-index > 0: left-ta := KanbanShiftBtn {
+                                    glyph: "←";
+                                    label: UiI18n.kanban-move-left + card.title;
+                                    clicked => { root.shift-card(card.id, -1); }
                                 }
-                                if root.column-index < 2: Rectangle {
-                                    width: 22px;
-                                    height: 20px;
-                                    border-radius: 4px;
-                                    background: right-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt;
-                                    right-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.shift-card(card.id, 1); }
-                                    }
-                                    Text {
-                                        text: "→";
-                                        font-size: 11px;
-                                        color: UiTokens.text-secondary;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
+                                if root.column-index < 2: right-ta := KanbanShiftBtn {
+                                    glyph: "→";
+                                    label: UiI18n.kanban-move-right + card.title;
+                                    clicked => { root.shift-card(card.id, 1); }
                                 }
                             }
                         }
@@ -178,7 +203,7 @@ component KanbanColumnLane inherits Rectangle {
                     spacing: 6px;
 
                     Text {
-                        text: "+ ここにドロップ（" + root.heading + "）";
+                        text: UiI18n.kanban-drop-prefix + root.heading + UiI18n.kanban-drop-suffix;
                         font-size: UiTokens.font-xs;
                         font-weight: 700;
                         color: UiTokens.accent;
@@ -191,6 +216,9 @@ component KanbanColumnLane inherits Rectangle {
 }
 
 export component KanbanBoard inherits HorizontalLayout {
+    in property <string> backlog-heading: UiI18n.kanban-backlog;
+    in property <string> progress-heading: UiI18n.kanban-progress;
+    in property <string> done-heading: UiI18n.kanban-done;
     in property <[KanbanCardItem]> backlog-cards;
     in property <[KanbanCardItem]> progress-cards;
     in property <[KanbanCardItem]> done-cards;
@@ -205,7 +233,7 @@ export component KanbanBoard inherits HorizontalLayout {
 
     KanbanColumnLane {
         horizontal-stretch: 1;
-        heading: "BACKLOG";
+        heading: root.backlog-heading;
         column-index: 0;
         cards: root.backlog-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }
@@ -217,7 +245,7 @@ export component KanbanBoard inherits HorizontalLayout {
 
     KanbanColumnLane {
         horizontal-stretch: 1;
-        heading: "IN PROGRESS";
+        heading: root.progress-heading;
         column-index: 1;
         cards: root.progress-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }
@@ -229,7 +257,7 @@ export component KanbanBoard inherits HorizontalLayout {
 
     KanbanColumnLane {
         horizontal-stretch: 1;
-        heading: "DONE";
+        heading: root.done-heading;
         column-index: 2;
         cards: root.done-cards;
         make-drag-payload(id) => { root.make-drag-payload(id) }

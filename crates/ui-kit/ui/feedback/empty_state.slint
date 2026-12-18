@@ -1,10 +1,11 @@
 import { Button } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export component EmptyState inherits Rectangle {
     in property <string> icon: "i";
-    in property <string> title: "データがありません";
-    in property <string> description: "最初のアイテムを作成するか、フィルタ条件を見直してください。";
+    in property <string> title: UiI18n.empty-title;
+    in property <string> description: UiI18n.empty-description;
     in property <string> action-label: "";
 
     callback action-clicked();

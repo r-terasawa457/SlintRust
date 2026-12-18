@@ -1,5 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct TreeRowItem {
     id: int,
@@ -11,10 +13,114 @@ export struct TreeRowItem {
     selected: bool,
 }
 
+component TreeHeaderChipBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 22px;
+    border-radius: 4px;
+    background: root.active ? UiTokens.badge-warn-bg : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.text;
+            font-size: 10px;
+            font-weight: 700;
+            color: root.active ? UiTokens.badge-warn-fg : UiTokens.text-secondary;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
+
+component TreeHeaderIconBtn inherits Rectangle {
+    in property <string> glyph: "+";
+    in property <string> label: "";
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    background: ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Tooltip { text: @markdown("\{root.label}"); }
+
+    Text {
+        text: root.glyph;
+        font-size: 13px;
+        font-weight: 700;
+        color: UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
+
 export component TreeView inherits Rectangle {
-    in property <string> title: "TREE VIEW";
+    in property <string> title: UiI18n.tree-view-title;
     in property <string> count-label: "";
     in-out property <string> filter-text: "";
+    in property <string> filter-placeholder: UiI18n.tree-filter-placeholder;
     in property <[TreeRowItem]> rows;
     in property <bool> benchmark-mode: false;
 
@@ -31,7 +137,7 @@ export component TreeView inherits Rectangle {
 
     background: UiTokens.bg-elevated;
     border-width: 1px;
-    border-color: UiTokens.border;
+    border-color: tree-scope.has-focus ? UiTokens.focus-ring : UiTokens.border;
     border-radius: UiTokens.radius-md;
     clip: true;
 
@@ -68,65 +174,23 @@ export component TreeView inherits Rectangle {
             HorizontalLayout {
                 spacing: 3px;
 
-                Rectangle {
-                    height: 22px;
-                    border-radius: 4px;
-                    background: root.benchmark-mode ? UiTokens.badge-warn-bg : (bench-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
-                    bench-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle-benchmark-mode(); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        Text {
-                            text: root.benchmark-mode ? "10k" : "Sample";
-                            font-size: 10px;
-                            font-weight: 700;
-                            color: root.benchmark-mode ? UiTokens.badge-warn-fg : UiTokens.text-secondary;
-                            vertical-alignment: center;
-                        }
-                    }
+                bench-ta := TreeHeaderChipBtn {
+                    text: root.benchmark-mode ? "10k" : "Sample";
+                    label: UiI18n.tree-toggle-bench;
+                    active: root.benchmark-mode;
+                    clicked => { root.toggle-benchmark-mode(); }
                 }
 
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 4px;
-                    background: exp-ta.has-hover ? UiTokens.bg-hover : transparent;
-                    exp-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.expand-all(); }
-                    }
-                    Tooltip { text: @markdown("すべて展開"); }
-                    Text {
-                        text: "+";
-                        font-size: 13px;
-                        font-weight: 700;
-                        color: UiTokens.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                exp-ta := TreeHeaderIconBtn {
+                    glyph: "+";
+                    label: UiI18n.tree-expand-all;
+                    clicked => { root.expand-all(); }
                 }
 
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 4px;
-                    background: col-ta.has-hover ? UiTokens.bg-hover : transparent;
-                    col-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.collapse-all(); }
-                    }
-                    Tooltip { text: @markdown("すべて折りたたむ"); }
-                    Text {
-                        text: "-";
-                        font-size: 14px;
-                        font-weight: 700;
-                        color: UiTokens.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                col-ta := TreeHeaderIconBtn {
+                    glyph: "-";
+                    label: UiI18n.tree-collapse-all;
+                    clicked => { root.collapse-all(); }
                 }
             }
         }
@@ -134,7 +198,7 @@ export component TreeView inherits Rectangle {
         // Filter input
         LineEdit {
             height: 30px;
-            placeholder-text: "ツリーを絞り込み...";
+            placeholder-text: root.filter-placeholder;
             text <=> root.filter-text;
             edited(text) => { root.filter-changed(text); }
         }
@@ -172,12 +236,25 @@ export component TreeView inherits Rectangle {
                 width: 100%;
                 height: 100%;
 
-                for item in root.rows: Rectangle {
+                for item[idx] in root.rows: Rectangle {
                     height: 28px;
                     border-radius: 4px;
                     background: item.selected ? UiTokens.bg-selected : (row-ta.has-hover ? UiTokens.bg-hover : transparent);
                     accessible-role: AccessibleRole.list-item;
-                    accessible-label: item.label + " (depth " + item.depth + ")";
+                    accessible-label: item.label + " (" + UiI18n.tree-depth-label + item.depth + ")";
+                    accessible-item-selectable: true;
+                    accessible-item-selected: item.selected;
+                    accessible-item-index: idx;
+                    accessible-expandable: item.has-children;
+                    accessible-expanded: item.expanded;
+                    accessible-action-expand => {
+                        if item.has-children {
+                            root.toggle-expand(item.id);
+                        }
+                    }
+                    accessible-action-default => {
+                        root.row-clicked(item.id);
+                    }
 
                     row-ta := TouchArea {
                         mouse-cursor: pointer;
@@ -219,6 +296,7 @@ export component TreeView inherits Rectangle {
                                 color: item.has-children ? UiTokens.text-secondary : UiTokens.text-muted;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                                accessible-role: none;
                             }
                         }
 

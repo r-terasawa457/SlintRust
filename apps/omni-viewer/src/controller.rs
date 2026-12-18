@@ -245,6 +245,7 @@ impl OmniViewerController {
         let lang = if settings.language == "en" { "en" } else { "ja" };
         let _ = slint::select_bundled_translation(lang);
         ui.set_locale_code(lang.into());
+        crate::UiI18n::get(ui).set_lang(lang.into());
 
         let thumb_cache = Rc::new(RefCell::new(HashMap::new()));
         let thumbs_model = Rc::new(LazyThumbnailModel::new(thumb_cache.clone()));
@@ -496,6 +497,7 @@ impl OmniViewerController {
                 let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
                 let _ = slint::select_bundled_translation(next);
                 ui.set_locale_code(next.into());
+                crate::UiI18n::get(&ui).set_lang(next.into());
                 let mut s = st.borrow_mut();
                 s.settings.language = next.to_string();
                 let _ = save_settings_atomic(&s.settings_path, &s.settings);

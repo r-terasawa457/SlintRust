@@ -44,6 +44,7 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 - [Phase 4-2 拡張 UI キット・実用 UI ショーケース実装ロードマップ](03-ui-ux/phase4-showcase-roadmap.md) (`verified`)
 - [Phase 4-2 拡張 UI キット（`crates/ui-kit`）＆実用 UI ショーケース（`apps/ui-showcase`）検証記録](03-ui-ux/phase4-showcase-verification.md) (`verified`)
 - [多言語対応（Slint 1.19 `@tr` バンドル翻訳）＆ 実用デスクトップアプリ開発スタートガイド](03-ui-ux/i18n-and-app-starter-guide.md) (`verified`)
+- [`crates/ui-kit` 全コンポーネント i18n 完全対応・フォーカスリング・アクセシビリティ監査記録](03-ui-ux/uikit-i18n-focus-and-a11y-audit.md) (`verified`)
 
 ### 04. パフォーマンス（Phase 2 / Phase 3-1 / Phase 6 / Phase 7 / Phase 8）
 - [Phase 2 初期パフォーマンス実測ログ（Kubuntu 26.04 LTS / Wayland）](04-performance/initial-measurements.md) (`verified`)
@@ -68,4 +69,5 @@ Slint + Rust を用いたデスクトップアプリ開発（Windows 11 / Linux 
 
 ## 次のステップ（Windows 11 実機検証 / P2 拡張）
 - **Stage 1〜3 完了（Kubuntu 26.04 LTS 実機再計測・視覚監査済）**: 実用 6 アプリ＋共有基盤の操作系不具合総点検・実利用 UX レビュー・P0/P1 本格強化（PR #6〜#11）および Kubuntu Wayland での `release-thin` 再計測・全 22 枚 `--snapshot` 目視監査・ナレッジ還元を完了
+- **P2 横断基盤完了（`crates/ui-kit` i18n・フォーカスリング・アクセシビリティ監査済）**: `UiI18n` グローバル＆`FocusRing` 導入、全 39 `.slint` ファイルのハードコード日本語撤廃・キーボード操作・AccessKit 属性統一、全 8 アプリ同期配線・自動テスト 172/172 PASS
 - **Windows 11 実機検証（後続フェーズ）**: 全実用アプリの実機起動・4 レンダラ＆WGPU 30 計測・Win32 `SystemTrayIcon`・WinRT 通知・MS-IME・HiDPI・ダークモード・ナレーター・NSIS/MSI パッケージングと OS 間差異の追記

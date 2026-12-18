@@ -21,7 +21,8 @@
 - **Phase 7（完了）**: 異なる 3 カテゴリの複雑な実用デスクトップアプリ実装（`apps/log-workbench`・`apps/md-studio`・`apps/data-studio`）＋共通基盤拡張（`FileChangeDetector`・`DynamicDataGrid`）＋実戦で直面した Slint 1.19 + Rust の壁・回避パターン・Kubuntu 26.04 LTS 実測ベンチマークの体系化
 - **Phase 8（完了）**: 超高難度 3 領域デスクトップアプリ実装（`apps/omni-viewer` 総合 PDF/画像/Markdown/動画ビュアー、`apps/office-suite` 統合 Writer/Calc/Slides＋XLSX/PDF、`apps/video-studio` ノンリニア動画エディタ＋CPU RGBA8/WGPU 30/GIF・PNG・WAV 出力）＋`ByteBudgetLruCache`・`TimelineState`・メディア UI 部品追加
 - **Stage 1〜3（完了）**: 全 6 実用アプリ＋共有基盤の操作系不具合総点検・実イベント E2E テスト（170 テスト）・実利用 UX レビュー・P0/P1 本格強化（PR #6〜#11）および Kubuntu 26.04 LTS Wayland 実機再計測（`office-suite` +53.5% FPS・`video-studio` WGPU 30 CPU 負荷 193 倍低減）・全 22 枚 `--snapshot` 視覚監査・ナレッジ還元を完了
-- **次のステップ**: Windows 11 実機検証（MS-IME・Win32 トレイ/通知・HiDPI・レンダラ計測・NSIS/MSI パッケージング）または Stage 2 残件の P2 拡張
+- **P2 横断基盤（完了）**: `crates/ui-kit` 全 39 `.slint` ファイルの `UiI18n` 日英完全対応（ハードコード日本語 0 件）・統一二重ストローク `FocusRing`・キーボード操作・AccessKit/AT-SPI2 アクセシビリティ監査および全 8 アプリ同期配線・自動テスト（172/172 PASS）を完了
+- **次のステップ**: Windows 11 実機検証（MS-IME・Win32 トレイ/通知・HiDPI・レンダラ計測・ナレーター・NSIS/MSI パッケージング）または実用アプリ別の P2 機能拡張
 
 ## クイックスタート
 

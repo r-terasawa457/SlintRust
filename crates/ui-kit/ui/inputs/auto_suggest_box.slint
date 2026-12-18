@@ -1,8 +1,9 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export component AutoSuggestBox inherits VerticalLayout {
-    in property <string> placeholder: "候補を検索...";
+    in property <string> placeholder: UiI18n.search-suggestions;
     in-out property <string> text: "";
     in property <[string]> suggestions;
     in-out property <bool> dropdown-open: false;
@@ -68,6 +69,17 @@ export component AutoSuggestBox inherits VerticalLayout {
             for item[idx] in root.suggestions: Rectangle {
                 height: 30px;
                 background: idx == root.highlighted-index ? UiTokens.bg-selected : (item-ta.has-hover ? UiTokens.bg-hover : transparent);
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: item;
+                accessible-item-selectable: true;
+                accessible-item-selected: idx == root.highlighted-index;
+                accessible-item-index: idx;
+                accessible-action-default => {
+                    root.text = item;
+                    root.dropdown-open = false;
+                    root.highlighted-index = -1;
+                    root.suggestion-selected(item);
+                }
 
                 item-ta := TouchArea {
                     mouse-cursor: pointer;

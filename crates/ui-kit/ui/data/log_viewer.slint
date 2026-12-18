@@ -1,5 +1,7 @@
 import { Button, LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct LogLineItem {
     seq: int,
@@ -19,10 +21,28 @@ component LevelPill inherits Rectangle {
     background: root.active ? UiTokens.accent : (ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-surface-alt);
     border-width: 1px;
     border-color: root.active ? UiTokens.accent : UiTokens.border;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
 
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     HorizontalLayout {
@@ -34,7 +54,14 @@ component LevelPill inherits Rectangle {
             font-weight: 700;
             color: root.active ? UiTokens.accent-fg : UiTokens.text-secondary;
             vertical-alignment: center;
+            accessible-role: none;
         }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 5px;
     }
 }
 
@@ -44,6 +71,8 @@ export component LogViewer inherits Rectangle {
     in-out property <string> query: "";
     in property <string> summary-text: "";
     in-out property <bool> auto-follow: true;
+    in property <string> search-placeholder: UiI18n.log-search-placeholder;
+    in property <string> append-label: UiI18n.log-append-50;
 
     callback level-selected(string);
     callback query-changed(string);
@@ -73,13 +102,13 @@ export component LogViewer inherits Rectangle {
                 LineEdit {
                     horizontal-stretch: 1;
                     height: 26px;
-                    placeholder-text: "100,000 行ログを検索...";
+                    placeholder-text: root.search-placeholder;
                     text <=> root.query;
                     edited(q) => { root.query-changed(q); }
                 }
 
                 Button {
-                    text: "+50 追記";
+                    text: root.append-label;
                     clicked => { root.append-live-batch(); }
                 }
 

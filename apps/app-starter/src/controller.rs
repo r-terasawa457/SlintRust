@@ -19,12 +19,13 @@ use desktop_integration::tray_assets::{
     CloseAction, TrayStatusKind, generate_tray_icon_rgba, resolve_close_action,
 };
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+    Color, ComponentHandle, Global, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    VecModel,
 };
 use ui_kit::realtime_plot::{PlotSeriesConfig, RealtimePlotEngine};
 use ui_kit::toast_manager::{ToastManager, ToastSeverity};
 
-use crate::{AppTray, PlotLegendItem, StarterWindow, ToastItemData};
+use crate::{AppTray, PlotLegendItem, StarterWindow, ToastItemData, UiI18n};
 
 pub const PLOT_WIDTH: u32 = 640;
 pub const PLOT_HEIGHT: u32 = 210;
@@ -581,6 +582,7 @@ fn apply_language(
 ) {
     let normalized = if lang == "en" { "en" } else { "ja" };
     let res = slint::select_bundled_translation(normalized);
+    UiI18n::get(ui).set_lang(normalized.into());
     let mut st = state.borrow_mut();
     st.settings.language = normalized.to_string();
     match res {

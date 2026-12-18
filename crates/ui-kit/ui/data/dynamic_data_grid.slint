@@ -1,5 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct DynamicColumnHeader {
     col-index: int,
@@ -36,10 +38,26 @@ component DynamicHeaderCell inherits Rectangle {
     width: header.width;
     height: 34px;
     background: sort-ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: UiI18n.grid-sort-prefix + root.header.name;
+    accessible-action-default => { root.sort-clicked(root.header.col-index); }
 
     sort-ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.sort-clicked(root.header.col-index); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.sort-clicked(root.header.col-index);
+                return accept;
+            }
+            return reject;
+        }
     }
 
     HorizontalLayout {
@@ -107,6 +125,61 @@ component DynamicHeaderCell inherits Rectangle {
                 }
             }
         }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 3px;
+    }
+}
+
+component HScrollStepBtn inherits Rectangle {
+    in property <string> glyph: "◀";
+    in property <string> label: "";
+    callback clicked();
+
+    width: 24px;
+    height: 16px;
+    border-radius: 3px;
+    background: ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.glyph;
+        font-size: 9px;
+        color: UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 3px;
     }
 }
 
@@ -397,7 +470,10 @@ export component DynamicDataGrid inherits Rectangle {
                 background: self.is-row-selected ? UiTokens.bg-selected : (mod(vidx, 2) == 1 ? UiTokens.bg-surface : transparent);
                 clip: true;
                 accessible-role: AccessibleRole.list-item;
-                accessible-label: "Row " + row.row-number;
+                accessible-label: UiI18n.grid-row-prefix + row.row-number;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.is-row-selected;
+                accessible-item-index: vidx;
 
                 Rectangle {
                     x: -min(root.scroll-x, root.max-scroll-x);
@@ -461,26 +537,26 @@ export component DynamicDataGrid inherits Rectangle {
 
                                 Menu {
                                     MenuItem {
-                                        title: "Copy Cell (Ctrl+C)";
+                                        title: UiI18n.grid-copy-cell;
                                         activated => { root.copy-cell-requested(vidx, cidx); }
                                     }
                                     MenuItem {
-                                        title: "Copy Row (TSV)";
+                                        title: UiI18n.grid-copy-row;
                                         activated => { root.copy-row-requested(vidx); }
                                     }
                                     MenuItem {
-                                        title: "Set NULL";
+                                        title: UiI18n.grid-set-null;
                                         enabled: root.can-mutate-rows && !cell.is-blob;
                                         activated => { root.set-cell-null-requested(vidx, cidx); }
                                     }
                                     MenuSeparator {}
                                     MenuItem {
-                                        title: "Insert Row";
+                                        title: UiI18n.grid-insert-row;
                                         enabled: root.can-mutate-rows;
                                         activated => { root.insert-row-requested(); }
                                     }
                                     MenuItem {
-                                        title: "Delete Row";
+                                        title: UiI18n.grid-delete-row;
                                         enabled: root.can-mutate-rows;
                                         activated => { root.delete-row-requested(vidx); }
                                     }
@@ -607,26 +683,12 @@ export component DynamicDataGrid inherits Rectangle {
                 padding-right: 4px;
                 spacing: 4px;
 
-                Rectangle {
-                    width: 24px;
-                    height: 16px;
+                HScrollStepBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 3px;
-                    background: left-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
-                    border-width: 1px;
-                    border-color: UiTokens.border;
-                    left-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.scroll-x = max(0px, min(root.scroll-x, root.max-scroll-x) - 160px);
-                        }
-                    }
-                    Text {
-                        text: "◀";
-                        font-size: 9px;
-                        color: UiTokens.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    glyph: "◀";
+                    label: UiI18n.grid-scroll-left;
+                    clicked => {
+                        root.scroll-x = max(0px, min(root.scroll-x, root.max-scroll-x) - 160px);
                     }
                 }
 
@@ -672,26 +734,12 @@ export component DynamicDataGrid inherits Rectangle {
                     }
                 }
 
-                Rectangle {
-                    width: 24px;
-                    height: 16px;
+                HScrollStepBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 3px;
-                    background: right-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
-                    border-width: 1px;
-                    border-color: UiTokens.border;
-                    right-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.scroll-x = min(root.max-scroll-x, min(root.scroll-x, root.max-scroll-x) + 160px);
-                        }
-                    }
-                    Text {
-                        text: "▶";
-                        font-size: 9px;
-                        color: UiTokens.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    glyph: "▶";
+                    label: UiI18n.grid-scroll-right;
+                    clicked => {
+                        root.scroll-x = min(root.max-scroll-x, min(root.scroll-x, root.max-scroll-x) + 160px);
                     }
                 }
             }

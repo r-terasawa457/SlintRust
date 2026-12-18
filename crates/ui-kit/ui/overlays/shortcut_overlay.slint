@@ -1,5 +1,6 @@
 import { Button, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export struct ShortcutRowItem {
     category: string,
@@ -10,9 +11,9 @@ export struct ShortcutRowItem {
 export component ShortcutOverlay inherits Rectangle {
     in property <bool> open: false;
     in property <[ShortcutRowItem]> items;
-    in property <string> title: "キーボードショートカット一覧";
-    in property <string> subtitle: "CommandRegistry から自動生成された操作ガイド（Esc で閉じる）";
-    in property <string> close-label: "閉じる";
+    in property <string> title: UiI18n.shortcut-title;
+    in property <string> subtitle: UiI18n.shortcut-subtitle;
+    in property <string> close-label: UiI18n.close-generic;
     callback dismissed();
 
     public function focus-overlay() {
@@ -39,6 +40,8 @@ export component ShortcutOverlay inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: #00000044;
         clip: true;
+        accessible-role: region;
+        accessible-label: root.title;
 
         TouchArea { }
 

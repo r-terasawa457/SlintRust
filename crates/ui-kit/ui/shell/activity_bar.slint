@@ -1,10 +1,90 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct ActivityNavItem {
     id: string,
     icon: string,
     label: string,
     badge: string,
+}
+
+component ActivityBarTab inherits Rectangle {
+    in property <ActivityNavItem> item;
+    in property <int> tab-index: 0;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 46px;
+    background: root.active ? UiTokens.bg-selected : (ta.has-hover ? UiTokens.bg-hover : transparent);
+    forward-focus: fs;
+    accessible-role: tab;
+    accessible-label: root.item.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.tab-index;
+    accessible-action-default => { root.clicked(); }
+
+    // Active left accent bar
+    if root.active: Rectangle {
+        x: 0px;
+        y: 8px;
+        width: 3px;
+        height: parent.height - 16px;
+        border-radius: 2px;
+        background: UiTokens.accent;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Tooltip {
+        text: @markdown("\{root.item.label}");
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.item.icon;
+            font-size: 14px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? UiTokens.accent : UiTokens.text-secondary;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.item.badge != "" ? root.item.badge : "";
+            visible: root.item.badge != "";
+            font-size: 9px;
+            font-weight: 700;
+            color: UiTokens.badge-info-fg;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
 }
 
 export component ActivityBar inherits Rectangle {
@@ -14,6 +94,9 @@ export component ActivityBar inherits Rectangle {
 
     width: 54px;
     background: UiTokens.bg-surface-alt;
+    accessible-role: tab-list;
+    accessible-label: UiI18n.activity-bar;
+    accessible-item-count: root.items.length;
 
     // Right divider
     Rectangle {
@@ -30,52 +113,11 @@ export component ActivityBar inherits Rectangle {
         spacing: 4px;
         alignment: start;
 
-        for item[idx] in root.items: Rectangle {
-            height: 46px;
-            background: idx == root.active-index ? UiTokens.bg-selected : (ta.has-hover ? UiTokens.bg-hover : transparent);
-            accessible-role: tab;
-            accessible-label: item.label;
-
-            // Active left accent bar
-            if idx == root.active-index: Rectangle {
-                x: 0px;
-                y: 8px;
-                width: 3px;
-                height: parent.height - 16px;
-                border-radius: 2px;
-                background: UiTokens.accent;
-            }
-
-            ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.item-clicked(idx); }
-            }
-
-            Tooltip {
-                text: @markdown("\{item.label}");
-            }
-
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-
-                Text {
-                    text: item.icon;
-                    font-size: 14px;
-                    font-weight: idx == root.active-index ? 700 : 500;
-                    color: idx == root.active-index ? UiTokens.accent : UiTokens.text-secondary;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: item.badge != "" ? item.badge : "";
-                    visible: item.badge != "";
-                    font-size: 9px;
-                    font-weight: 700;
-                    color: UiTokens.badge-info-fg;
-                    horizontal-alignment: center;
-                }
-            }
+        for item[idx] in root.items: ta := ActivityBarTab {
+            item: item;
+            tab-index: idx;
+            active: idx == root.active-index;
+            clicked => { root.item-clicked(idx); }
         }
     }
 }
