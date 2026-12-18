@@ -1,0 +1,178 @@
+/// Centralized runtime i18n strings for `crates/ui-kit` components.
+/// Defaults to `"ja"` for backwards compatibility; call `UiI18n::get(ui).set_lang("en".into())`
+/// (or `"ja"`) alongside `slint::select_bundled_translation(...)` to switch all shared widgets at runtime.
+export global UiI18n {
+    in-out property <string> lang: "ja";
+    out property <bool> is-ja: root.lang != "en" && root.lang != "en-US" && root.lang != "en_US";
+
+    // Shell
+    out property <string> activity-bar: root.is-ja ? "アクティビティバー" : "Activity Bar";
+    out property <string> breadcrumb: root.is-ja ? "パンくずリスト" : "Breadcrumb";
+    out property <string> tab-list: root.is-ja ? "タブバー" : "Tab bar";
+    out property <string> new-tab-tooltip: root.is-ja ? "新しいタブを開く" : "Open new tab";
+    out property <string> close-tab-prefix: root.is-ja ? "" : "Close ";
+    out property <string> close-tab-suffix: root.is-ja ? " を閉じる" : "";
+    out property <string> nav-explorer: "EXPLORER";
+    out property <string> nav-expand: root.is-ja ? "ナビゲーションを展開" : "Expand navigation";
+    out property <string> nav-collapse: root.is-ja ? "ナビゲーションを折りたたむ" : "Collapse navigation";
+    out property <string> nav-expand-sidebar: root.is-ja ? "サイドバーを展開" : "Expand sidebar";
+    out property <string> nav-collapse-sidebar: root.is-ja ? "アイコンのみに折りたたむ" : "Collapse to icons";
+    out property <string> resize-pane-horizontal: root.is-ja ? "左右ペイン幅を調整" : "Resize horizontal split pane";
+    out property <string> resize-pane-vertical: root.is-ja ? "上下ペイン高さを調整" : "Resize vertical split pane";
+    out property <string> status-bar: root.is-ja ? "ステータスバー" : "Status bar";
+    out property <string> status-ready: "Ready";
+    out property <string> status-tab-prefix: "Tab: ";
+    out property <string> sync-saved-short: root.is-ja ? "● 同期済" : "● Synced";
+    out property <string> sync-saving-short: root.is-ja ? "● 保存中" : "● Saving";
+    out property <string> sync-dirty-short: root.is-ja ? "● 未保存" : "● Unsaved";
+    out property <string> sync-offline-short: root.is-ja ? "● オフライン" : "● Offline";
+    out property <string> sync-cycle-action: root.is-ja ? "同期状態を切替" : "Cycle sync state";
+    out property <string> notifications-label: root.is-ja ? "通知" : "Notifications";
+    out property <string> open-notifications: root.is-ja ? "通知センターを開く" : "Open notifications";
+    out property <string> command-palette-trigger: root.is-ja ? "Ctrl+K コマンド" : "Ctrl+K Commands";
+    out property <string> open-command-palette: root.is-ja ? "コマンドパレットを開く" : "Open command palette";
+    out property <string> shortcuts-trigger: root.is-ja ? "? ショートカット" : "? Shortcuts";
+    out property <string> open-shortcuts: root.is-ja ? "ショートカット一覧を開く" : "Open keyboard shortcuts";
+    out property <string> theme-prefix: "Theme: ";
+    out property <string> switch-theme: root.is-ja ? "テーマ切替" : "Switch theme";
+
+    // Overlays
+    out property <string> command-palette-search: root.is-ja ? "コマンドを検索" : "Search commands";
+    out property <string> command-palette-placeholder: root.is-ja
+        ? "コマンドを検索（日本語・英語キーワード対応）..."
+        : "Search commands (Japanese & English)...";
+    out property <string> command-palette-empty-title: root.is-ja
+        ? "一致するコマンドが見つかりません"
+        : "No matching commands";
+    out property <string> command-palette-empty-subtitle: root.is-ja
+        ? "別のキーワードを入力するか、検索欄をクリアしてください"
+        : "Try another keyword or clear the search box";
+    out property <string> command-palette-footer-hint: root.is-ja
+        ? "↑↓ 移動   Enter 実行   Esc 閉じる"
+        : "↑↓ Navigate   Enter Run   Esc Close";
+    out property <string> command-palette-count-suffix: root.is-ja ? " 件" : " items";
+    out property <string> confirm-title: root.is-ja ? "未保存の変更があります" : "Unsaved Changes";
+    out property <string> confirm-message: root.is-ja
+        ? "変更を保存せずに終了してもよろしいですか？"
+        : "Do you want to exit without saving your changes?";
+    out property <string> confirm-discard: root.is-ja ? "保存せず終了" : "Exit Without Saving";
+    out property <string> confirm-cancel: root.is-ja ? "キャンセル" : "Cancel";
+    out property <string> drawer-title: "Drawer";
+    out property <string> close-drawer: root.is-ja ? "ドロワーを閉じる" : "Close drawer";
+    out property <string> close-generic: root.is-ja ? "閉じる" : "Close";
+    out property <string> dismiss-notification: root.is-ja ? "通知を閉じる" : "Dismiss notification";
+    out property <string> popover-title: "Popover";
+    out property <string> popover-flip-up: root.is-ja ? "▲ 上方向フリップ" : "▲ Flipped Up";
+    out property <string> popover-place-down: root.is-ja ? "▼ 下方向配置" : "▼ Placed Down";
+    out property <string> shortcut-title: root.is-ja ? "キーボードショートカット一覧" : "Keyboard Shortcuts";
+    out property <string> shortcut-subtitle: root.is-ja
+        ? "CommandRegistry から自動生成された操作ガイド（Esc で閉じる）"
+        : "Auto-generated shortcut guide from CommandRegistry (Esc to close)";
+
+    // Feedback
+    out property <string> sync-saved: root.is-ja ? "同期済み" : "Synced";
+    out property <string> sync-saving: root.is-ja ? "保存中..." : "Saving...";
+    out property <string> sync-dirty: root.is-ja ? "未保存の変更" : "Unsaved changes";
+    out property <string> sync-offline: root.is-ja ? "オフライン" : "Offline";
+    out property <string> empty-title: root.is-ja ? "データがありません" : "No Data";
+    out property <string> empty-description: root.is-ja
+        ? "最初のアイテムを作成するか、フィルタ条件を見直してください。"
+        : "Create your first item or adjust your filter criteria.";
+    out property <string> loading: root.is-ja ? "読み込み中" : "Loading";
+
+    // Data
+    out property <string> grid-select-all: root.is-ja ? "すべての行を選択または解除" : "Select or deselect all rows";
+    out property <string> grid-select-row-prefix: root.is-ja ? "行を選択: " : "Select row: ";
+    out property <string> grid-col-id: "ID";
+    out property <string> grid-col-name: root.is-ja ? "タスク名（ダブルクリック編集）" : "Task Name (Double-click to edit)";
+    out property <string> grid-col-category: root.is-ja ? "カテゴリ" : "Category";
+    out property <string> grid-col-status: root.is-ja ? "状態" : "Status";
+    out property <string> grid-col-priority: root.is-ja ? "優先度" : "Priority";
+    out property <string> grid-col-latency: root.is-ja ? "レイテンシ" : "Latency";
+    out property <string> grid-sort-prefix: root.is-ja ? "並び替え: " : "Sort by: ";
+    out property <string> grid-row-prefix: root.is-ja ? "行 " : "Row ";
+    out property <string> grid-copy-cell: root.is-ja ? "セルをコピー (Ctrl+C)" : "Copy Cell (Ctrl+C)";
+    out property <string> grid-copy-row: root.is-ja ? "行をコピー (TSV)" : "Copy Row (TSV)";
+    out property <string> grid-set-null: root.is-ja ? "NULL を設定" : "Set NULL";
+    out property <string> grid-insert-row: root.is-ja ? "行を挿入" : "Insert Row";
+    out property <string> grid-delete-row: root.is-ja ? "行を削除" : "Delete Row";
+    out property <string> grid-scroll-left: root.is-ja ? "左へスクロール" : "Scroll left";
+    out property <string> grid-scroll-right: root.is-ja ? "右へスクロール" : "Scroll right";
+    out property <string> diff-viewer-title: "Diff Viewer";
+    out property <string> diff-unified: "Unified";
+    out property <string> diff-split: "Split";
+    out property <string> log-search-placeholder: root.is-ja ? "100,000 行ログを検索..." : "Search 100,000 log lines...";
+    out property <string> log-append-50: root.is-ja ? "+50 追記" : "+50 Append";
+    out property <string> property-grid-title: "PROPERTY GRID / INSPECTOR";
+    out property <string> prop-decrease: root.is-ja ? "減らす" : "Decrease";
+    out property <string> prop-increase: root.is-ja ? "増やす" : "Increase";
+    out property <string> prop-cycle: root.is-ja ? "選択肢を切替" : "Cycle option";
+    out property <string> tree-view-title: "TREE VIEW";
+    out property <string> tree-expand-all: root.is-ja ? "すべて展開" : "Expand all";
+    out property <string> tree-collapse-all: root.is-ja ? "すべて折りたたむ" : "Collapse all";
+    out property <string> tree-filter-placeholder: root.is-ja ? "ツリーを絞り込み..." : "Filter tree...";
+    out property <string> tree-toggle-bench: root.is-ja ? "サンプルと10kベンチマークを切替" : "Toggle Sample / 10k mode";
+    out property <string> tree-depth-label: root.is-ja ? "階層 " : "depth ";
+
+    // Inputs
+    out property <string> search-suggestions: root.is-ja ? "候補を検索..." : "Search suggestions...";
+    out property <string> color-sv-plane: root.is-ja ? "彩度・明度ピッカー" : "Saturation and brightness picker";
+    out property <string> color-hue-slider: root.is-ja ? "色相スライダー" : "Hue slider";
+    out property <string> color-hex-input: root.is-ja ? "HEX カラーコード" : "HEX color code";
+    out property <string> color-contrast-white-default: root.is-ja ? "vs 白: 5.17 (AA)" : "vs White: 5.17 (AA)";
+    out property <string> color-contrast-black-default: root.is-ja ? "vs 黒: 4.06 (AA Large)" : "vs Black: 4.06 (AA Large)";
+    out property <string> facet-search-placeholder: root.is-ja ? "10,000 行を全文検索..." : "Full-text search 10,000 rows...";
+    out property <string> facet-high-priority: root.is-ja ? "High 優先" : "High Priority";
+    out property <string> facet-clear-all: root.is-ja ? "すべてクリア" : "Clear all";
+    out property <string> facet-remove-prefix: root.is-ja ? "フィルタを解除: " : "Remove filter: ";
+    out property <string> inline-edit-placeholder: root.is-ja ? "クリックして編集..." : "Click to edit...";
+    out property <string> inline-edit-hint: root.is-ja ? "クリック編集" : "Click to edit";
+    out property <string> range-min-prefix: root.is-ja ? "最小: " : "Min: ";
+    out property <string> range-max-prefix: root.is-ja ? "最大: " : "Max: ";
+    out property <string> range-low-thumb: root.is-ja ? "最小値スライダー" : "Minimum value slider";
+    out property <string> range-high-thumb: root.is-ja ? "最大値スライダー" : "Maximum value slider";
+    out property <string> tag-input-placeholder: root.is-ja ? "タグを入力 + Enter" : "Add tag + Enter";
+    out property <string> tag-presets-label: root.is-ja ? "候補:" : "Presets:";
+    out property <string> tag-remove-prefix: root.is-ja ? "タグを削除: " : "Remove tag: ";
+    out property <string> tag-add-prefix: root.is-ja ? "タグを追加: " : "Add tag: ";
+
+    // DnD
+    out property <string> kanban-backlog: "BACKLOG";
+    out property <string> kanban-progress: "IN PROGRESS";
+    out property <string> kanban-done: "DONE";
+    out property <string> kanban-drop-prefix: root.is-ja ? "+ ここにドロップ（" : "+ Drop here (";
+    out property <string> kanban-drop-suffix: root.is-ja ? "）" : ")";
+    out property <string> kanban-move-left: root.is-ja ? "左の列へ移動: " : "Move left: ";
+    out property <string> kanban-move-right: root.is-ja ? "右の列へ移動: " : "Move right: ";
+    out property <string> dnd-insert-here: root.is-ja ? "ここに挿入" : "Insert here";
+    out property <string> dnd-move-up: root.is-ja ? "上へ移動: " : "Move up: ";
+    out property <string> dnd-move-down: root.is-ja ? "下へ移動: " : "Move down: ";
+    out property <string> dnd-delete: root.is-ja ? "削除: " : "Delete: ";
+
+    // Charts & Media
+    out property <string> plot-title: "Realtime Telemetry";
+    out property <string> plot-pause: root.is-ja ? "一時停止" : "Pause";
+    out property <string> plot-resume: root.is-ja ? "再開" : "Resume";
+    out property <string> plot-reset: root.is-ja ? "リセット" : "Reset";
+    out property <string> media-jump-start: root.is-ja ? "先頭へ移動" : "Jump to start";
+    out property <string> media-step-back: root.is-ja ? "1フレーム戻る" : "Step backward";
+    out property <string> media-play: root.is-ja ? "再生" : "Play";
+    out property <string> media-pause: root.is-ja ? "一時停止" : "Pause";
+    out property <string> media-step-forward: root.is-ja ? "1フレーム進む" : "Step forward";
+    out property <string> media-jump-end: root.is-ja ? "末尾へ移動" : "Jump to end";
+    out property <string> media-scrub: root.is-ja ? "再生位置シークバー" : "Playback position scrubber";
+    out property <string> media-speed: root.is-ja ? "再生速度を切替" : "Cycle playback speed";
+    out property <string> media-loop-short: "Loop";
+    out property <string> media-loop-toggle: root.is-ja ? "ループ再生切替" : "Toggle loop playback";
+    out property <string> media-mute: root.is-ja ? "ミュート" : "Mute audio";
+    out property <string> media-unmute: root.is-ja ? "ミュート解除" : "Unmute audio";
+    out property <string> media-mute-short: "Mute";
+    out property <string> media-vol-short: "Vol";
+    out property <string> media-volume-slider: root.is-ja ? "音量スライダー" : "Volume slider";
+    out property <string> viewport-empty: root.is-ja ? "メディアが読み込まれていません" : "No media loaded";
+    out property <string> viewport-zoom-out: root.is-ja ? "縮小" : "Zoom out";
+    out property <string> viewport-zoom-100: root.is-ja ? "倍率を100%にリセット" : "Reset zoom to 100%";
+    out property <string> viewport-zoom-in: root.is-ja ? "拡大" : "Zoom in";
+    out property <string> viewport-reset: root.is-ja ? "リセット" : "Reset";
+    out property <string> viewport-reset-a11y: root.is-ja ? "表示位置と倍率をリセット" : "Reset pan and zoom";
+}

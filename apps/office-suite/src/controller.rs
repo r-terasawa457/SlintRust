@@ -268,7 +268,10 @@ impl OfficeSuiteController {
         let dark = matches!(settings.theme, ThemeMode::Dark);
         ui.set_dark_mode(dark);
         ui.invoke_apply_color_scheme(dark);
-        let _ = slint::select_bundled_translation("ja");
+        let init_lang = if settings.language == "en" { "en" } else { "ja" };
+        let _ = slint::select_bundled_translation(init_lang);
+        ui.set_locale_code(init_lang.into());
+        crate::UiI18n::get(ui).set_lang(init_lang.into());
 
         let calc_workbook = CalcWorkbook::sample_workbook();
         let calc_sheet = Rc::new(RefCell::new(calc_workbook.active().clone()));
@@ -895,12 +898,17 @@ impl OfficeSuiteController {
         }
 
         {
+            let st = state.clone();
             let ui_w = ui.as_weak();
             ui.on_toggle_locale(move || {
                 let Some(ui) = ui_w.upgrade() else { return };
                 let next = if ui.get_locale_code() == "ja" { "en" } else { "ja" };
                 let _ = slint::select_bundled_translation(next);
                 ui.set_locale_code(next.into());
+                crate::UiI18n::get(&ui).set_lang(next.into());
+                let mut s = st.borrow_mut();
+                s.settings.language = next.to_string();
+                let _ = save_settings_atomic(&s.settings_path, &s.settings);
             });
         }
 

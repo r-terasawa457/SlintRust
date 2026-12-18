@@ -1,4 +1,5 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 /// Window-internal popover with automatic horizontal clamping and vertical edge flipping.
 export component AnchoredPopover inherits Rectangle {
@@ -8,9 +9,13 @@ export component AnchoredPopover inherits Rectangle {
     in property <length> anchor-height: 32px;
     in property <length> card-width: 260px;
     in property <length> card-height: 132px;
-    in property <string> title: "Popover";
+    in property <string> title: UiI18n.popover-title;
 
     callback dismissed();
+
+    public function focus-popover() {
+        popover-scope.focus();
+    }
 
     property <bool> flip-up: (root.anchor-y + root.anchor-height + root.card-height + 12px) > root.height;
     property <length> clamped-x: clamp(root.anchor-x, 12px, max(12px, root.width - root.card-width - 12px));
@@ -39,34 +44,46 @@ export component AnchoredPopover inherits Rectangle {
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000033;
+        accessible-role: region;
+        accessible-label: root.title;
 
         TouchArea { }
 
-        VerticalLayout {
-            padding: UiTokens.space-sm;
-            spacing: UiTokens.space-xs;
-
-            HorizontalLayout {
-                alignment: space-between;
-                Text {
-                    text: root.title;
-                    font-size: UiTokens.font-sm;
-                    font-weight: 700;
-                    color: UiTokens.text-primary;
+        popover-scope := FocusScope {
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.dismissed();
+                    return accept;
                 }
-                Text {
-                    text: root.flip-up ? "▲ 上方向フリップ" : "▼ 下方向配置";
-                    font-size: 10px;
-                    color: UiTokens.badge-info-fg;
-                }
+                return reject;
             }
 
-            Rectangle {
-                height: 1px;
-                background: UiTokens.border-subtle;
-            }
+            VerticalLayout {
+                padding: UiTokens.space-sm;
+                spacing: UiTokens.space-xs;
 
-            @children
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.title;
+                        font-size: UiTokens.font-sm;
+                        font-weight: 700;
+                        color: UiTokens.text-primary;
+                    }
+                    Text {
+                        text: root.flip-up ? UiI18n.popover-flip-up : UiI18n.popover-place-down;
+                        font-size: 10px;
+                        color: UiTokens.badge-info-fg;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: UiTokens.border-subtle;
+                }
+
+                @children
+            }
         }
     }
 }

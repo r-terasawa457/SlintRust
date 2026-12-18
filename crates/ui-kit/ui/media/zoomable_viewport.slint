@@ -1,4 +1,56 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component ViewportActionBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> label: "";
+    in property <length> font-size: 11px;
+    in property <int> font-weight: 600;
+    in property <color> fg: UiTokens.text-primary;
+    callback clicked();
+
+    height: 22px;
+    border-radius: 4px;
+    background: ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.text;
+        color: root.fg;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
 
 /// Reusable zoomable & pannable media/document viewport.
 /// Uses the drag-start anchor-delta pattern inside `TouchArea` to prevent layout
@@ -6,7 +58,8 @@ import { UiTokens } from "../tokens.slint";
 export component ZoomableViewport inherits Rectangle {
     in property <image> source-image;
     in property <bool> has-image: true;
-    in property <string> empty-label: "No media loaded";
+    in property <string> empty-label: UiI18n.viewport-empty;
+    in property <string> reset-label: UiI18n.viewport-reset;
     in property <string> overlay-badge: "";
     in-out property <float> zoom: 1.0;
     in property <float> min-zoom: 0.25;
@@ -118,7 +171,7 @@ export component ZoomableViewport inherits Rectangle {
     Rectangle {
         x: root.width - self.width - 10px;
         y: root.height - self.height - 10px;
-        width: 196px;
+        width: 204px;
         height: 30px;
         border-radius: UiTokens.radius-md;
         background: UiTokens.bg-elevated;
@@ -137,82 +190,66 @@ export component ZoomableViewport inherits Rectangle {
             spacing: 4px;
             alignment: center;
 
-            Rectangle {
+            ViewportActionBtn {
                 width: 24px;
-                height: 22px;
-                border-radius: 4px;
-                background: minus-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: "-"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                minus-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        let next = Math.max(root.min-zoom, root.zoom - 0.25);
-                        root.pan-x = root.clamp-pan-x(root.pan-x, next);
-                        root.pan-y = root.clamp-pan-y(root.pan-y, next);
-                        root.zoom-changed(next);
-                    }
+                y: (parent.height - self.height) / 2;
+                text: "-";
+                font-size: 14px;
+                font-weight: 700;
+                label: UiI18n.viewport-zoom-out;
+                clicked => {
+                    let next = Math.max(root.min-zoom, root.zoom - 0.25);
+                    root.pan-x = root.clamp-pan-x(root.pan-x, next);
+                    root.pan-y = root.clamp-pan-y(root.pan-y, next);
+                    root.zoom-changed(next);
                 }
             }
 
-            Rectangle {
+            ViewportActionBtn {
                 width: 52px;
-                height: 22px;
-                border-radius: 4px;
-                background: pct-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text {
-                    text: Math.round(root.zoom * 100) + "%";
-                    color: UiTokens.text-primary;
-                    font-size: 11px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                pct-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.pan-x = 0px;
-                        root.pan-y = 0px;
-                        root.zoom-changed(1.0);
-                    }
+                y: (parent.height - self.height) / 2;
+                text: Math.round(root.zoom * 100) + "%";
+                label: UiI18n.viewport-zoom-100;
+                clicked => {
+                    root.pan-x = 0px;
+                    root.pan-y = 0px;
+                    root.zoom-changed(1.0);
                 }
             }
 
-            Rectangle {
+            ViewportActionBtn {
                 width: 24px;
-                height: 22px;
-                border-radius: 4px;
-                background: plus-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: "+"; color: UiTokens.text-primary; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                plus-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        let next = Math.min(root.max-zoom, root.zoom + 0.25);
-                        root.pan-x = root.clamp-pan-x(root.pan-x, next);
-                        root.pan-y = root.clamp-pan-y(root.pan-y, next);
-                        root.zoom-changed(next);
-                    }
+                y: (parent.height - self.height) / 2;
+                text: "+";
+                font-size: 14px;
+                font-weight: 700;
+                label: UiI18n.viewport-zoom-in;
+                clicked => {
+                    let next = Math.min(root.max-zoom, root.zoom + 0.25);
+                    root.pan-x = root.clamp-pan-x(root.pan-x, next);
+                    root.pan-y = root.clamp-pan-y(root.pan-y, next);
+                    root.zoom-changed(next);
                 }
             }
 
             Rectangle {
                 width: 1px;
                 height: 16px;
+                y: (parent.height - self.height) / 2;
                 background: UiTokens.border-subtle;
             }
 
-            Rectangle {
-                width: 56px;
-                height: 22px;
-                border-radius: 4px;
-                background: reset-ta.has-hover ? UiTokens.bg-hover : transparent;
-                Text { text: "Reset"; color: UiTokens.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                reset-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.pan-x = 0px;
-                        root.pan-y = 0px;
-                        root.reset-view();
-                    }
+            ViewportActionBtn {
+                width: 60px;
+                y: (parent.height - self.height) / 2;
+                text: root.reset-label;
+                font-weight: 400;
+                fg: UiTokens.text-secondary;
+                label: UiI18n.viewport-reset-a11y;
+                clicked => {
+                    root.pan-x = 0px;
+                    root.pan-y = 0px;
+                    root.reset-view();
                 }
             }
         }

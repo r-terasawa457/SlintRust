@@ -1,4 +1,67 @@
 import { UiTokens } from "../tokens.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component SegmentedTabBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <int> tab-index: 0;
+    in property <bool> active: false;
+    callback clicked();
+    callback step-selection(int);
+
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    background: root.active ? UiTokens.bg-elevated : (seg-ta.has-hover ? UiTokens.bg-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: UiTokens.border;
+    forward-focus: fs;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.tab-index;
+    accessible-action-default => { root.clicked(); }
+
+    seg-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            if ev.text == Key.LeftArrow {
+                root.step-selection(-1);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.step-selection(1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.label;
+        font-size: UiTokens.font-sm;
+        font-weight: root.active ? 700 : 500;
+        color: root.active ? UiTokens.text-primary : UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
 
 export component SegmentedControl inherits Rectangle {
     in property <[string]> options;
@@ -10,35 +73,27 @@ export component SegmentedControl inherits Rectangle {
     background: UiTokens.bg-surface-alt;
     border-width: 1px;
     border-color: UiTokens.border;
+    accessible-role: tab-list;
+    accessible-item-count: root.options.length;
 
     HorizontalLayout {
         padding: 3px;
         spacing: 3px;
 
-        for opt[idx] in root.options: Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: idx == root.selected-index ? UiTokens.bg-elevated : (seg-ta.has-hover ? UiTokens.bg-hover : transparent);
-            border-width: idx == root.selected-index ? 1px : 0px;
-            border-color: UiTokens.border;
-            accessible-role: AccessibleRole.tab;
-            accessible-label: opt;
-
-            seg-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.selected-index = idx;
-                    root.selected(idx);
-                }
+        for opt[idx] in root.options: SegmentedTabBtn {
+            label: opt;
+            tab-index: idx;
+            active: idx == root.selected-index;
+            clicked => {
+                root.selected-index = idx;
+                root.selected(idx);
             }
-
-            Text {
-                text: opt;
-                font-size: UiTokens.font-sm;
-                font-weight: idx == root.selected-index ? 700 : 500;
-                color: idx == root.selected-index ? UiTokens.text-primary : UiTokens.text-secondary;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            step-selection(delta) => {
+                if root.options.length > 0 {
+                    let next = mod(root.selected-index + delta + root.options.length, root.options.length);
+                    root.selected-index = next;
+                    root.selected(next);
+                }
             }
         }
     }

@@ -1,9 +1,59 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct ReorderRowItem {
     id: string,
     title: string,
     tag: string,
+}
+
+component ReorderActionBtn inherits Rectangle {
+    in property <string> glyph: "↑";
+    in property <string> label: "";
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    background: ta.has-hover ? (root.danger ? UiTokens.badge-error-bg : UiTokens.bg-hover) : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.glyph;
+        font-size: root.danger ? 13px : 12px;
+        color: root.danger ? UiTokens.badge-error-fg : UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
 }
 
 export component ReorderableList inherits Rectangle {
@@ -53,7 +103,7 @@ export component ReorderableList inherits Rectangle {
                 }
 
                 Text {
-                    text: "ここに挿入";
+                    text: UiI18n.dnd-insert-here;
                     font-size: 10px;
                     font-weight: 700;
                     color: UiTokens.accent;
@@ -147,61 +197,26 @@ export component ReorderableList inherits Rectangle {
                             }
 
                             // Accessible keyboard/click reorder alternatives (clicks <8px pass through DragArea)
-                            Rectangle {
-                                width: 22px;
-                                height: 22px;
+                            up-ta := ReorderActionBtn {
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                background: up-ta.has-hover ? UiTokens.bg-hover : transparent;
-                                up-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.move-up(idx); }
-                                }
-                                Text {
-                                    text: "↑";
-                                    font-size: 12px;
-                                    color: UiTokens.text-secondary;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                                glyph: "↑";
+                                label: UiI18n.dnd-move-up + item.title;
+                                clicked => { root.move-up(idx); }
                             }
 
-                            Rectangle {
-                                width: 22px;
-                                height: 22px;
+                            dn-ta := ReorderActionBtn {
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                background: dn-ta.has-hover ? UiTokens.bg-hover : transparent;
-                                dn-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.move-down(idx); }
-                                }
-                                Text {
-                                    text: "↓";
-                                    font-size: 12px;
-                                    color: UiTokens.text-secondary;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                                glyph: "↓";
+                                label: UiI18n.dnd-move-down + item.title;
+                                clicked => { root.move-down(idx); }
                             }
 
-                            Rectangle {
-                                width: 22px;
-                                height: 22px;
+                            del-ta := ReorderActionBtn {
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                background: del-ta.has-hover ? UiTokens.badge-error-bg : transparent;
-                                del-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.optimistic-delete(item.id); }
-                                }
-                                Text {
-                                    text: "×";
-                                    font-size: 13px;
-                                    color: UiTokens.badge-error-fg;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                                glyph: "×";
+                                label: UiI18n.dnd-delete + item.title;
+                                danger: true;
+                                clicked => { root.optimistic-delete(item.id); }
                             }
                         }
                     }

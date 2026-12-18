@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 import { SegmentedControl } from "../inputs/segmented_control.slint";
 
 export struct UnifiedDiffItem {
@@ -19,6 +20,7 @@ export struct SplitDiffItem {
 }
 
 export component DiffViewer inherits Rectangle {
+    in property <string> title: UiI18n.diff-viewer-title;
     in property <[UnifiedDiffItem]> unified-lines;
     in property <[SplitDiffItem]> split-rows;
     in property <string> stats-text: "";
@@ -41,7 +43,7 @@ export component DiffViewer inherits Rectangle {
                 spacing: UiTokens.space-sm;
 
                 Text {
-                    text: "Diff Viewer  " + root.stats-text;
+                    text: root.title + "  " + root.stats-text;
                     font-size: UiTokens.font-sm;
                     font-weight: 700;
                     color: UiTokens.text-primary;
@@ -50,7 +52,7 @@ export component DiffViewer inherits Rectangle {
 
                 SegmentedControl {
                     width: 200px;
-                    options: ["Unified", "Split"];
+                    options: [UiI18n.diff-unified, UiI18n.diff-split];
                     selected-index <=> root.mode-index;
                 }
             }

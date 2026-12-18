@@ -1,4 +1,5 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export component VerticalSplitHandle inherits Rectangle {
     callback dragged(length);
@@ -7,13 +8,36 @@ export component VerticalSplitHandle inherits Rectangle {
 
     width: 6px;
     background: transparent;
+    forward-focus: fs;
+    accessible-role: slider;
+    accessible-orientation: Orientation.horizontal;
+    accessible-label: UiI18n.resize-pane-horizontal;
+    accessible-action-decrement => { root.dragged(-16px); }
+    accessible-action-increment => { root.dragged(16px); }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
         y: 0px;
-        width: ta.has-hover || ta.pressed ? 2px : 1px;
+        width: (ta.has-hover || ta.pressed || fs.has-focus) ? 2px : 1px;
         height: parent.height;
-        background: ta.has-hover || ta.pressed ? UiTokens.accent : UiTokens.border;
+        background: fs.has-focus ? UiTokens.focus-ring
+            : ((ta.has-hover || ta.pressed) ? UiTokens.accent : UiTokens.border);
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.LeftArrow {
+                root.dragged(ev.modifiers.shift ? -48px : -16px);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.dragged(ev.modifiers.shift ? 48px : 16px);
+                return accept;
+            }
+            return reject;
+        }
     }
 
     ta := TouchArea {
@@ -43,13 +67,36 @@ export component HorizontalSplitHandle inherits Rectangle {
 
     height: 6px;
     background: transparent;
+    forward-focus: fs;
+    accessible-role: slider;
+    accessible-orientation: Orientation.vertical;
+    accessible-label: UiI18n.resize-pane-vertical;
+    accessible-action-decrement => { root.dragged(-16px); }
+    accessible-action-increment => { root.dragged(16px); }
 
     Rectangle {
         x: 0px;
         y: (parent.height - self.height) / 2;
         width: parent.width;
-        height: ta.has-hover || ta.pressed ? 2px : 1px;
-        background: ta.has-hover || ta.pressed ? UiTokens.accent : UiTokens.border;
+        height: (ta.has-hover || ta.pressed || fs.has-focus) ? 2px : 1px;
+        background: fs.has-focus ? UiTokens.focus-ring
+            : ((ta.has-hover || ta.pressed) ? UiTokens.accent : UiTokens.border);
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.UpArrow {
+                root.dragged(ev.modifiers.shift ? -48px : -16px);
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                root.dragged(ev.modifiers.shift ? 48px : 16px);
+                return accept;
+            }
+            return reject;
+        }
     }
 
     ta := TouchArea {

@@ -1,4 +1,6 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export component StatusBadge inherits Rectangle {
     in property <string> text: "";
@@ -9,6 +11,8 @@ export component StatusBadge inherits Rectangle {
     background: root.tone == "success" ? UiTokens.badge-success-bg
         : (root.tone == "warning" ? UiTokens.badge-warn-bg
         : (root.tone == "error" ? UiTokens.badge-error-bg : UiTokens.badge-info-bg));
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -21,6 +25,7 @@ export component StatusBadge inherits Rectangle {
                 : (root.tone == "warning" ? UiTokens.badge-warn-fg
                 : (root.tone == "error" ? UiTokens.badge-error-fg : UiTokens.badge-info-fg));
             vertical-alignment: center;
+            accessible-role: none;
         }
     }
 }
@@ -32,6 +37,8 @@ export component Avatar inherits Rectangle {
     width: 34px;
     height: 34px;
     background: transparent;
+    accessible-role: image;
+    accessible-label: root.initials;
 
     Rectangle {
         width: 32px;
@@ -45,6 +52,7 @@ export component Avatar inherits Rectangle {
             color: UiTokens.accent-fg;
             horizontal-alignment: center;
             vertical-alignment: center;
+            accessible-role: none;
         }
     }
 
@@ -64,15 +72,35 @@ export component SyncPill inherits Rectangle {
     in property <string> state: "saved"; // saved | saving | dirty | offline
     callback clicked();
 
+    property <string> state-label: root.state == "saved" ? UiI18n.sync-saved
+        : (root.state == "saving" ? UiI18n.sync-saving
+        : (root.state == "dirty" ? UiI18n.sync-dirty : UiI18n.sync-offline));
+
     height: 24px;
     border-radius: 12px;
     background: root.state == "saved" ? UiTokens.badge-success-bg
         : (root.state == "saving" ? UiTokens.badge-info-bg
         : (root.state == "dirty" ? UiTokens.badge-warn-bg : UiTokens.badge-error-bg));
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.state-label;
+    accessible-action-default => { root.clicked(); }
 
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     HorizontalLayout {
@@ -91,15 +119,20 @@ export component SyncPill inherits Rectangle {
         }
 
         Text {
-            text: root.state == "saved" ? "同期済み"
-                : (root.state == "saving" ? "保存中..."
-                : (root.state == "dirty" ? "未保存の変更" : "オフライン"));
+            text: root.state-label;
             font-size: 10px;
             font-weight: 700;
             color: root.state == "saved" ? UiTokens.badge-success-fg
                 : (root.state == "saving" ? UiTokens.badge-info-fg
                 : (root.state == "dirty" ? UiTokens.badge-warn-fg : UiTokens.badge-error-fg));
             vertical-alignment: center;
+            accessible-role: none;
         }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 12px;
     }
 }

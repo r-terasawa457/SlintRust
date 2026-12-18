@@ -1,5 +1,6 @@
 import { Button } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export struct PlotLegendItem {
     label: string,
@@ -8,16 +9,16 @@ export struct PlotLegendItem {
 }
 
 export component RealtimePlotCanvas inherits Rectangle {
-    in property <string> title: "Realtime Telemetry";
+    in property <string> title: UiI18n.plot-title;
     in property <string> subtitle: "";
     in property <image> frame-image;
     in property <[PlotLegendItem]> legend-items;
     in property <bool> paused: false;
     in property <string> fps-text: "60.0 FPS";
     in property <string> hover-readout: "";
-    in property <string> pause-label: "Pause";
-    in property <string> resume-label: "Resume";
-    in property <string> reset-label: "Reset";
+    in property <string> pause-label: UiI18n.plot-pause;
+    in property <string> resume-label: UiI18n.plot-resume;
+    in property <string> reset-label: UiI18n.plot-reset;
     in property <length> canvas-height: 210px;
 
     callback toggle-pause();
@@ -28,6 +29,8 @@ export component RealtimePlotCanvas inherits Rectangle {
     background: UiTokens.bg-elevated;
     border-width: 1px;
     border-color: UiTokens.border;
+    accessible-role: region;
+    accessible-label: root.title;
 
     VerticalLayout {
         padding: UiTokens.space-md;

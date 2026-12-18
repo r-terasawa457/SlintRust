@@ -1,4 +1,105 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component InfoBarActionBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <color> fg: UiTokens.accent;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: act-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
+    border-width: 1px;
+    border-color: root.fg;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    act-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 5px;
+    }
+}
+
+component InfoBarCloseBtn inherits Rectangle {
+    in property <color> fg: UiTokens.text-secondary;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: UiI18n.close-generic;
+    accessible-action-default => { root.clicked(); }
+
+    cls-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: "×";
+        font-size: 13px;
+        font-weight: 700;
+        color: root.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
+}
 
 export component InfoBar inherits Rectangle {
     in property <string> severity: "info"; // info | success | warning | error
@@ -21,6 +122,9 @@ export component InfoBar inherits Rectangle {
     border-color: root.severity == "success" ? UiTokens.badge-success-fg
         : (root.severity == "warning" ? UiTokens.badge-warn-fg
         : (root.severity == "error" ? UiTokens.badge-error-fg : UiTokens.badge-info-fg));
+    accessible-role: region;
+    accessible-label: root.title != "" ? root.title : root.message;
+    accessible-live-region: root.severity == "error" ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
 
     property <color> fg: root.severity == "success" ? UiTokens.badge-success-fg
         : (root.severity == "warning" ? UiTokens.badge-warn-fg
@@ -49,6 +153,7 @@ export component InfoBar inherits Rectangle {
                 color: UiTokens.bg-elevated;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                accessible-role: none;
             }
         }
 
@@ -71,54 +176,19 @@ export component InfoBar inherits Rectangle {
             }
         }
 
-        if root.action-label != "": Rectangle {
-            height: 26px;
+        if root.action-label != "": act-ta := InfoBarActionBtn {
             y: (parent.height - self.height) / 2;
-            border-radius: 5px;
-            background: act-ta.has-hover ? UiTokens.bg-hover : UiTokens.bg-elevated;
-            border-width: 1px;
-            border-color: root.fg;
-
-            act-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.action-clicked(); }
-            }
-
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                Text {
-                    text: root.action-label;
-                    font-size: UiTokens.font-xs;
-                    font-weight: 600;
-                    color: root.fg;
-                    vertical-alignment: center;
-                }
-            }
+            label: root.action-label;
+            fg: root.fg;
+            clicked => { root.action-clicked(); }
         }
 
-        if root.closable: Rectangle {
-            width: 22px;
-            height: 22px;
+        if root.closable: cls-ta := InfoBarCloseBtn {
             y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
-
-            cls-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.open = false;
-                    root.closed();
-                }
-            }
-
-            Text {
-                text: "×";
-                font-size: 13px;
-                font-weight: 700;
-                color: root.fg;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            fg: root.fg;
+            clicked => {
+                root.open = false;
+                root.closed();
             }
         }
     }

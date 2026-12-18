@@ -1,5 +1,6 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
 
 export struct CommandPaletteItem {
     id: string,
@@ -15,11 +16,11 @@ export component CommandPalette inherits Rectangle {
     in property <[CommandPaletteItem]> items;
     in-out property <int> selected-index: 0;
     in-out property <length> list-content-y: 0px;
-    in property <string> placeholder-text: "コマンドを検索（日本語・英語キーワード対応）...";
-    in property <string> empty-title: "一致するコマンドが見つかりません";
-    in property <string> empty-subtitle: "別のキーワードを入力するか、検索欄をクリアしてください";
-    in property <string> footer-hint: "↑↓ 移動   Enter 実行   Esc 閉じる";
-    in property <string> count-suffix: " 件";
+    in property <string> placeholder-text: UiI18n.command-palette-placeholder;
+    in property <string> empty-title: UiI18n.command-palette-empty-title;
+    in property <string> empty-subtitle: UiI18n.command-palette-empty-subtitle;
+    in property <string> footer-hint: UiI18n.command-palette-footer-hint;
+    in property <string> count-suffix: UiI18n.command-palette-count-suffix;
 
     callback query-changed(string);
     callback execute-selected(int);
@@ -114,6 +115,7 @@ export component CommandPalette inherits Rectangle {
                     search-input := LineEdit {
                         horizontal-stretch: 1;
                         placeholder-text: root.placeholder-text;
+                        accessible-label: UiI18n.command-palette-search;
                         text <=> root.query;
                         edited(text) => {
                             root.selected-index = 0;
@@ -171,6 +173,10 @@ export component CommandPalette inherits Rectangle {
                         background: idx == root.selected-index ? UiTokens.bg-selected : (row-ta.has-hover ? UiTokens.bg-hover : transparent);
                         accessible-role: list-item;
                         accessible-label: item.category + ": " + item.title;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: idx == root.selected-index;
+                        accessible-item-index: idx;
+                        accessible-action-default => { root.execute-selected(idx); }
 
                         row-ta := TouchArea {
                             mouse-cursor: pointer;

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_integration::clipboard::{ClipboardBackend, MemoryClipboard};
 use desktop_integration::diagnostics::DiagnosticLogger;
 use desktop_integration::notifications::FallbackOnlyNotifier;
-use i_slint_backend_testing::ElementQuery;
+use i_slint_backend_testing::{AccessibleRole, ElementQuery};
 use slint::{ComponentHandle, Model, PhysicalSize};
 
 use crate::StarterWindow;
@@ -68,21 +68,53 @@ fn setup_starter(tag: &str) -> (StarterWindow, StarterController, Arc<MemoryClip
 fn starter_01_i18n_runtime_language_switch_updates_tr_labels() {
     let (ui, _ctrl, _cb, dir) = setup_starter("i18n");
 
-    // Default language is Japanese ("ja")
+    // Default language is Japanese ("ja") — both @tr and ui-kit UiI18n match
     assert_eq!(ui.get_current_language().as_str(), "ja");
     assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust 実用アプリスターター");
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label("テーマ切替")
+            .find_first()
+            .is_some(),
+        "StatusBar theme trigger should be Japanese in ja mode"
+    );
 
-    // Switch to English dynamically without restart
+    // Switch to English dynamically without restart — both @tr and ui-kit StatusBar switch together
     ui.invoke_switch_language("en".into());
     tick();
     assert_eq!(ui.get_current_language().as_str(), "en");
     assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust App Starter");
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label("Switch theme")
+            .find_first()
+            .is_some(),
+        "StatusBar theme trigger should switch to English in en mode"
+    );
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label("Open notifications")
+            .find_first()
+            .is_some(),
+        "StatusBar notifications trigger should switch to English in en mode"
+    );
 
     // Switch back to Japanese
     ui.invoke_switch_language("ja".into());
     tick();
     assert_eq!(ui.get_current_language().as_str(), "ja");
     assert_eq!(ui.get_localized_app_title().as_str(), "SlintRust 実用アプリスターター");
+    assert!(
+        ElementQuery::from_root(&ui)
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label("テーマ切替")
+            .find_first()
+            .is_some(),
+        "StatusBar theme trigger should restore Japanese in ja mode"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2217,6 +2217,7 @@ fn apply_language(
 ) {
     let normalized = if lang == "en" { "en" } else { "ja" };
     let _ = slint::select_bundled_translation(normalized);
+    crate::UiI18n::get(ui).set_lang(normalized.into());
     let mut st = state.borrow_mut();
     st.settings.language = normalized.to_string();
     ui.set_current_language(normalized.into());

@@ -1,12 +1,63 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
+
+component DrawerCloseBtn inherits Rectangle {
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: AccessibleRole.button;
+    accessible-label: UiI18n.close-drawer;
+    accessible-action-default => { root.clicked(); }
+
+    close-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: "×";
+        font-size: 16px;
+        color: UiTokens.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 6px;
+    }
+}
 
 export component Drawer inherits Rectangle {
     in property <bool> open: false;
-    in property <string> title: "Drawer";
+    in property <string> title: UiI18n.drawer-title;
     in property <string> subtitle: "";
     in property <length> panel-width: 360px;
 
     callback dismissed();
+
+    public function focus-drawer() {
+        drawer-scope.focus();
+    }
 
     visible: root.open;
     background: UiTokens.scrim;
@@ -25,60 +76,54 @@ export component Drawer inherits Rectangle {
         border-color: UiTokens.border;
         drop-shadow-blur: 20px;
         drop-shadow-color: #00000044;
+        accessible-role: region;
+        accessible-label: root.title;
 
         TouchArea { }
 
-        VerticalLayout {
-            padding: UiTokens.space-md;
-            spacing: UiTokens.space-sm;
+        drawer-scope := FocusScope {
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.dismissed();
+                    return accept;
+                }
+                return reject;
+            }
 
-            HorizontalLayout {
-                alignment: space-between;
+            VerticalLayout {
+                padding: UiTokens.space-md;
+                spacing: UiTokens.space-sm;
 
-                VerticalLayout {
-                    spacing: 2px;
-                    Text {
-                        text: root.title;
-                        font-size: UiTokens.font-lg;
-                        font-weight: 700;
-                        color: UiTokens.text-primary;
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: root.title;
+                            font-size: UiTokens.font-lg;
+                            font-weight: 700;
+                            color: UiTokens.text-primary;
+                        }
+                        if root.subtitle != "": Text {
+                            text: root.subtitle;
+                            font-size: UiTokens.font-xs;
+                            color: UiTokens.text-muted;
+                        }
                     }
-                    if root.subtitle != "": Text {
-                        text: root.subtitle;
-                        font-size: UiTokens.font-xs;
-                        color: UiTokens.text-muted;
+
+                    close-ta := DrawerCloseBtn {
+                        clicked => { root.dismissed(); }
                     }
                 }
 
                 Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: 6px;
-                    background: close-ta.has-hover ? UiTokens.bg-hover : transparent;
-                    accessible-role: AccessibleRole.button;
-                    accessible-label: "ドロワーを閉じる";
-
-                    close-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.dismissed(); }
-                    }
-
-                    Text {
-                        text: "×";
-                        font-size: 16px;
-                        color: UiTokens.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    height: 1px;
+                    background: UiTokens.border-subtle;
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: UiTokens.border-subtle;
+                @children
             }
-
-            @children
         }
     }
 }

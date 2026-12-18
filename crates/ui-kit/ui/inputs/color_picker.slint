@@ -1,9 +1,217 @@
 import { LineEdit } from "std-widgets.slint";
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct ColorSwatchItem {
     hex: string,
     color: color,
+}
+
+component SvPlanePicker inherits Rectangle {
+    in property <image> sv-plane;
+    in property <color> selected-color: #2563EB;
+    in property <float> sat-ratio: 0.84;
+    in property <float> val-ratio: 0.92;
+    callback picked(float, float);
+
+    height: 132px;
+    border-radius: UiTokens.radius-sm;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+    forward-focus: fs;
+    accessible-role: region;
+    accessible-label: UiI18n.color-sv-plane;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.sv-plane;
+        image-fit: fill;
+        accessible-role: none;
+    }
+
+    // Crosshair indicator
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        x: clamp(root.sat-ratio * parent.width - 7px, -2px, parent.width - 12px);
+        y: clamp((1.0 - root.val-ratio) * parent.height - 7px, -2px, parent.height - 12px);
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: #ffffff;
+        background: root.selected-color;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000088;
+    }
+
+    sv-ta := TouchArea {
+        mouse-cursor: crosshair;
+        clicked => {
+            root.picked(
+                clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+            );
+        }
+        moved => {
+            if self.pressed {
+                root.picked(
+                    clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                    clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                );
+            }
+        }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            let step = ev.modifiers.shift ? 0.1 : 0.05;
+            if ev.text == Key.LeftArrow {
+                root.picked(clamp(root.sat-ratio - step, 0.0, 1.0), root.val-ratio);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.picked(clamp(root.sat-ratio + step, 0.0, 1.0), root.val-ratio);
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                root.picked(root.sat-ratio, clamp(root.val-ratio + step, 0.0, 1.0));
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                root.picked(root.sat-ratio, clamp(root.val-ratio - step, 0.0, 1.0));
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: UiTokens.radius-sm;
+    }
+}
+
+component HueBarSlider inherits Rectangle {
+    in property <image> hue-bar;
+    in property <float> hue-ratio: 0.61;
+    callback picked(float);
+
+    height: 18px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: UiTokens.border;
+    clip: true;
+    forward-focus: fs;
+    accessible-role: slider;
+    accessible-orientation: Orientation.horizontal;
+    accessible-label: UiI18n.color-hue-slider;
+    accessible-value: round(root.hue-ratio * 360) + "°";
+    accessible-value-minimum: 0.0;
+    accessible-value-maximum: 360.0;
+    accessible-value-step: 10.0;
+    accessible-action-decrement => { root.picked(clamp(root.hue-ratio - 0.03, 0.0, 1.0)); }
+    accessible-action-increment => { root.picked(clamp(root.hue-ratio + 0.03, 0.0, 1.0)); }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.hue-bar;
+        image-fit: fill;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        width: 10px;
+        height: 16px;
+        x: clamp(root.hue-ratio * parent.width - 5px, 1px, parent.width - 11px);
+        y: 1px;
+        border-radius: 5px;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: #111827;
+    }
+
+    hue-ta := TouchArea {
+        mouse-cursor: ew-resize;
+        clicked => {
+            root.picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
+        }
+        moved => {
+            if self.pressed {
+                root.picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
+            }
+        }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            let step = ev.modifiers.shift ? 0.08 : 0.03;
+            if ev.text == Key.LeftArrow {
+                root.picked(clamp(root.hue-ratio - step, 0.0, 1.0));
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.picked(clamp(root.hue-ratio + step, 0.0, 1.0));
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 9px;
+    }
+}
+
+component ColorSwatchBtn inherits Rectangle {
+    in property <ColorSwatchItem> swatch;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: root.swatch.color;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? UiTokens.text-primary : UiTokens.border;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.swatch.hex;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 5px;
+    }
 }
 
 export component ColorPicker inherits VerticalLayout {
@@ -12,8 +220,8 @@ export component ColorPicker inherits VerticalLayout {
     in property <color> selected-color: #2563EB;
     in-out property <string> hex-text: "#2563EB";
     in property <string> rgb-text: "RGB(37, 99, 235)";
-    in property <string> contrast-white-text: "vs 白: 5.17 (AA)";
-    in property <string> contrast-black-text: "vs 黒: 4.06 (AA Large)";
+    in property <string> contrast-white-text: UiI18n.color-contrast-white-default;
+    in property <string> contrast-black-text: UiI18n.color-contrast-black-default;
     in property <float> hue-ratio: 0.61;   // 0..1
     in property <float> sat-ratio: 0.84;   // 0..1
     in property <float> val-ratio: 0.92;   // 0..1
@@ -27,90 +235,19 @@ export component ColorPicker inherits VerticalLayout {
     spacing: UiTokens.space-xs;
 
     // SV 2D gradient plane
-    sv-box := Rectangle {
-        height: 132px;
-        border-radius: UiTokens.radius-sm;
-        border-width: 1px;
-        border-color: UiTokens.border;
-        clip: true;
-
-        Image {
-            width: 100%;
-            height: 100%;
-            source: root.sv-plane;
-            image-fit: fill;
-        }
-
-        // Crosshair indicator
-        Rectangle {
-            width: 14px;
-            height: 14px;
-            x: clamp(root.sat-ratio * parent.width - 7px, -2px, parent.width - 12px);
-            y: clamp((1.0 - root.val-ratio) * parent.height - 7px, -2px, parent.height - 12px);
-            border-radius: 7px;
-            border-width: 2px;
-            border-color: #ffffff;
-            background: root.selected-color;
-            drop-shadow-blur: 4px;
-            drop-shadow-color: #00000088;
-        }
-
-        sv-ta := TouchArea {
-            mouse-cursor: crosshair;
-            clicked => {
-                root.sv-picked(
-                    clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
-                    clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
-                );
-            }
-            moved => {
-                if self.pressed {
-                    root.sv-picked(
-                        clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
-                        clamp(1.0 - self.mouse-y / max(1px, parent.height), 0.0, 1.0),
-                    );
-                }
-            }
-        }
+    sv-ta := SvPlanePicker {
+        sv-plane: root.sv-plane;
+        selected-color: root.selected-color;
+        sat-ratio: root.sat-ratio;
+        val-ratio: root.val-ratio;
+        picked(s, v) => { root.sv-picked(s, v); }
     }
 
     // Hue rainbow bar
-    Rectangle {
-        height: 18px;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: UiTokens.border;
-        clip: true;
-
-        Image {
-            width: 100%;
-            height: 100%;
-            source: root.hue-bar;
-            image-fit: fill;
-        }
-
-        Rectangle {
-            width: 10px;
-            height: 16px;
-            x: clamp(root.hue-ratio * parent.width - 5px, 1px, parent.width - 11px);
-            y: 1px;
-            border-radius: 5px;
-            background: #ffffff;
-            border-width: 1px;
-            border-color: #111827;
-        }
-
-        hue-ta := TouchArea {
-            mouse-cursor: ew-resize;
-            clicked => {
-                root.hue-picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
-            }
-            moved => {
-                if self.pressed {
-                    root.hue-picked(clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0));
-                }
-            }
-        }
+    hue-ta := HueBarSlider {
+        hue-bar: root.hue-bar;
+        hue-ratio: root.hue-ratio;
+        picked(h) => { root.hue-picked(h); }
     }
 
     // Preview + Hex input + WCAG contrast info
@@ -135,6 +272,7 @@ export component ColorPicker inherits VerticalLayout {
                 LineEdit {
                     width: 112px;
                     height: 26px;
+                    accessible-label: UiI18n.color-hex-input;
                     text <=> root.hex-text;
                     accepted(val) => { root.hex-submitted(val); }
                 }
@@ -169,18 +307,10 @@ export component ColorPicker inherits VerticalLayout {
         flex-wrap: wrap;
         spacing: 6px;
 
-        for sw in root.swatches: Rectangle {
-            width: 22px;
-            height: 22px;
-            border-radius: 5px;
-            background: sw.color;
-            border-width: sw.hex == root.hex-text ? 2px : 1px;
-            border-color: sw.hex == root.hex-text ? UiTokens.text-primary : UiTokens.border;
-
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.swatch-selected(sw.hex); }
-            }
+        for sw in root.swatches: ColorSwatchBtn {
+            swatch: sw;
+            active: sw.hex == root.hex-text;
+            clicked => { root.swatch-selected(sw.hex); }
         }
     }
 }

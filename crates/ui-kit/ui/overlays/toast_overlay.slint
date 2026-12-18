@@ -1,4 +1,6 @@
 import { UiTokens } from "../tokens.slint";
+import { UiI18n } from "../i18n.slint";
+import { FocusRing } from "../focus_ring.slint";
 
 export struct ToastItemData {
     id: int,
@@ -8,6 +10,100 @@ export struct ToastItemData {
     action-label: string,
     undo-token: string,
     seq-label: string,
+}
+
+component ToastActionBtn inherits Rectangle {
+    in property <string> label: "";
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: act-ta.has-hover ? UiTokens.bg-selected : UiTokens.badge-info-bg;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    act-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: UiTokens.font-xs;
+            font-weight: 700;
+            color: UiTokens.badge-info-fg;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 5px;
+    }
+}
+
+component ToastCloseBtn inherits Rectangle {
+    callback clicked();
+
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: UiI18n.dismiss-notification;
+    accessible-action-default => { root.clicked(); }
+
+    cls-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Space || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: "×";
+        font-size: 13px;
+        color: UiTokens.text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if fs.has-focus: FocusRing {
+        width: 100%;
+        height: 100%;
+        ring-radius: 4px;
+    }
 }
 
 export component ToastOverlay inherits Rectangle {
@@ -33,6 +129,9 @@ export component ToastOverlay inherits Rectangle {
             drop-shadow-blur: 14px;
             drop-shadow-offset-y: 4px;
             drop-shadow-color: #00000033;
+            accessible-role: region;
+            accessible-label: toast.title;
+            accessible-live-region: toast.severity == "error" ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
 
             // Absorb clicks on toast body and pause TTL countdown on hover
             body-ta := TouchArea {
@@ -71,48 +170,14 @@ export component ToastOverlay inherits Rectangle {
                     }
                 }
 
-                if toast.action-label != "": Rectangle {
-                    height: 26px;
+                if toast.action-label != "": act-ta := ToastActionBtn {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 5px;
-                    background: act-ta.has-hover ? UiTokens.bg-selected : UiTokens.badge-info-bg;
-
-                    act-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.action-clicked(toast.id, toast.undo-token); }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        Text {
-                            text: toast.action-label;
-                            font-size: UiTokens.font-xs;
-                            font-weight: 700;
-                            color: UiTokens.badge-info-fg;
-                            vertical-alignment: center;
-                        }
-                    }
+                    label: toast.action-label;
+                    clicked => { root.action-clicked(toast.id, toast.undo-token); }
                 }
 
-                Rectangle {
-                    width: 20px;
-                    height: 20px;
-                    border-radius: 4px;
-                    background: cls-ta.has-hover ? UiTokens.bg-hover : transparent;
-
-                    cls-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.dismissed(toast.id); }
-                    }
-
-                    Text {
-                        text: "×";
-                        font-size: 13px;
-                        color: UiTokens.text-muted;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                cls-ta := ToastCloseBtn {
+                    clicked => { root.dismissed(toast.id); }
                 }
             }
         }

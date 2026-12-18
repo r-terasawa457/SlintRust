@@ -1,0 +1,23 @@
+import { UiTokens } from "tokens.slint";
+
+/// High-contrast double-stroke focus ring (2px outer focus-ring + 1px inner surface contrast).
+/// Mount conditionally (`if fs.has-focus: FocusRing { ... }`) for zero idle rendering overhead.
+export component FocusRing inherits Rectangle {
+    in property <length> ring-radius: UiTokens.radius-sm;
+
+    background: transparent;
+    border-width: 2px;
+    border-color: UiTokens.focus-ring;
+    border-radius: root.ring-radius;
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: max(0px, parent.width - 4px);
+        height: max(0px, parent.height - 4px);
+        background: transparent;
+        border-width: 1px;
+        border-color: UiTokens.bg-elevated;
+        border-radius: max(0px, root.ring-radius - 2px);
+    }
+}
